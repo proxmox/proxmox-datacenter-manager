@@ -555,7 +555,7 @@ pub async fn get_status(
                         if !r.shared || seen_storages.insert(r.storage) {
                             counts.pve_storage_stats.total += r.maxdisk;
                             counts.pve_storage_stats.used += r.disk;
-                            counts.pve_storage_stats.avail += r.maxdisk - r.disk;
+                            counts.pve_storage_stats.avail += r.maxdisk.saturating_sub(r.disk);
                         }
                     }
                     _ => counts.storages.unknown += 1,
@@ -595,7 +595,7 @@ pub async fn get_status(
 
                     counts.pve_memory_stats.total += r.maxmem;
                     counts.pve_memory_stats.used += r.mem;
-                    counts.pve_memory_stats.avail += r.maxmem - r.mem;
+                    counts.pve_memory_stats.avail += r.maxmem.saturating_sub(r.mem);
                 }
                 Resource::PveNetwork(r) => {
                     if let PveNetworkResource::Zone(zone) = r {
@@ -629,7 +629,7 @@ pub async fn get_status(
 
                     counts.pbs_memory_stats.total += r.maxmem;
                     counts.pbs_memory_stats.used += r.mem;
-                    counts.pbs_memory_stats.avail += r.maxmem - r.mem;
+                    counts.pbs_memory_stats.avail += r.maxmem.saturating_sub(r.mem);
                 }
                 Resource::PbsDatastore(r) => {
                     if r.maintenance.is_none() {
@@ -658,7 +658,7 @@ pub async fn get_status(
 
                     counts.pbs_storage_stats.total += r.maxdisk;
                     counts.pbs_storage_stats.used += r.disk;
-                    counts.pbs_storage_stats.avail += r.maxdisk - r.disk;
+                    counts.pbs_storage_stats.avail += r.maxdisk.saturating_sub(r.disk);
                 }
             }
         }
