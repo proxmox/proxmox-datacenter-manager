@@ -118,13 +118,13 @@ impl MatchCategory {
     }
 }
 
-// returns None if we can't decide if it matches, currently only for the `RemoteType` category
 fn resource_matches_search_term(
     remote_name: &str,
+    remote_type: RemoteType,
     resource: &Resource,
     term: &SearchTerm,
-) -> Option<bool> {
-    let matches = match term.category.as_deref().map(|c| c.parse::<MatchCategory>()) {
+) -> bool {
+    match term.category.as_deref().map(|c| c.parse::<MatchCategory>()) {
         Some(Ok(category)) => match category {
             MatchCategory::Type => category.matches(resource.resource_type().as_str(), &term.value),
             MatchCategory::Name => category.matches(resource.name(), &term.value),
@@ -139,7 +139,7 @@ fn resource_matches_search_term(
                 _ => false,
             },
             MatchCategory::Remote => category.matches(remote_name, &term.value),
-            MatchCategory::RemoteType => return None,
+            MatchCategory::RemoteType => category.matches(&remote_type.to_string(), &term.value),
             MatchCategory::NetworkType => match resource {
                 Resource::PveNetwork(network_resource) => {
                     category.matches(network_resource.network_type().as_str(), &term.value)
@@ -152,8 +152,7 @@ fn resource_matches_search_term(
             MatchCategory::Name.matches(resource.name(), &term.value)
                 || MatchCategory::Id.matches(&resource.id(), &term.value)
         }
-    };
-    Some(matches)
+    }
 }
 
 fn remote_matches_search_term(
@@ -420,8 +419,7 @@ pub(crate) async fn get_resources_impl(
                     }
 
                     filter.matches(|filter| {
-                        // if we get can't decide if it matches, don't filter it out
-                        resource_matches_search_term(&remote_name, resource, filter).unwrap_or(true)
+                        resource_matches_search_term(&remote_name, remote.ty, resource, filter)
                     })
                 });
             }
@@ -1505,8 +1503,36 @@ async fn get_location_info(
 
 #[cfg(test)]
 mod tests {
-    use crate::api::resources::{is_remotes_only, take_view_from_search};
+    use crate::api::resources::{
+        is_remotes_only, resource_matches_search_term, take_view_from_search,
+    };
+    use pdm_api_types::remotes::RemoteType;
+    use pdm_api_types::resource::{PveStorageResource, Resource};
     use pdm_search::{Search, SearchTerm};
+
+    #[test]
+    fn remote_type_term() {
+        let resource = Resource::PveStorage(PveStorageResource {
+            disk: 0,
+            maxdisk: 0,
+            id: "remote/remote/storage/node/local".into(),
+            storage: "local".into(),
+            node: "node".into(),
+            status: "available".into(),
+            shared: false,
+        });
+        let matches = |remote_type, search: &str| {
+            Search::from(search).matches(|term| {
+                resource_matches_search_term("remote", remote_type, &resource, term)
+            })
+        };
+
+        assert!(matches(RemoteType::Pve, "remote-type:pve"));
+        assert!(!matches(RemoteType::Pve, "remote-type:pbs"));
+        assert!(!matches(RemoteType::Pve, "remote-type:pbs foo"));
+        assert!(matches(RemoteType::Pve, "remote-type:pbs local"));
+        assert!(matches(RemoteType::Pbs, "remote-type:pbs foo"));
+    }
 
     #[test]
     fn view_from_search() {
