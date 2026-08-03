@@ -77,6 +77,15 @@ impl Search {
             self.required_terms.push(term);
         }
     }
+
+    /// Remove all [`SearchTerm`]s with the given category and return them
+    pub fn take_category(&mut self, category: &str) -> Vec<SearchTerm> {
+        let has_category = |term: &mut SearchTerm| term.category.as_deref() == Some(category);
+
+        let mut terms: Vec<SearchTerm> = self.required_terms.extract_if(.., has_category).collect();
+        terms.extend(self.optional_terms.extract_if(.., has_category));
+        terms
+    }
 }
 
 impl fmt::Display for Search {
@@ -251,6 +260,22 @@ mod tests {
                 }) == expected
             )
         }
+    }
+
+    #[test]
+    fn take_category() {
+        let mut search = Search::from("+view:a foo view:b +bar:view view:");
+
+        assert_eq!(
+            search.take_category("view"),
+            vec![
+                SearchTerm::new("a").category(Some("view")),
+                SearchTerm::new("b").optional(true).category(Some("view")),
+            ]
+        );
+        assert_eq!(search.to_string(), "+bar:view foo view:");
+
+        assert!(search.take_category("view").is_empty());
     }
 
     #[test]
