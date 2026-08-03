@@ -990,6 +990,8 @@ fn map_node_subscription_list_to_state(
             },
             None => SubscriptionLevel::Unknown,
         })
+        // nodes with an unknown level, for example unreachable ones, do not affect the state
+        .filter(|level| *level != SubscriptionLevel::Unknown)
         .collect();
 
     let minimum = levels
@@ -1001,9 +1003,7 @@ fn map_node_subscription_list_to_state(
 
     match (minimum, mixed) {
         (SubscriptionLevel::None, _) => RemoteSubscriptionState::None,
-        (SubscriptionLevel::Unknown, false) => RemoteSubscriptionState::Unknown,
-        // treat unknown + active as active
-        (SubscriptionLevel::Unknown, true) => RemoteSubscriptionState::Active,
+        (SubscriptionLevel::Unknown, _) => RemoteSubscriptionState::Unknown,
         (_, true) => RemoteSubscriptionState::Mixed,
         (_, false) => RemoteSubscriptionState::Active,
     }
@@ -1534,16 +1534,81 @@ async fn get_location_info(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use crate::api::resources::{
-        RemoteWithResources, is_remotes_only, resource_matches_search_term, take_view_from_search,
+        RemoteWithResources, is_remotes_only, map_node_subscription_list_to_state,
+        resource_matches_search_term, take_view_from_search,
     };
     use crate::views::View;
     use pdm_api_types::Authid;
     use pdm_api_types::remotes::{Remote, RemoteType};
     use pdm_api_types::resource::{PveStorageResource, Resource};
+    use pdm_api_types::subscription::{
+        NodeSubscriptionInfo, RemoteSubscriptionState, SubscriptionLevel,
+    };
     use pdm_api_types::views::ViewConfigEntry;
     use pdm_search::{Search, SearchTerm};
     use proxmox_section_config::typed::ApiSectionDataEntry;
+    use proxmox_subscription::SubscriptionStatus;
+
+    #[test]
+    fn subscription_state() {
+        use RemoteSubscriptionState as State;
+        use SubscriptionLevel as Level;
+
+        let active = |level| {
+            Some(NodeSubscriptionInfo {
+                status: SubscriptionStatus::Active,
+                level,
+                ..Default::default()
+            })
+        };
+        let expired = Some(NodeSubscriptionInfo {
+            status: SubscriptionStatus::Expired,
+            level: Level::Premium,
+            ..Default::default()
+        });
+
+        let cases = [
+            (
+                vec![active(Level::Premium), active(Level::Premium)],
+                State::Active,
+            ),
+            (
+                vec![active(Level::Community), active(Level::Premium)],
+                State::Mixed,
+            ),
+            (vec![active(Level::Premium), expired.clone()], State::None),
+            (
+                vec![active(Level::Premium), active(Level::None)],
+                State::None,
+            ),
+            (vec![None, active(Level::Premium)], State::Active),
+            (
+                vec![None, active(Level::Community), active(Level::Premium)],
+                State::Mixed,
+            ),
+            (vec![None, active(Level::Premium), expired], State::None),
+            (
+                vec![active(Level::Unknown), active(Level::Basic)],
+                State::Active,
+            ),
+            (vec![None, active(Level::Unknown)], State::Unknown),
+        ];
+
+        for (count, (infos, expected)) in cases.into_iter().enumerate() {
+            let infos: HashMap<String, Option<NodeSubscriptionInfo>> = infos
+                .into_iter()
+                .enumerate()
+                .map(|(i, info)| (format!("node{i}"), info))
+                .collect();
+            assert!(
+                map_node_subscription_list_to_state(&infos) == expected,
+                "case: {count}"
+            );
+        }
+    }
 
     #[test]
     fn remote_type_term() {
