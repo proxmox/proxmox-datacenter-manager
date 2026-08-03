@@ -92,7 +92,7 @@ proxmox-node-status = "1"
 # API types for PVE (and later PMG?)
 pve-api-types = "8.1.15"
 # API types for PBS
-pbs-api-types = { version = "1.0.9", features = [ "enum-fallback" ] }
+pbs-api-types = { version = "1.0.18", features = [ "enum-fallback" ] }
 
 # PDM workspace
 server = { path = "server" }
