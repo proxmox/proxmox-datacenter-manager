@@ -204,6 +204,50 @@ pub(crate) struct RemoteWithResources {
     error: Option<String>,
 }
 
+impl RemoteWithResources {
+    /// Limit the resources to those in the view and matching the search.
+    ///
+    /// Returns false if the remote is not part of the view: none of its resources are in it, and it
+    /// is not a failed remote that the view explicitly includes.
+    fn filter_resources(
+        &mut self,
+        view: Option<&views::View>,
+        resource_type: Option<ResourceType>,
+        search: &Search,
+        remotes_only: bool,
+    ) -> bool {
+        // a remote is part of a view through its resources, so check this before dropping them
+        if let Some(view) = view {
+            self.resources
+                .retain(|resource| view.resource_matches(&self.remote_name, resource));
+
+            if self.resources.is_empty()
+                && !(self.error.is_some() && view.is_remote_explicitly_included(&self.remote_name))
+            {
+                return false;
+            }
+        }
+
+        if remotes_only {
+            self.resources.clear();
+        } else if resource_type.is_some() || !search.is_empty() {
+            self.resources.retain(|resource| {
+                if let Some(resource_type) = resource_type {
+                    if resource.resource_type() != resource_type {
+                        return false;
+                    }
+                }
+
+                search.matches(|term| {
+                    resource_matches_search_term(&self.remote_name, self.remote.ty, resource, term)
+                })
+            });
+        }
+
+        true
+    }
+}
+
 impl From<RemoteWithResources> for RemoteResources {
     fn from(val: RemoteWithResources) -> Self {
         RemoteResources {
@@ -399,8 +443,9 @@ pub(crate) async fn get_resources_impl(
             continue;
         }
         let filter = filters.clone();
+        let view = view.clone();
         let handle = tokio::spawn(async move {
-            let (mut resources, error) = match get_resources_for_remote(&remote, max_age).await {
+            let (resources, error) = match get_resources_for_remote(&remote, max_age).await {
                 Ok(resources) => (resources, None),
                 Err(error) => {
                     tracing::debug!("failed to get resources from remote - {error:?}");
@@ -408,28 +453,15 @@ pub(crate) async fn get_resources_impl(
                 }
             };
 
-            if remotes_only {
-                resources.clear();
-            } else if resource_type.is_some() || !filter.is_empty() {
-                resources.retain(|resource| {
-                    if let Some(resource_type) = resource_type {
-                        if resource.resource_type() != resource_type {
-                            return false;
-                        }
-                    }
-
-                    filter.matches(|filter| {
-                        resource_matches_search_term(&remote_name, remote.ty, resource, filter)
-                    })
-                });
-            }
-
-            RemoteWithResources {
+            let mut remote_with_resources = RemoteWithResources {
                 remote_name,
                 remote,
                 resources,
                 error,
-            }
+            };
+            remote_with_resources
+                .filter_resources(view.as_ref(), resource_type, &filter, remotes_only)
+                .then_some(remote_with_resources)
         });
 
         join_handles.push(handle);
@@ -437,7 +469,9 @@ pub(crate) async fn get_resources_impl(
 
     let mut remote_resources = Vec::new();
     for handle in join_handles {
-        let remote_with_resources = handle.await?;
+        let Some(remote_with_resources) = handle.await? else {
+            continue;
+        };
 
         if filters.is_empty()
             || !remote_with_resources.resources.is_empty()
@@ -452,17 +486,6 @@ pub(crate) async fn get_resources_impl(
         {
             remote_resources.push(remote_with_resources);
         }
-    }
-
-    if let Some(view) = &view {
-        remote_resources.retain_mut(|r| {
-            r.resources
-                .retain(|resource| view.resource_matches(&r.remote_name, resource));
-
-            let has_any_matched_resources = !r.resources.is_empty();
-            has_any_matched_resources
-                || (r.error.is_some() && view.is_remote_explicitly_included(&r.remote_name))
-        });
     }
 
     Ok(remote_resources)
@@ -1504,11 +1527,15 @@ async fn get_location_info(
 #[cfg(test)]
 mod tests {
     use crate::api::resources::{
-        is_remotes_only, resource_matches_search_term, take_view_from_search,
+        RemoteWithResources, is_remotes_only, resource_matches_search_term, take_view_from_search,
     };
-    use pdm_api_types::remotes::RemoteType;
+    use crate::views::View;
+    use pdm_api_types::Authid;
+    use pdm_api_types::remotes::{Remote, RemoteType};
     use pdm_api_types::resource::{PveStorageResource, Resource};
+    use pdm_api_types::views::ViewConfigEntry;
     use pdm_search::{Search, SearchTerm};
+    use proxmox_section_config::typed::ApiSectionDataEntry;
 
     #[test]
     fn remote_type_term() {
@@ -1613,6 +1640,74 @@ mod tests {
         for (count, (case, expected)) in cases.into_iter().enumerate() {
             let search = Search::from_iter(case.into_iter());
             assert_eq!(is_remotes_only(&search), expected, "case: {count}");
+        }
+    }
+
+    #[test]
+    fn filter_resources_in_view() {
+        let config = ViewConfigEntry::parse_section_config(
+            "views.cfg",
+            "
+view: test
+    include remote=failed
+    include resource-id=remote/a/storage/node/local
+",
+        )
+        .unwrap();
+        let ViewConfigEntry::View(config) = config.get("test").unwrap();
+        let view = View::new(config.clone());
+
+        let make_remote = |name: &str, failed: bool| {
+            let storages: &[&str] = if failed { &[] } else { &["local", "other"] };
+            RemoteWithResources {
+                remote_name: name.into(),
+                remote: Remote {
+                    ty: RemoteType::Pve,
+                    id: name.into(),
+                    nodes: Vec::new(),
+                    authid: Authid::root_auth_id().clone(),
+                    token: String::new(),
+                    web_url: None,
+                },
+                resources: storages
+                    .iter()
+                    .map(|storage| {
+                        Resource::PveStorage(PveStorageResource {
+                            disk: 0,
+                            maxdisk: 0,
+                            id: format!("remote/{name}/storage/node/{storage}"),
+                            storage: storage.to_string(),
+                            node: "node".into(),
+                            status: "available".into(),
+                            shared: false,
+                        })
+                    })
+                    .collect(),
+                error: failed.then(|| "error".into()),
+            }
+        };
+
+        let cases = [
+            ("a", false, "+type:remote", Some(vec![])),
+            ("b", false, "+type:remote", None),
+            ("failed", true, "+type:remote", Some(vec![])),
+            ("c", true, "+type:remote", None),
+            ("a", false, "", Some(vec!["local"])),
+            ("a", false, "other", Some(vec![])),
+            ("b", false, "", None),
+        ];
+        for (name, failed, search, expected) in cases {
+            let mut remote = make_remote(name, failed);
+            let search = Search::from(search);
+            let remotes_only = is_remotes_only(&search);
+
+            let in_view = remote.filter_resources(Some(&view), None, &search, remotes_only);
+            let names: Vec<&str> = remote.resources.iter().map(Resource::name).collect();
+            assert_eq!(
+                in_view.then_some(names),
+                expected,
+                "remote: {name}, search: {search}"
+            );
         }
     }
 }
