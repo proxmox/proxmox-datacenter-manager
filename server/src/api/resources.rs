@@ -68,7 +68,6 @@ enum MatchCategory {
     Remote,
     RemoteType,
     Property,
-    View,
 }
 
 impl std::str::FromStr for MatchCategory {
@@ -85,7 +84,6 @@ impl std::str::FromStr for MatchCategory {
             "remote" => MatchCategory::Remote,
             "remote-type" => MatchCategory::RemoteType,
             "property" => MatchCategory::Property,
-            "view" => MatchCategory::View,
             _ => bail!("invalid category"),
         };
         Ok(category)
@@ -116,7 +114,6 @@ impl MatchCategory {
                 .to_lowercase()
                 .split(",")
                 .any(|property| property == search_term.to_lowercase()),
-            MatchCategory::View => true,
         }
     }
 }
@@ -149,7 +146,6 @@ fn resource_matches_search_term(
                 }
                 _ => false,
             },
-            MatchCategory::View => return None,
         },
         Some(Err(_)) => false,
         None => {
@@ -181,7 +177,6 @@ fn remote_matches_search_term(
             MatchCategory::Template => false,
             MatchCategory::RemoteType => category.matches(&remote.ty.to_string(), &term.value),
             MatchCategory::NetworkType => false,
-            MatchCategory::View => true,
         },
         Some(Err(_)) => false,
         None => {
@@ -326,6 +321,23 @@ fn is_remotes_only(filters: &Search) -> bool {
     is_required || (optional_matches > 0 && optional_matches == optional_terms)
 }
 
+/// Remove the `view:` terms from the search and return the view to limit the results to.
+fn take_view_from_search(view: Option<&str>, search: &mut Search) -> Result<Option<String>, Error> {
+    let mut selected = view.map(String::from);
+
+    for term in search.take_category("view") {
+        match &selected {
+            Some(view) if *view != term.value => {
+                http_bail!(BAD_REQUEST, "cannot filter by more than one view");
+            }
+            Some(_) => (),
+            None => selected = Some(term.value),
+        }
+    }
+
+    Ok(selected)
+}
+
 // called from resource_cache where no RPCEnvironment is initialized..
 pub(crate) async fn get_resources_impl(
     max_age: u64,
@@ -334,6 +346,11 @@ pub(crate) async fn get_resources_impl(
     view: Option<&str>,
     rpcenv: Option<&mut dyn RpcEnvironment>,
 ) -> Result<Vec<RemoteWithResources>, Error> {
+    let mut filters = search.map(Search::from).unwrap_or_default();
+    // a view from the search must pass the same permission check as the view parameter
+    let view = take_view_from_search(view, &mut filters)?;
+    let view = view.as_deref();
+
     let user_info = CachedUserInfo::new()?;
     let mut opt_auth_id = None;
     if let Some(ref rpcenv) = rpcenv {
@@ -343,7 +360,7 @@ pub(crate) async fn get_resources_impl(
             .parse()?;
 
         // NOTE: Assumption is that the regular permission check is completely replaced by a check
-        // on the view ACL object *if* a view parameter is passed.
+        // on the view ACL object *if* a view is selected.
         if let Some(view) = &view {
             user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
         } else if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
@@ -356,21 +373,7 @@ pub(crate) async fn get_resources_impl(
     let (remotes_config, _) = pdm_config::remotes::config()?;
     let mut join_handles = Vec::new();
 
-    let filters = search.map(Search::from).unwrap_or_default();
-
     let view = views::get_optional_view(view)?;
-
-    let mut view_filter_from_search = None;
-    filters.matches(|term| {
-        if let Some("view") = term.category.as_deref() {
-            view_filter_from_search = Some(term.value.to_string());
-        }
-        true
-    });
-
-    let view = view.or(views::get_optional_view(
-        view_filter_from_search.as_deref(),
-    )?);
 
     let remotes_only = is_remotes_only(&filters);
 
@@ -1502,8 +1505,32 @@ async fn get_location_info(
 
 #[cfg(test)]
 mod tests {
-    use crate::api::resources::is_remotes_only;
+    use crate::api::resources::{is_remotes_only, take_view_from_search};
     use pdm_search::{Search, SearchTerm};
+
+    #[test]
+    fn view_from_search() {
+        let take_view = |view, search: &str| {
+            let mut search = Search::from(search);
+            take_view_from_search(view, &mut search).map(|view| (view, search.to_string()))
+        };
+
+        let cases = [
+            (None, "foo", None, "foo"),
+            (Some("a"), "foo", Some("a"), "foo"),
+            (None, "+view:a foo", Some("a"), "foo"),
+            (None, "view:a", Some("a"), ""),
+            (Some("a"), "view:a +view:a", Some("a"), ""),
+        ];
+        for (view, search, expected_view, expected_search) in cases {
+            let (selected, rest) = take_view(view, search).unwrap();
+            assert_eq!(selected.as_deref(), expected_view, "search: {search}");
+            assert_eq!(rest, expected_search, "search: {search}");
+        }
+
+        assert!(take_view(Some("a"), "view:b").is_err());
+        assert!(take_view(None, "+view:a view:b").is_err());
+    }
 
     #[test]
     fn is_remote_only() {
