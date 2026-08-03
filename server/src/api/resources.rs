@@ -547,18 +547,19 @@ pub async fn get_status(
         let mut seen_storages = HashSet::new();
         for resource in remote_with_resources.resources {
             match resource {
-                Resource::PveStorage(r) => {
-                    match r.status.as_str() {
-                        "available" => counts.storages.available += 1,
-                        _ => counts.storages.unknown += 1,
+                Resource::PveStorage(r) => match r.status.as_str() {
+                    // Entries for nodes without current data, like offline ones, have no usage, so
+                    // a shared storage must be counted from one of its available entries.
+                    "available" => {
+                        counts.storages.available += 1;
+                        if !r.shared || seen_storages.insert(r.storage) {
+                            counts.pve_storage_stats.total += r.maxdisk;
+                            counts.pve_storage_stats.used += r.disk;
+                            counts.pve_storage_stats.avail += r.maxdisk - r.disk;
+                        }
                     }
-                    if !r.shared || !seen_storages.contains(&r.storage) {
-                        counts.pve_storage_stats.total += r.maxdisk;
-                        counts.pve_storage_stats.used += r.disk;
-                        counts.pve_storage_stats.avail += r.maxdisk - r.disk;
-                        seen_storages.insert(r.storage);
-                    }
-                }
+                    _ => counts.storages.unknown += 1,
+                },
                 Resource::PveQemu(r) => match r.status.as_str() {
                     _ if r.template => counts.qemu.template += 1,
                     "running" => {
