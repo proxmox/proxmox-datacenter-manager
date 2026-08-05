@@ -510,7 +510,7 @@ pub(crate) async fn get_resources_impl(
             },
         }
     },
-    returns: { type: RemoteResources },
+    returns: { type: ResourcesStatus },
 )]
 /// Return the amount of configured/seen resources by type
 pub async fn get_status(
