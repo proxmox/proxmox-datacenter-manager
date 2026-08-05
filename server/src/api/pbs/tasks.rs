@@ -107,6 +107,7 @@ pub async fn get_task_status(
         if !wait || !status.is_running() {
             break Ok(status);
         }
+        tokio::time::sleep(crate::api::REMOTE_TASK_POLL_INTERVAL).await;
     }
 }
 

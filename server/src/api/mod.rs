@@ -1,5 +1,7 @@
 //! Common API endpoints
 
+use std::time::Duration;
+
 use anyhow::{Error, bail};
 use pdm_api_types::{RemoteUpid, remotes::RemoteType};
 use serde_json::{Value, json};
@@ -108,3 +110,6 @@ pub(crate) fn verify_upid(
 
     Ok(())
 }
+
+/// Interval between status requests while waiting for a remote task to finish.
+pub(crate) const REMOTE_TASK_POLL_INTERVAL: Duration = Duration::from_secs(1);
