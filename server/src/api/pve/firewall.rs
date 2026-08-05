@@ -380,12 +380,7 @@ pub async fn cluster_firewall_status(
     #[state] app: PdmApplication,
 ) -> Result<RemoteFirewallStatus, Error> {
     let (remote_config, _) = app.remote_config().read()?;
-
-    let remote_obj = remote_config
-        .into_iter()
-        .find(|(id, _)| id == &remote)
-        .map(|(_, r)| r)
-        .ok_or_else(|| anyhow::format_err!("Remote '{}' not found", remote))?;
+    let remote_obj = super::get_remote(&remote_config, &remote)?.clone();
 
     // 1: fetch cluster-level data (status + guests)
     let cluster_fetcher = ParallelFetcher::new(app.clone(), ());
