@@ -296,7 +296,14 @@ fn check_all_remotes_allowed(
                 optional: true,
             },
             "search": {
-                description: "Search term to filter for, uses special syntax e.g. <TODO>",
+                description: "Search terms to filter resources and remotes by, separated by \
+                    spaces. A term is either a value matched against names and IDs, or \
+                    `category:value` with one of the categories `type`, `network-type`, `name`, \
+                    `id`, `status`, `template`, `remote`, `remote-type`, `property` or `view`. \
+                    Terms prefixed with `+` must all match. If there are terms without the \
+                    prefix, at least one of them must match too. A `view:<id>` term limits the \
+                    results to that view like the `view` parameter; only one view can be \
+                    selected.",
                 optional: true,
             },
             "resource-type": {
