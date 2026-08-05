@@ -23,7 +23,7 @@ use crate::api::remotes::shell::TermTicketType;
 
 use super::{
     check_guest_delete_perms, check_guest_list_permissions, check_guest_permissions,
-    connect_to_remote, connect_to_remote_by_id, new_remote_upid,
+    connect_to_remote, connect_to_remote_by_id, new_remote_upid, query_all_nodes,
 };
 
 use super::find_node_for_vm;
@@ -101,7 +101,8 @@ const LXC_SNAPSHOT_SUBDIRS: SubdirMap = &sorted!([
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
     },
 )]
-/// Query the remote's list of lxc containers. If no node is provided, the all nodes are queried.
+/// Query the remote's list of lxc containers. If no node is provided, all nodes are queried,
+/// leaving out offline nodes and nodes whose request fails.
 pub async fn list_lxc(
     remote: String,
     node: Option<String>,
@@ -116,11 +117,10 @@ pub async fn list_lxc(
     let list = if let Some(node) = node {
         pve.list_lxc(&node).await?
     } else {
-        let mut list = Vec::new();
-        for node in pve.list_nodes().await? {
-            list.extend(pve.list_lxc(&node.node).await?);
-        }
-        list
+        query_all_nodes(&remote, &pve, |pve, node| async move {
+            pve.list_lxc(&node).await
+        })
+        .await?
     };
 
     if top_level_allowed {

@@ -1,8 +1,10 @@
 //! Manage PVE instances.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::{Context, Error, bail, format_err};
+use futures::StreamExt;
 
 use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{
@@ -23,6 +25,7 @@ use pdm_api_types::{
     RemoteUpid,
 };
 
+use pve_api_types::ClusterNodeIndexResponseStatus;
 use pve_api_types::ClusterNodeStatus;
 use pve_api_types::ListRealm;
 use pve_api_types::PveUpid;
@@ -33,6 +36,7 @@ use super::resources::{map_pve_lxc, map_pve_node, map_pve_qemu, map_pve_storage}
 use crate::api::remotes::RemoteIterator;
 use crate::connection::PveClient;
 use crate::connection::{self, probe_tls_connection};
+use crate::parallel_fetcher::DEFAULT_MAX_CONNECTIONS_PER_REMOTE;
 use crate::remote_tasks;
 use crate::remote_updates::get_available_updates_for_remote;
 
@@ -389,6 +393,57 @@ async fn find_node_for_vm(
             .and_then(|entry| entry.node)
             .ok_or_else(|| http_err!(NOT_FOUND, "no such vmid"))?,
     })
+}
+
+/// Run a per-node request on all nodes of a remote and combine the results.
+///
+/// Offline nodes are skipped and failing nodes are logged, so that a single unavailable node does
+/// not fail the whole result. An error is returned only if every queried node failed.
+async fn query_all_nodes<T, F, Fut>(
+    remote: &str,
+    pve: &Arc<PveClient>,
+    request: F,
+) -> Result<Vec<T>, Error>
+where
+    F: Fn(Arc<PveClient>, String) -> Fut,
+    Fut: Future<Output = Result<Vec<T>, proxmox_client::Error>>,
+{
+    let requests = pve
+        .list_nodes()
+        .await?
+        .into_iter()
+        // A node without status data yet is reported as "unknown" even if it is reachable.
+        .filter(|node| node.status != ClusterNodeIndexResponseStatus::Offline)
+        .map(|node| {
+            let response = request(Arc::clone(pve), node.node.clone());
+            async move { (node.node, response.await) }
+        });
+
+    let responses: Vec<_> = futures::stream::iter(requests)
+        .buffered(DEFAULT_MAX_CONNECTIONS_PER_REMOTE)
+        .collect()
+        .await;
+
+    let mut list = Vec::new();
+    let mut any_succeeded = false;
+    let mut last_error = None;
+    for (node, response) in responses {
+        match response {
+            Ok(items) => {
+                list.extend(items);
+                any_succeeded = true;
+            }
+            Err(err) => {
+                log::warn!("failed to query node '{node}' of remote '{remote}' - {err}");
+                last_error = Some(err);
+            }
+        }
+    }
+
+    match last_error {
+        Some(err) if !any_succeeded => Err(err.into()),
+        _ => Ok(list),
+    }
 }
 
 fn check_guest_delete_perms(

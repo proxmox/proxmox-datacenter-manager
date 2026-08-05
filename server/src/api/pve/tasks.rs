@@ -12,7 +12,7 @@ use pdm_api_types::{
     TASKLOG_DOWNLOAD_PARAM_SCHEMA, TASKLOG_LIMIT_PARAM_SCHEMA, TASKLOG_START_PARAM_SCHEMA,
 };
 
-use super::connect_to_remote_by_id;
+use super::{connect_to_remote_by_id, query_all_nodes};
 
 pub const ROUTER: Router = Router::new()
     .get(&API_METHOD_LIST_TASKS)
@@ -51,7 +51,8 @@ const UPID_API_SUBDIRS: SubdirMap = &sorted!([
         }
     },
 )]
-/// Get the list of tasks either for a specific node, or query all at once.
+/// Get the list of tasks either for a specific node, or query all at once. When querying all
+/// nodes, offline nodes and nodes whose request fails are left out.
 async fn list_tasks(
     remote: String,
     node: Option<String>,
@@ -61,11 +62,10 @@ async fn list_tasks(
     if let Some(node) = node {
         Ok(pve.get_task_list(&node, Default::default()).await?)
     } else {
-        let mut entry = Vec::new();
-        for node in pve.list_nodes().await? {
-            entry.extend(pve.get_task_list(&node.node, Default::default()).await?);
-        }
-        Ok(entry)
+        query_all_nodes(&remote, &pve, |pve, node| async move {
+            pve.get_task_list(&node, Default::default()).await
+        })
+        .await
     }
 }
 
