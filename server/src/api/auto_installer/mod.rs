@@ -175,7 +175,9 @@ fn verify_answer_authorization_header(header: &str) -> Option<String> {
         return None;
     }
 
-    let _lock = pdm_config::auto_install::tokens_read_lock();
+    let _lock = pdm_config::auto_install::tokens_read_lock()
+        .inspect_err(|err| log::error!("failed to lock auto-installer token config - {err:#}"))
+        .ok()?;
     let (tokens, _) = pdm_config::auto_install::read_tokens().ok()?;
 
     let (id, secret) = token.split_once(':').unwrap_or_default();
@@ -201,7 +203,7 @@ fn verify_answer_authorization_header(header: &str) -> Option<String> {
 ///
 /// The system information data is saved in any case to make them easily inspectable.
 fn new_installation(token_id: &String, payload: AnswerFetchData) -> Result<AutoInstallerConfig> {
-    let _lock = pdm_config::auto_install::installations_write_lock();
+    let _lock = pdm_config::auto_install::installations_write_lock()?;
 
     // Uuid::generate() is backed by uuid_generate(3), 122 bits of randomness;
     // a collision against any past installation is not realistic, so persist
@@ -311,7 +313,7 @@ fn new_installation(token_id: &String, payload: AnswerFetchData) -> Result<AutoI
 ///
 /// Get all automated installations.
 fn list_installations(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Installation>> {
-    let _lock = pdm_config::auto_install::installations_read_lock();
+    let _lock = pdm_config::auto_install::installations_read_lock()?;
 
     let (mut config, digest) = pdm_config::auto_install::read_installations()?;
 
@@ -340,7 +342,7 @@ fn list_installations(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Installatio
 ///
 /// Remove an installation entry.
 fn delete_installation(uuid: Uuid) -> Result<()> {
-    let _lock = pdm_config::auto_install::installations_write_lock();
+    let _lock = pdm_config::auto_install::installations_write_lock()?;
 
     if !pdm_config::auto_install::remove_installation(&uuid.to_string())? {
         http_bail!(NOT_FOUND, "no such entry {uuid:?}");
@@ -407,7 +409,7 @@ async fn create_prepared_answer(
     root_password: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<PreparedInstallationConfigCreateResult> {
-    let _lock = pdm_config::auto_install::prepared_answers_write_lock();
+    let _lock = pdm_config::auto_install::prepared_answers_write_lock()?;
     let (mut prepared, _) = pdm_config::auto_install::read_prepared_answers()?;
 
     if prepared.contains_key(&config.id) {
@@ -542,7 +544,7 @@ async fn update_prepared_answer(
     digest: Option<ConfigDigest>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<PreparedInstallationConfigUpdateResult> {
-    let _lock = pdm_config::auto_install::prepared_answers_write_lock();
+    let _lock = pdm_config::auto_install::prepared_answers_write_lock()?;
 
     let (mut prepared, config_digest) = pdm_config::auto_install::read_prepared_answers()?;
     config_digest.detect_modification(digest.as_ref())?;
@@ -837,7 +839,7 @@ async fn update_prepared_answer(
 ///
 /// Deletes a prepared auto-installer answer configuration.
 async fn delete_prepared_answer(id: String) -> Result<()> {
-    let _lock = pdm_config::auto_install::prepared_answers_write_lock();
+    let _lock = pdm_config::auto_install::prepared_answers_write_lock()?;
 
     let (mut prepared, _) = pdm_config::auto_install::read_prepared_answers()?;
     if prepared.remove(&id).is_none() {
@@ -902,7 +904,7 @@ fn validate_template_map(map: &BTreeMap<String, i32>) -> Result<()> {
 ///
 /// Handles the post-installation hook for all installations.
 async fn handle_post_hook(uuid: Uuid, token: String, info: PostHookInfo) -> Result<()> {
-    let _lock = pdm_config::auto_install::installations_write_lock();
+    let _lock = pdm_config::auto_install::installations_write_lock()?;
     let (mut installations, _) = pdm_config::auto_install::read_installations()?;
 
     // Same generic error for unknown UUID, wrong status, already-handled hook,
@@ -1000,7 +1002,7 @@ fn create_token(
     expire_at: Option<i64>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<AnswerTokenCreateResult> {
-    let _lock = pdm_config::auto_install::tokens_write_lock();
+    let _lock = pdm_config::auto_install::tokens_write_lock()?;
 
     let authid = rpcenv
         .get_auth_id()
@@ -1073,7 +1075,7 @@ async fn update_token(
     regenerate_secret: bool,
     digest: Option<ConfigDigest>,
 ) -> Result<AnswerTokenUpdateResult> {
-    let _lock = pdm_config::auto_install::tokens_write_lock();
+    let _lock = pdm_config::auto_install::tokens_write_lock()?;
     let (tokens, config_digest) = pdm_config::auto_install::read_tokens()?;
 
     config_digest.detect_modification(digest.as_ref())?;
@@ -1170,7 +1172,7 @@ async fn delete_token(id: String) -> Result<()> {
         );
     }
 
-    let _lock = pdm_config::auto_install::tokens_write_lock();
+    let _lock = pdm_config::auto_install::tokens_write_lock()?;
     pdm_config::auto_install::delete_token(&id)
 }
 
@@ -1472,7 +1474,7 @@ fn installer_accepts_answer(reported: Option<(u32, u32)>, required: (u32, u32)) 
 ///
 /// `id` - ID of the template to update.
 fn increment_template_counters(id: &str) -> Result<()> {
-    let _lock = pdm_config::auto_install::prepared_answers_write_lock();
+    let _lock = pdm_config::auto_install::prepared_answers_write_lock()?;
     let (mut prepared, _) = pdm_config::auto_install::read_prepared_answers()?;
 
     let conf = match prepared.get_mut(id) {
