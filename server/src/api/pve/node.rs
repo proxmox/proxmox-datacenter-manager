@@ -1,10 +1,11 @@
-use anyhow::Error;
+use anyhow::{Context, Error};
 
-use proxmox_router::{Permission, Router, SubdirMap, list_subdirs_api_method};
+use proxmox_access_control::CachedUserInfo;
+use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
-use pdm_api_types::{NODE_SCHEMA, PRIV_RESOURCE_AUDIT, remotes::REMOTE_ID_SCHEMA};
+use pdm_api_types::{Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, remotes::REMOTE_ID_SCHEMA};
 use pve_api_types::{NodeConfig, StorageContent};
 
 use crate::api::{nodes::sdn, pve::storage};
@@ -140,6 +141,7 @@ async fn get_network(
     }
 )]
 /// Get status for all datastores
+#[allow(clippy::too_many_arguments)]
 async fn get_storages(
     remote: String,
     node: String,
@@ -148,7 +150,21 @@ async fn get_storages(
     format: Option<bool>,
     storage: Option<String>,
     target: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::StorageInfo>, Error> {
+    if let Some(target) = &target {
+        let auth_id: Authid = rpcenv
+            .get_auth_id()
+            .context("no authid available")?
+            .parse()?;
+        CachedUserInfo::new()?.check_privs(
+            &auth_id,
+            &["resource", &remote, "node", target],
+            PRIV_RESOURCE_AUDIT,
+            false,
+        )?;
+    }
+
     let client = super::connect_to_remote_by_id(&remote)?;
     let list = client
         .list_storages(&node, content, enabled, format, storage, target)
