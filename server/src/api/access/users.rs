@@ -136,8 +136,8 @@ pub fn create_user(
     // Fails if realm does not exist!
     let authenticator = crate::auth::lookup_authenticator(realm)?;
 
-    proxmox_access_control::user::save_config(&section_config)?;
-
+    // Save the user only after storing the password, which can still fail, for example for realms
+    // that do not support it.
     if let Some(password) = password {
         let user_info = CachedUserInfo::new()?;
         let current_auth_id: Authid = rpcenv
@@ -150,6 +150,8 @@ pub fn create_user(
         let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());
         authenticator.store_password(config.userid.name(), &password, client_ip.as_ref())?;
     }
+
+    proxmox_access_control::user::save_config(&section_config)?;
 
     Ok(())
 }
