@@ -154,7 +154,13 @@ pub async fn get_task_status(
         // FIXME: fine-grained task filtering?
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
     },
-    returns: { type: pve_api_types::TaskStatus },
+    returns: {
+        type: Array,
+        items: {
+            type: pve_api_types::TaskLogLine,
+        },
+        description: "Array of task log lines",
+    },
 )]
 /// Read a task log.
 async fn read_task_log(

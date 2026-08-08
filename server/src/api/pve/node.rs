@@ -185,7 +185,7 @@ async fn get_status(remote: String, node: String) -> Result<pve_api_types::NodeS
     access: {
         permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}"], PRIV_RESOURCE_AUDIT, false),
     },
-    returns: { type: pve_api_types::NodeStatus },
+    returns: { type: pve_api_types::NodeSubscriptionInfo },
 )]
 /// Get subscription for the node
 async fn get_subscription(
