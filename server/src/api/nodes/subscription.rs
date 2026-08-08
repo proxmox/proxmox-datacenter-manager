@@ -114,6 +114,27 @@ fn check_counts(stats: &SubscriptionStatistics) -> Result<(), Error> {
     }
 }
 
+/// Check whether the remotes are ineligible even if every node with unknown subscription state
+/// has a Basic or higher subscription.
+///
+/// A remote that could not be queried at all has an unknown number of nodes, so the remotes are
+/// never definitely ineligible then.
+fn definitely_ineligible(
+    subscription_infos: &HashMap<
+        String,
+        (RemoteType, HashMap<String, Option<NodeSubscriptionInfo>>),
+    >,
+) -> bool {
+    let mut stats = count_subscriptions(subscription_infos);
+    for (_remote_type, remote_infos) in subscription_infos.values() {
+        if remote_infos.is_empty() {
+            return false;
+        }
+        stats.active_subscriptions += remote_infos.values().filter(|info| info.is_none()).count();
+    }
+    check_counts(&stats).is_err()
+}
+
 #[api(
     access: { permission: &Permission::Anybody, },
     input: {
@@ -171,7 +192,14 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
     let stats = count_subscriptions(&infos);
 
     if let Err(err) = check_counts(&stats) {
-        update_apt_auth(APT_AUTH_FN, apt_auth_file_opts(), APT_AUTH_URL, None, None)?;
+        if definitely_ineligible(&infos) {
+            update_apt_auth(APT_AUTH_FN, apt_auth_file_opts(), APT_AUTH_URL, None, None)?;
+        } else {
+            log::warn!(
+                "keeping enterprise repository access, the subscription state of some remotes \
+                is unknown"
+            );
+        }
         log::debug!("failed PDM subscription eligibility check - {err}");
         return Err(err);
     }
@@ -183,6 +211,7 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
             log::warn!("skipping unknown remote type {remote_type}");
             continue;
         }
+        let mut state_unknown = remote_info.is_empty();
         for (node, node_info) in remote_info.iter() {
             if let Some(info) = node_info {
                 if info.status == SubscriptionStatus::Active
@@ -257,7 +286,15 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
                 }
             } else {
                 log::debug!("no subscription info found for {node}");
+                state_unknown = true;
             }
+        }
+        // Remotes with an eligible subscription in their cached state were queried above and do
+        // not get here.
+        if state_unknown {
+            query_error = Some(format_err!(
+                "could not query the subscription of all nodes of remote '{remote_name}'"
+            ));
         }
     }
 
@@ -279,3 +316,77 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
 pub const ROUTER: Router = Router::new()
     .get(&API_METHOD_GET_SUBSCRIPTION)
     .post(&API_METHOD_CHECK_SUBSCRIPTION);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn basic_subscription(key: &str) -> Option<NodeSubscriptionInfo> {
+        Some(NodeSubscriptionInfo {
+            status: SubscriptionStatus::Active,
+            key: Some(key.to_string()),
+            level: SubscriptionLevel::Basic,
+            ..Default::default()
+        })
+    }
+
+    /// One PVE remote with the given nodes and one PBS remote without subscription.
+    fn remotes(
+        pve_nodes: Vec<(&str, Option<NodeSubscriptionInfo>)>,
+    ) -> HashMap<String, (RemoteType, HashMap<String, Option<NodeSubscriptionInfo>>)> {
+        let pve_nodes = pve_nodes
+            .into_iter()
+            .map(|(node, info)| (node.to_string(), info))
+            .collect();
+        let pbs_nodes = HashMap::from([(
+            "localhost".to_string(),
+            Some(NodeSubscriptionInfo::default()),
+        )]);
+        HashMap::from([
+            ("pve".to_string(), (RemoteType::Pve, pve_nodes)),
+            ("pbs".to_string(), (RemoteType::Pbs, pbs_nodes)),
+        ])
+    }
+
+    #[test]
+    fn unknown_subscription_state_keeps_repository_access() {
+        // A PVE remote that could not be queried at all may have any number of subscribed nodes.
+        let infos = remotes(vec![]);
+        assert!(check_counts(&count_subscriptions(&infos)).is_err());
+        assert!(!definitely_ineligible(&infos));
+
+        // A known node without information would make the remotes eligible if it is subscribed.
+        let infos = remotes(vec![
+            ("a", basic_subscription("key-a")),
+            ("b", basic_subscription("key-b")),
+            ("c", basic_subscription("key-c")),
+            ("d", None),
+        ]);
+        assert!(check_counts(&count_subscriptions(&infos)).is_err());
+        assert!(!definitely_ineligible(&infos));
+    }
+
+    #[test]
+    fn known_subscription_state_removes_repository_access() {
+        let unsubscribed = || Some(NodeSubscriptionInfo::default());
+
+        let infos = remotes(vec![
+            ("a", basic_subscription("key-a")),
+            ("b", basic_subscription("key-b")),
+            ("c", basic_subscription("key-c")),
+            ("d", unsubscribed()),
+        ]);
+        assert!(check_counts(&count_subscriptions(&infos)).is_err());
+        assert!(definitely_ineligible(&infos));
+
+        // A node without information cannot make up for two unsubscribed ones.
+        let infos = remotes(vec![
+            ("a", basic_subscription("key-a")),
+            ("b", basic_subscription("key-b")),
+            ("c", None),
+            ("d", unsubscribed()),
+            ("e", unsubscribed()),
+        ]);
+        assert!(definitely_ineligible(&infos));
+    }
+}
