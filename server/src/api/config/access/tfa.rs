@@ -9,7 +9,7 @@ use proxmox_router::list_subdirs_api_method;
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap};
 use proxmox_schema::api;
 
-use pdm_api_types::PROXMOX_CONFIG_DIGEST_SCHEMA;
+use pdm_api_types::{PRIV_SYS_MODIFY, PROXMOX_CONFIG_DIGEST_SCHEMA};
 
 use crate::auth::tfa::{self, WebauthnConfig, WebauthnConfigUpdater};
 
@@ -81,6 +81,9 @@ pub enum DeletableProperty {
                 schema: PROXMOX_CONFIG_DIGEST_SCHEMA,
             },
         },
+    },
+    access: {
+        permission: &Permission::Privilege(&["system"], PRIV_SYS_MODIFY, false),
     },
 )]
 /// Update the TFA configuration.
