@@ -353,8 +353,10 @@ pub fn delete_user(userid: Userid, digest: Option<ConfigDigest>) -> Result<(), E
         None => bail!("user '{userid}' does not exist."),
     }
 
-    let authenticator = crate::auth::lookup_authenticator(userid.realm())?;
-    match authenticator.remove_password(userid.name()) {
+    // Users of a removed realm must stay deletable.
+    let remove_password = crate::auth::lookup_authenticator(userid.realm())
+        .and_then(|authenticator| authenticator.remove_password(userid.name()));
+    match remove_password {
         Ok(()) => {}
         Err(err) => {
             eprintln!(
