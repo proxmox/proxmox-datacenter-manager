@@ -7,19 +7,15 @@ use std::path::PathBuf;
 use anyhow::{Error, bail, format_err};
 use nix::sys::stat::Mode;
 
-use proxmox_access_control::types::User;
 use proxmox_config_digest::ConfigDigest;
 use proxmox_product_config::{ApiLockGuard, open_api_lockfile};
 use proxmox_sys::error::SysError;
 use proxmox_sys::fs::CreateOptions;
-use proxmox_tfa::totp::Totp;
 
 pub use proxmox_tfa::api::{
-    TfaChallenge, TfaConfig, TfaResponse, UserChallengeAccess, WebauthnConfig,
-    WebauthnConfigUpdater,
+    TfaConfig, TfaResponse, UserChallengeAccess, WebauthnConfig, WebauthnConfigUpdater,
 };
 
-use pdm_api_types::Userid;
 use pdm_buildcfg::configdir;
 
 const CONF_FILE: &str = configdir!("/auth/tfa.json");
@@ -73,12 +69,6 @@ pub fn write(data: &TfaConfig) -> Result<(), Error> {
 
     let json = serde_json::to_vec(data)?;
     proxmox_sys::fs::replace_file(CONF_FILE, &json, options, true)
-}
-
-/// Cleanup non-existent users from the tfa config.
-pub fn cleanup_users(data: &mut TfaConfig, config: &proxmox_section_config::SectionConfigData) {
-    data.users
-        .retain(|user, _| config.lookup::<User>("user", user.as_str()).is_ok());
 }
 
 /// Container of `TfaUserChallenges` with the corresponding file lock guard.
@@ -154,77 +144,6 @@ impl TfaUserChallengeData {
 
         Ok(())
     }
-}
-
-/// Get an optional TFA challenge for a user.
-pub fn login_challenge(userid: &Userid) -> Result<Option<TfaChallenge>, Error> {
-    let _lock = write_lock()?;
-    read()?.authentication_challenge(&UserAccess, userid.as_str(), None)
-}
-
-/// Add a TOTP entry for a user. Returns the ID.
-pub fn add_totp(userid: &Userid, description: String, value: Totp) -> Result<String, Error> {
-    let _lock = write_lock();
-    let mut data = read()?;
-    let id = data.add_totp(userid.as_str(), description, value);
-    write(&data)?;
-    Ok(id)
-}
-
-/// Add recovery tokens for the user. Returns the token list.
-pub fn add_recovery(userid: &Userid) -> Result<Vec<String>, Error> {
-    let _lock = write_lock();
-
-    let mut data = read()?;
-    let out = data.add_recovery(userid.as_str())?;
-    write(&data)?;
-    Ok(out)
-}
-
-/// Add a u2f registration challenge for a user.
-pub fn add_u2f_registration(userid: &Userid, description: String) -> Result<String, Error> {
-    let _lock = crate::auth::tfa::write_lock();
-    let mut data = read()?;
-    let challenge = data.u2f_registration_challenge(&UserAccess, userid.as_str(), description)?;
-    write(&data)?;
-    Ok(challenge)
-}
-
-/// Finish a u2f registration challenge for a user.
-pub fn finish_u2f_registration(
-    userid: &Userid,
-    challenge: &str,
-    response: &str,
-) -> Result<String, Error> {
-    let _lock = crate::auth::tfa::write_lock();
-    let mut data = read()?;
-    let id = data.u2f_registration_finish(&UserAccess, userid.as_str(), challenge, response)?;
-    write(&data)?;
-    Ok(id)
-}
-
-/// Add a webauthn registration challenge for a user.
-pub fn add_webauthn_registration(userid: &Userid, description: String) -> Result<String, Error> {
-    let _lock = crate::auth::tfa::write_lock();
-    let mut data = read()?;
-    let challenge =
-        data.webauthn_registration_challenge(&UserAccess, userid.as_str(), description, None)?;
-    write(&data)?;
-    Ok(challenge)
-}
-
-/// Finish a webauthn registration challenge for a user.
-pub fn finish_webauthn_registration(
-    userid: &Userid,
-    challenge: &str,
-    response: &str,
-) -> Result<String, Error> {
-    let _lock = crate::auth::tfa::write_lock();
-    let mut data = read()?;
-    let id =
-        data.webauthn_registration_finish(&UserAccess, userid.as_str(), challenge, response, None)?;
-    write(&data)?;
-    Ok(id)
 }
 
 #[derive(Clone, Copy)]
