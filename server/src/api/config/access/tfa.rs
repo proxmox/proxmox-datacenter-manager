@@ -89,7 +89,7 @@ pub fn update_webauthn_config(
     delete: Option<Vec<DeletableProperty>>,
     digest: Option<ConfigDigest>,
 ) -> Result<(), Error> {
-    let _lock = tfa::write_lock();
+    let _lock = tfa::write_lock()?;
 
     let mut tfa = tfa::read()?;
 
