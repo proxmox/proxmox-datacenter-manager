@@ -103,9 +103,12 @@ pub fn delete_openid_realm(
     let (mut domains, expected_digest) = domains::config()?;
     expected_digest.detect_modification(digest.as_ref())?;
 
-    if domains.sections.remove(&realm).is_none() {
-        http_bail!(NOT_FOUND, "realm '{realm}' does not exist.");
+    match domains.sections.get(&realm) {
+        Some((ty, _)) if ty == "openid" => {}
+        Some(_) => http_bail!(BAD_REQUEST, "realm '{realm}' is not an OpenID realm"),
+        None => http_bail!(NOT_FOUND, "realm '{realm}' does not exist."),
     }
+    domains.sections.remove(&realm);
 
     domains::save_config(&domains)?;
 

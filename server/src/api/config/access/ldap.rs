@@ -116,9 +116,16 @@ pub fn delete_ldap_realm(
     let (mut domains, expected_digest) = domains::config()?;
     expected_digest.detect_modification(digest.as_ref())?;
 
-    if domains.sections.remove(&realm).is_none() {
-        http_bail!(NOT_FOUND, "realm '{realm}' does not exist.");
+    // Also used for AD realms, which store their bind password the same way.
+    match domains.sections.get(&realm) {
+        Some((ty, _)) if ty == "ldap" || ty == "ad" => {}
+        Some(_) => http_bail!(
+            BAD_REQUEST,
+            "realm '{realm}' is not an LDAP or Active Directory realm"
+        ),
+        None => http_bail!(NOT_FOUND, "realm '{realm}' does not exist."),
     }
+    domains.sections.remove(&realm);
 
     domains::save_config(&domains)?;
 
