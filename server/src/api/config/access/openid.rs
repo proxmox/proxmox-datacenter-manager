@@ -245,11 +245,13 @@ pub fn update_openid_realm(
         }
     }
 
-    if let Some(true) = update.default {
-        domains::unset_default_realm(&mut domains)?;
-        config.default = Some(true);
-    } else {
-        config.default = None;
+    match update.default {
+        Some(true) => {
+            domains::unset_default_realm(&mut domains)?;
+            config.default = Some(true);
+        }
+        Some(false) => config.default = None,
+        None => (),
     }
 
     if let Some(issuer_url) = update.issuer_url {

@@ -100,11 +100,13 @@ pub fn update_pam_realm(
         }
     }
 
-    if let Some(true) = update.default {
-        pdm_config::domains::unset_default_realm(&mut domains)?;
-        config.default = Some(true);
-    } else {
-        config.default = None;
+    match update.default {
+        Some(true) => {
+            pdm_config::domains::unset_default_realm(&mut domains)?;
+            config.default = Some(true);
+        }
+        Some(false) => config.default = None,
+        None => (),
     }
 
     domains.set_data("pam", "pam", &config)?;
