@@ -109,10 +109,11 @@ fn get_node_rrddata(
     timeframe: RrdTimeframe,
     cf: RrdMode,
 ) -> Result<Vec<PdmNodeDatapoint>, Error> {
-    if node != "localhost" {
+    let nodename = proxmox_sys::nodename();
+    if node != "localhost" && node != nodename {
         http_bail!(
             BAD_REQUEST,
-            "PDM only supports `localhost` as a `node` parameter"
+            "PDM only supports `localhost` or `{nodename}` as a `node` parameter"
         );
     }
     let base = "nodes/localhost";
