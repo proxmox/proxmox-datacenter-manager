@@ -267,7 +267,7 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
                     return Ok(());
                 }
                 match components[1] {
-                    "acl" | "users" | "realm" => {
+                    "acl" | "domains" | "users" => {
                         if components_len == 2 {
                             return Ok(());
                         }
@@ -280,12 +280,22 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
                 if components_len <= 2 {
                     return Ok(());
                 }
-                // `/resource/{remote-id}/{resource-type=guest,storage}/{resource-id}`
                 match components[2] {
-                    "guest" | "storage" => {
+                    "datastore" | "guest" | "storage" => {
                         // /resource/{remote-id}/{resource-type}
                         // /resource/{remote-id}/{resource-type}/{resource-id}
                         if components_len <= 4 {
+                            return Ok(());
+                        }
+                    }
+                    "node" => {
+                        // /resource/{remote-id}/node
+                        // /resource/{remote-id}/node/{node}
+                        if components_len <= 4 {
+                            return Ok(());
+                        }
+                        // /resource/{remote-id}/node/{node}/system
+                        if components_len == 5 && components[4] == "system" {
                             return Ok(());
                         }
                     }
@@ -297,15 +307,9 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
                     return Ok(());
                 }
                 match components[1] {
-                    "auto-installation" | "certificates" | "disks" | "log" | "notifications"
-                    | "status" | "tasks" | "time" => {
+                    "auto-installation" | "certificates" | "log" | "notes" | "status" | "tasks"
+                    | "time" => {
                         if components_len == 2 {
-                            return Ok(());
-                        }
-                    }
-                    "services" => {
-                        // /system/services/{service}
-                        if components_len <= 3 {
                             return Ok(());
                         }
                     }
