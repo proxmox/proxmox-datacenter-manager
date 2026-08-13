@@ -126,6 +126,10 @@ async fn create_user(user: User, password: Option<String>) -> Result<(), Error> 
         if password.is_empty() {
             None
         } else {
+            // the helper of 'passwd' would refuse the empty input that means no password
+            if proxmox_sys::linux::tty::read_password("Verify Password: ")? != password {
+                bail!("Passwords do not match!");
+            }
             Some(
                 String::from_utf8(password)
                     .map_err(|_| format_err!("password must be valid utf-8"))?,
@@ -214,7 +218,7 @@ async fn change_user_password(userid: Userid, password: Option<String>) -> Resul
     let password = match password {
         Some(password) => password,
         None => {
-            let password = proxmox_sys::linux::tty::read_password("New password: ")?;
+            let password = proxmox_sys::linux::tty::read_and_verify_password("New password: ")?;
             String::from_utf8(password).map_err(|_| format_err!("password must be valid utf-8"))?
         }
     };
