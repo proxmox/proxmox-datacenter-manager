@@ -12,7 +12,10 @@ use proxmox_router::{Router, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
-use pdm_api_types::{ACL_PATH_SCHEMA, Authid, PRIV_ACCESS_AUDIT, PRIVILEGES, Userid};
+use pdm_api_types::{
+    ACL_PATH_SCHEMA, Authid, PASSWORD_FORMAT, PDM_PASSWORD_SCHEMA, PRIV_ACCESS_AUDIT,
+    PRIV_ACCESS_MODIFY, PRIVILEGES, Userid,
+};
 
 mod domains;
 mod openid;
@@ -23,6 +26,7 @@ mod users;
 const SUBDIRS: SubdirMap = &sorted!([
     ("acl", &proxmox_access_control::api::ACL_ROUTER),
     ("domains", &domains::ROUTER),
+    ("password", &Router::new().put(&API_METHOD_CHANGE_PASSWORD)),
     (
         "permissions",
         &Router::new().get(&API_METHOD_LIST_PERMISSIONS)
@@ -82,6 +86,83 @@ async fn user_update_auth(
     }
 
     Ok(())
+}
+
+#[api(
+    protected: true,
+    input: {
+        properties: {
+            userid: {
+                type: Userid,
+            },
+            password: {
+                schema: PDM_PASSWORD_SCHEMA,
+            },
+            "confirmation-password": {
+                type: String,
+                description: "Current password of the calling user, required unless that is \
+                    root@pam.",
+                min_length: 1,
+                max_length: 1024,
+                format: &PASSWORD_FORMAT,
+                optional: true,
+            },
+        },
+    },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Everybody can change their own password. Changing the password of other \
+            users requires Access.Modify on '/access/users', and only the superuser can change \
+            it for users of the 'pam' realm.",
+    },
+)]
+/// Change the password of a user.
+pub async fn change_password(
+    userid: Userid,
+    password: String,
+    confirmation_password: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<(), Error> {
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+
+    // Check the privileges first, so callers learn nothing about users they may not change.
+    let user_info = CachedUserInfo::new()?;
+    check_password_change(&user_info, &auth_id, &userid)?;
+
+    user_update_auth(rpcenv, &userid, confirmation_password, false).await?;
+
+    // Keep the user from being deleted until its password is stored.
+    let _lock = proxmox_access_control::user::lock_config()?;
+    let (config, _digest) = proxmox_access_control::user::config()?;
+    config.lookup::<User>("user", userid.as_str())?;
+
+    let authenticator = crate::auth::lookup_authenticator(userid.realm())?;
+    let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());
+    authenticator.store_password(userid.name(), &password, client_ip.as_ref())
+}
+
+/// Check if `auth_id` may set the password of `userid`.
+///
+/// Users may set their own, user administrators those of other users, except for the 'pam' realm,
+/// where only the superuser may. API tokens may not set passwords at all.
+fn check_password_change(
+    user_info: &CachedUserInfo,
+    auth_id: &Authid,
+    userid: &Userid,
+) -> Result<(), Error> {
+    if auth_id.is_token() {
+        bail!("API tokens cannot change passwords");
+    }
+    if *auth_id == Authid::from(userid.clone()) {
+        return Ok(());
+    }
+    if userid.realm() == "pam" && !user_info.is_superuser(auth_id) {
+        bail!("only superuser can edit pam credentials!");
+    }
+    user_info.check_privs(auth_id, &["access", "users"], PRIV_ACCESS_MODIFY, false)
 }
 
 /// Check if a user is allowed to list someone's permissions.
