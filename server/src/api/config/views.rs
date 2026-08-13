@@ -220,6 +220,7 @@ pub fn update_view(
 }
 
 #[api(
+    protected: true,
     input: {
         properties: {
             id: {
@@ -247,6 +248,10 @@ pub fn remove_view(id: String, digest: Option<ConfigDigest>) -> Result<(), Error
         Some(ViewConfigEntry::View(_)) => {}
         None => http_bail!(NOT_FOUND, "view '{id}' does not exist."),
     }
+
+    // Remove the ACL entries first: if that fails, the view stays and the removal can be retried,
+    // instead of releasing the ID while entries for it remain.
+    crate::acl::remove_acl_subtree(&format!("/view/{id}"))?;
 
     pdm_config::views::save_config(&config)?;
 

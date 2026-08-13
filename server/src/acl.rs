@@ -1,9 +1,27 @@
+use anyhow::Error;
+
 pub(crate) fn init() {
     static ACCESS_CONTROL_CONFIG: pdm_api_types::AccessControlConfig =
         pdm_api_types::AccessControlConfig;
 
     proxmox_access_control::init::init(&ACCESS_CONTROL_CONFIG, pdm_buildcfg::configdir!("/access"))
         .expect("failed to setup access control config");
+}
+
+/// Remove all ACL entries on `path` and on the paths below it.
+///
+/// Used when removing the object the path refers to, so that a new object with the same ID does
+/// not inherit its permissions. Must run in the privileged API daemon.
+pub(crate) fn remove_acl_subtree(path: &str) -> Result<(), Error> {
+    let _lock = proxmox_access_control::acl::lock_config()?;
+    let (mut tree, _digest) = proxmox_access_control::acl::config()?;
+
+    if tree.find_node(path).is_some() {
+        tree.delete_node(path);
+        proxmox_access_control::acl::save_config(&tree)?;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
