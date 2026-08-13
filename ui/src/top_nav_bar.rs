@@ -26,6 +26,8 @@ use pdm_api_types::RemoteUpid;
 use crate::tasks::format_optional_remote_upid;
 use crate::widget::SearchBox;
 
+mod change_password;
+
 #[derive(Deserialize)]
 pub struct VersionInfo {
     version: String,
@@ -60,6 +62,7 @@ impl TopNavBar {
 pub enum ViewState {
     LanguageDialog,
     ThemeDialog,
+    ChangePassword,
     OpenTask((String, Option<i64>)),
 }
 
@@ -151,6 +154,20 @@ impl Component for PdmTopNavBar {
             .clone()
             .map(|cb| Callback::from(move |_event: MenuEvent| cb.emit(())));
 
+        let password_item: Option<MenuEntry> = props
+            .username
+            .as_deref()
+            .filter(|userid| change_password::can_change_password(userid))
+            .map(|_| {
+                MenuItem::new(tr!("Change Password"))
+                    .icon_class("fa fa-key")
+                    .on_select(
+                        ctx.link()
+                            .callback(|_| Msg::ChangeView(Some(ViewState::ChangePassword))),
+                    )
+                    .into()
+            });
+
         let menu = Menu::new()
             // FIXME: implement
             //.with_item(MenuItem::new(tr!("My Settings")).icon_class("fa fa-gear"))
@@ -170,6 +187,7 @@ impl Component for PdmTopNavBar {
                             .callback(|_| Msg::ChangeView(Some(ViewState::ThemeDialog))),
                     ),
             )
+            .items(password_item)
             .with_item(MenuEntry::Separator)
             .with_item(
                 MenuItem::new(tr!("Logout"))
@@ -237,6 +255,12 @@ impl Component for PdmTopNavBar {
             ViewState::ThemeDialog => ThemeDialog::new()
                 .on_close(ctx.link().callback(|_| Msg::ChangeView(None)))
                 .into(),
+            ViewState::ChangePassword => match &props.username {
+                Some(userid) => change_password::change_password_dialog(userid.clone())
+                    .on_done(ctx.link().callback(|_| Msg::ChangeView(None)))
+                    .into(),
+                None => html! {},
+            },
             ViewState::OpenTask((task_id, _endtime)) => {
                 let base_url = task_id
                     .parse::<RemoteUpid>()
