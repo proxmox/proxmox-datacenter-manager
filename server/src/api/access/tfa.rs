@@ -8,7 +8,7 @@ use proxmox_router::{Permission, Router, RpcEnvironment, http_bail, http_err};
 use proxmox_schema::api;
 use proxmox_tfa::api::methods;
 
-use pdm_api_types::{Authid, PASSWORD_SCHEMA, PRIV_ACCESS_MODIFY, PRIV_SYS_AUDIT, Userid};
+use pdm_api_types::{Authid, PASSWORD_SCHEMA, PRIV_ACCESS_AUDIT, PRIV_ACCESS_MODIFY, Userid};
 
 use crate::auth::tfa::UserAccess;
 
@@ -91,7 +91,7 @@ fn list_tfa(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<methods::TfaUser>, Er
     let user_info = CachedUserInfo::new()?;
 
     let top_level_privs = user_info.lookup_privs(&authid, &["access", "users"]);
-    let top_level_allowed = (top_level_privs & PRIV_SYS_AUDIT) != 0;
+    let top_level_allowed = (top_level_privs & PRIV_ACCESS_AUDIT) != 0;
 
     let _lock = crate::auth::tfa::read_lock()?;
     let tfa_data = crate::auth::tfa::read()?;

@@ -82,7 +82,7 @@ fn check_list_permissions(
     },
     access: {
         permission: &Permission::Anybody,
-        description: "Requires Sys.Audit on '/access', limited to own privileges otherwise.",
+        description: "Requires Access.Audit on '/access', limited to own privileges otherwise.",
     },
     returns: {
         description: "Map of ACL path to Map of privilege to propagate bit",

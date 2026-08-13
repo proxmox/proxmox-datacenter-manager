@@ -9,8 +9,8 @@ use proxmox_router::{ApiMethod, Permission, Router, RpcEnvironment, SubdirMap};
 use proxmox_schema::api;
 
 use pdm_api_types::{
-    Authid, ConfigDigest, DeletableUserProperty, PDM_PASSWORD_SCHEMA, PRIV_ACCESS_MODIFY,
-    PRIV_SYS_AUDIT, Userid,
+    Authid, ConfigDigest, DeletableUserProperty, PDM_PASSWORD_SCHEMA, PRIV_ACCESS_AUDIT,
+    PRIV_ACCESS_MODIFY, Userid,
 };
 
 fn new_user_with_tokens(user: User) -> UserWithTokens {
@@ -62,7 +62,7 @@ pub fn list_users(
     let user_info = CachedUserInfo::new()?;
 
     let top_level_privs = user_info.lookup_privs(&auth_id, &["access", "users"]);
-    let top_level_allowed = (top_level_privs & PRIV_SYS_AUDIT) != 0;
+    let top_level_allowed = (top_level_privs & PRIV_ACCESS_AUDIT) != 0;
 
     let filter_by_privs = |user: &User| top_level_allowed || user.userid == *userid;
 
@@ -167,7 +167,7 @@ pub fn create_user(
     returns: { type: User },
     access: {
         permission: &Permission::Or(&[
-            &Permission::Privilege(&["access", "users"], PRIV_SYS_AUDIT, false),
+            &Permission::Privilege(&["access", "users"], PRIV_ACCESS_AUDIT, false),
             &Permission::UserParam("userid"),
         ]),
     },
@@ -421,7 +421,7 @@ const API_METHOD_READ_TOKEN_WITH_ACCESS: ApiMethod =
     proxmox_access_control::api::API_METHOD_READ_TOKEN.access(
         None,
         &Permission::Or(&[
-            &Permission::Privilege(&["access", "users"], PRIV_SYS_AUDIT, false),
+            &Permission::Privilege(&["access", "users"], PRIV_ACCESS_AUDIT, false),
             &Permission::UserParam("userid"),
         ]),
     );
@@ -460,7 +460,7 @@ const API_METHOD_LIST_TOKENS_WITH_ACCESS: ApiMethod =
     proxmox_access_control::api::API_METHOD_LIST_TOKENS.access(
         None,
         &Permission::Or(&[
-            &Permission::Privilege(&["access", "users"], PRIV_SYS_AUDIT, false),
+            &Permission::Privilege(&["access", "users"], PRIV_ACCESS_AUDIT, false),
             &Permission::UserParam("userid"),
         ]),
     );
