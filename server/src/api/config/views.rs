@@ -156,6 +156,7 @@ pub enum DeletableProperty {
     },
     access: {
         permission: &Permission::Privilege(&["view", "{id}"], PRIV_RESOURCE_MODIFY, false),
+        description: "Changing the filters also requires Resource.Modify on '/view'.",
     },
 )]
 /// Update View.
@@ -164,7 +165,35 @@ pub fn update_view(
     view: ViewConfigUpdater,
     delete: Option<Vec<DeletableProperty>>,
     digest: Option<ConfigDigest>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
+    // Destructure and match exhaustively, so that new fields have to be classified here.
+    let ViewConfigUpdater {
+        include_all,
+        include,
+        exclude,
+        layout,
+    } = view;
+
+    // The filters define which resources the view grants access to, so changing them needs the
+    // same privilege as adding a view.
+    let changes_filters = include_all.is_some()
+        || include.is_some()
+        || exclude.is_some()
+        || delete.iter().flatten().any(|prop| match prop {
+            DeletableProperty::Include
+            | DeletableProperty::Exclude
+            | DeletableProperty::IncludeAll => true,
+            DeletableProperty::Layout => false,
+        });
+    if changes_filters {
+        let auth_id = rpcenv
+            .get_auth_id()
+            .context("no authid available")?
+            .parse()?;
+        CachedUserInfo::new()?.check_privs(&auth_id, &["view"], PRIV_RESOURCE_MODIFY, false)?;
+    }
+
     let _lock = pdm_config::views::lock_config()?;
 
     let (mut config, config_digest) = pdm_config::views::config()?;
@@ -188,19 +217,19 @@ pub fn update_view(
         }
     }
 
-    if let Some(include) = view.include {
+    if let Some(include) = include {
         conf.include = include;
     }
 
-    if let Some(exclude) = view.exclude {
+    if let Some(exclude) = exclude {
         conf.exclude = exclude;
     }
 
-    if view.include_all.is_some() {
-        conf.include_all = view.include_all;
+    if include_all.is_some() {
+        conf.include_all = include_all;
     }
 
-    if let Some(layout) = view.layout {
+    if let Some(layout) = layout {
         if !layout.is_empty() {
             match serde_json::from_str::<ViewTemplate>(&layout) {
                 Ok(ViewTemplate { layout, .. }) => {
