@@ -43,8 +43,8 @@ pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
     .subdirs(SUBDIRS);
 
-/// Perform first-factor (password) authentication only. Ignore password for the root user.
-/// Otherwise check the current user's password.
+/// Perform first-factor (password) authentication only. Ignore password for root@pam itself, but
+/// not for its API tokens. Otherwise check the current user's password.
 ///
 /// This means that user admins need to type in their own password while editing a user, and
 /// regular users, which can only change their own settings (checked at the API level), can change
@@ -60,7 +60,7 @@ async fn user_update_auth(
         .context("no authid available")?
         .parse()?;
 
-    if authid.user() != Userid::root_userid() {
+    if &authid != Authid::root_auth_id() {
         let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());
         let password = password.ok_or_else(|| http_err!(UNAUTHORIZED, "missing password"))?;
         #[allow(clippy::let_unit_value)]
