@@ -3,8 +3,7 @@
 use anyhow::{Context, Error};
 
 use proxmox_access_control::CachedUserInfo;
-use proxmox_access_control::types::User;
-use proxmox_router::{Permission, Router, RpcEnvironment, http_bail, http_err};
+use proxmox_router::{Permission, Router, RpcEnvironment, http_bail};
 use proxmox_schema::api;
 use proxmox_tfa::api::methods;
 
@@ -25,47 +24,6 @@ const ITEM_ROUTER: Router = Router::new()
     .get(&API_METHOD_GET_TFA_ENTRY)
     .put(&API_METHOD_UPDATE_TFA_ENTRY)
     .delete(&API_METHOD_DELETE_TFA);
-
-/// Perform first-factor (password) authentication only. Ignore password for the root user.
-/// Otherwise check the current user's password.
-///
-/// This means that user admins need to type in their own password while editing a user, and
-/// regular users, which can only change their own TFA settings (checked at the API level), can
-/// change their own settings using their own password.
-async fn tfa_update_auth(
-    rpcenv: &mut dyn RpcEnvironment,
-    userid: &Userid,
-    password: Option<String>,
-    must_exist: bool,
-) -> Result<(), Error> {
-    let authid: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
-    if authid.user() != Userid::root_userid() {
-        let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());
-        let password = password.ok_or_else(|| http_err!(UNAUTHORIZED, "missing password"))?;
-        #[allow(clippy::let_unit_value)]
-        {
-            let _: () =
-                crate::auth::authenticate_user(authid.user(), &password, client_ip.as_ref())
-                    .await
-                    .map_err(|err| http_err!(UNAUTHORIZED, "{}", err))?;
-        }
-    }
-
-    // After authentication, verify that the to-be-modified user actually exists:
-    if must_exist && authid.user() != userid {
-        let (config, _digest) = proxmox_access_control::user::config()?;
-
-        if config.lookup::<User>("user", userid.as_str()).is_err() {
-            http_bail!(UNAUTHORIZED, "user '{}' does not exists.", userid);
-        }
-    }
-
-    Ok(())
-}
 
 #[api(
     protected: true,
@@ -180,7 +138,7 @@ async fn delete_tfa(
     password: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    tfa_update_auth(rpcenv, &userid, password, false).await?;
+    super::user_update_auth(rpcenv, &userid, password, false).await?;
 
     let _lock = crate::auth::tfa::write_lock()?;
 
@@ -249,7 +207,7 @@ async fn add_tfa_entry(
     r#type: methods::TfaType,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<methods::TfaUpdateInfo, Error> {
-    tfa_update_auth(rpcenv, &userid, password, true).await?;
+    super::user_update_auth(rpcenv, &userid, password, true).await?;
 
     let _lock = crate::auth::tfa::write_lock()?;
 
@@ -309,7 +267,7 @@ async fn update_tfa_entry(
     password: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    tfa_update_auth(rpcenv, &userid, password, true).await?;
+    super::user_update_auth(rpcenv, &userid, password, true).await?;
 
     let _lock = crate::auth::tfa::write_lock()?;
 

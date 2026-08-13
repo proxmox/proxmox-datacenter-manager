@@ -6,12 +6,13 @@ use anyhow::{Context, Error, bail};
 
 use proxmox_access_control::CachedUserInfo;
 use proxmox_access_control::acl::AclTreeNode;
-use proxmox_router::{Permission, RpcEnvironment};
+use proxmox_access_control::types::User;
+use proxmox_router::{Permission, RpcEnvironment, http_bail, http_err};
 use proxmox_router::{Router, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
-use pdm_api_types::{ACL_PATH_SCHEMA, Authid, PRIV_ACCESS_AUDIT, PRIVILEGES};
+use pdm_api_types::{ACL_PATH_SCHEMA, Authid, PRIV_ACCESS_AUDIT, PRIVILEGES, Userid};
 
 mod domains;
 mod openid;
@@ -41,6 +42,47 @@ const SUBDIRS: SubdirMap = &sorted!([
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
     .subdirs(SUBDIRS);
+
+/// Perform first-factor (password) authentication only. Ignore password for the root user.
+/// Otherwise check the current user's password.
+///
+/// This means that user admins need to type in their own password while editing a user, and
+/// regular users, which can only change their own settings (checked at the API level), can change
+/// their own settings using their own password.
+async fn user_update_auth(
+    rpcenv: &mut dyn RpcEnvironment,
+    userid: &Userid,
+    password: Option<String>,
+    must_exist: bool,
+) -> Result<(), Error> {
+    let authid: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+
+    if authid.user() != Userid::root_userid() {
+        let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());
+        let password = password.ok_or_else(|| http_err!(UNAUTHORIZED, "missing password"))?;
+        #[allow(clippy::let_unit_value)]
+        {
+            let _: () =
+                crate::auth::authenticate_user(authid.user(), &password, client_ip.as_ref())
+                    .await
+                    .map_err(|err| http_err!(UNAUTHORIZED, "{}", err))?;
+        }
+    }
+
+    // After authentication, verify that the to-be-modified user actually exists:
+    if must_exist && authid.user() != userid {
+        let (config, _digest) = proxmox_access_control::user::config()?;
+
+        if config.lookup::<User>("user", userid.as_str()).is_err() {
+            http_bail!(UNAUTHORIZED, "user '{}' does not exists.", userid);
+        }
+    }
+
+    Ok(())
+}
 
 /// Check if a user is allowed to list someone's permissions.
 fn check_list_permissions(
