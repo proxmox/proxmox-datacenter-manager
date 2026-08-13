@@ -244,15 +244,12 @@ impl<T: HttpApiClient> PdmClient<T> {
         &self,
         userid: &str,
         updater: &proxmox_access_control::types::UserUpdater,
-        password: Option<&str>,
         delete: &[pdm_api_types::DeletableUserProperty],
     ) -> Result<(), Error> {
         #[derive(Serialize)]
         struct UpdateUser<'a> {
             #[serde(flatten)]
             updater: &'a proxmox_access_control::types::UserUpdater,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            password: Option<&'a str>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             delete: Vec<String>,
         }
@@ -261,12 +258,37 @@ impl<T: HttpApiClient> PdmClient<T> {
 
         let path = format!("/api2/extjs/access/users/{userid}");
         self.0
+            .put(&path, &UpdateUser { updater, delete })
+            .await?
+            .nodata()
+    }
+
+    /// Change the password of a user.
+    ///
+    /// Unless logged in as `root@pam`, `confirmation_password` needs to be the current password
+    /// of the logged-in user.
+    pub async fn change_password(
+        &self,
+        userid: &str,
+        password: &str,
+        confirmation_password: Option<&str>,
+    ) -> Result<(), Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "kebab-case")]
+        struct ChangePassword<'a> {
+            userid: &'a str,
+            password: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            confirmation_password: Option<&'a str>,
+        }
+
+        self.0
             .put(
-                &path,
-                &UpdateUser {
-                    updater,
+                "/api2/extjs/access/password",
+                &ChangePassword {
+                    userid,
                     password,
-                    delete,
+                    confirmation_password,
                 },
             )
             .await?

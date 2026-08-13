@@ -181,7 +181,6 @@ async fn update_user(
         .update_user(
             userid.as_str(),
             &user,
-            None,
             delete.as_deref().unwrap_or_default(),
         )
         .await?;
@@ -200,30 +199,28 @@ async fn update_user(
     }
 )]
 /// Change a user's password. If no password is provided, it will be prompted for interactively.
+///
+/// Except for root@pam, the password of the logged-in user is needed to confirm the change.
 async fn change_user_password(userid: Userid, password: Option<String>) -> Result<(), Error> {
     let client = client()?;
 
-    let password = if password.is_some() {
-        password
+    let current_userid = env().query_userid(client.api_url())?;
+    let confirmation_password = if &current_userid == Userid::root_userid() {
+        None
     } else {
-        let password = proxmox_sys::linux::tty::read_password("New password: ")?;
-        if password.is_empty() {
-            None
-        } else {
-            Some(
-                String::from_utf8(password)
-                    .map_err(|_| format_err!("password must be valid utf-8"))?,
-            )
+        Some(env().query_password(client.api_url(), &current_userid)?)
+    };
+
+    let password = match password {
+        Some(password) => password,
+        None => {
+            let password = proxmox_sys::linux::tty::read_password("New password: ")?;
+            String::from_utf8(password).map_err(|_| format_err!("password must be valid utf-8"))?
         }
     };
 
     client
-        .update_user(
-            userid.as_str(),
-            &Default::default(),
-            password.as_deref(),
-            &[],
-        )
+        .change_password(userid.as_str(), &password, confirmation_password.as_deref())
         .await?;
     Ok(())
 }
