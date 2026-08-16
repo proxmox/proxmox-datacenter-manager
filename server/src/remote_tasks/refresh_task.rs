@@ -51,6 +51,9 @@ const MAX_CONNECTIONS: usize = 20;
 /// Maximum number of tasks to fetch from a single remote in one API call.
 const MAX_TASKS_TO_FETCH: u64 = 5000;
 
+/// Time after which a tracked or active task whose status cannot be polled is dropped.
+const DROP_UNPOLLABLE_TASK_AFTER: Duration = Duration::from_secs(300);
+
 /// (Ephemeral) Remote task fetching task state.
 pub struct TaskState {
     /// Time at which we last checked for archive rotation.
@@ -62,6 +65,8 @@ pub struct TaskState {
     /// Time at which we polled active tasks. This is done to ensure that
     /// active tasks are never stuck in the 'active' state
     last_active_poll: Instant,
+    /// Time of the first failed status poll of tasks whose status could not be polled since.
+    poll_failing_since: HashMap<RemoteUpid, Instant>,
 }
 
 impl TaskState {
@@ -104,6 +109,47 @@ impl TaskState {
     fn is_due_for_active_poll(&self) -> bool {
         Instant::now().duration_since(self.last_active_poll) > POLL_ACTIVE_INTERVAL
     }
+
+    /// Remove failed status polls from the results, so that the task is kept, unless polling it
+    /// has failed for [`DROP_UNPOLLABLE_TASK_AFTER`].
+    ///
+    /// A failed poll is often transient, for example a timeout, and dropping the task right away
+    /// would hide it from the running tasks until the next regular fetch. Tasks that are gone on
+    /// the remote must still be dropped eventually, or they would stay active forever.
+    fn filter_poll_errors(&mut self, poll_results: &mut HashMap<RemoteUpid, PollResult>) {
+        let now = Instant::now();
+
+        poll_results.retain(|upid, result| {
+            let PollResult::RequestError(err) = result else {
+                self.poll_failing_since.remove(upid);
+                return true;
+            };
+
+            // Report a failure once when it starts, not on every poll until the task is dropped.
+            let level = if self.poll_failing_since.contains_key(upid) {
+                log::Level::Debug
+            } else {
+                log::Level::Error
+            };
+            log::log!(
+                level,
+                "could not get status of task '{upid}' from remote '{}': {err}",
+                upid.remote()
+            );
+
+            let failing_since = *self.poll_failing_since.entry(upid.clone()).or_insert(now);
+            if now.duration_since(failing_since) < DROP_UNPOLLABLE_TASK_AFTER {
+                return false;
+            }
+
+            log::warn!(
+                "dropping task '{upid}', its status could not be polled for {} seconds",
+                DROP_UNPOLLABLE_TASK_AFTER.as_secs()
+            );
+            self.poll_failing_since.remove(upid);
+            true
+        });
+    }
 }
 
 impl Default for TaskState {
@@ -115,6 +161,7 @@ impl Default for TaskState {
             last_fetch: now - TASK_FETCH_INTERVAL,
             last_journal_apply: now - APPLY_JOURNAL_INTERVAL,
             last_active_poll: now - POLL_ACTIVE_INTERVAL,
+            poll_failing_since: HashMap::new(),
         }
     }
 }
@@ -147,12 +194,17 @@ pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> 
 
     let cache_state = cache.read_state();
 
-    let poll_results = if task_state.is_due_for_active_poll() {
+    let mut poll_results = if task_state.is_due_for_active_poll() {
         let mut tasks_to_poll: HashSet<RemoteUpid> =
             HashSet::from_iter(cache_state.tracked_tasks().cloned());
 
         let active_tasks = get_active_tasks(cache).await?;
         tasks_to_poll.extend(active_tasks.into_iter());
+
+        // Forget failed polls of tasks that are neither tracked nor active anymore.
+        task_state
+            .poll_failing_since
+            .retain(|upid, _| tasks_to_poll.contains(upid));
 
         let poll_results = poll_tracked_tasks(
             &remote_config,
@@ -172,6 +224,7 @@ pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> 
         )
         .await?
     };
+    task_state.filter_poll_errors(&mut poll_results);
 
     // Get a list of remotes that we should poll in this cycle.
     let remotes = if task_state.is_due_for_fetch() {
@@ -184,9 +237,9 @@ pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> 
     let (all_tasks, update_state_for_remote) = fetch_remotes(remotes, Arc::new(cache_state)).await;
 
     if !all_tasks.is_empty()
-        || poll_results
-            .iter()
-            .any(|(_, result)| matches!(result, PollResult::RemoteGone | PollResult::RequestError))
+        || poll_results.iter().any(|(_, result)| {
+            matches!(result, PollResult::RemoteGone | PollResult::RequestError(_))
+        })
     {
         update_task_cache(all_tasks, update_state_for_remote, poll_results).await?;
     }
@@ -397,8 +450,9 @@ enum PollResult {
     Running,
     /// Task is finished, poll remote tasks to get final status/endtime.
     Finished,
-    /// Should be dropped from the active file.
-    RequestError,
+    /// Status could not be polled. Dropped from the active file once this persists, see
+    /// [`TaskState::filter_poll_errors`].
+    RequestError(String),
     /// Remote does not exist any more -> remove immediately from tracked task list.
     RemoteGone,
 }
@@ -459,10 +513,7 @@ async fn poll_single_tracked_task(remote: Remote, task: RemoteUpid) -> (RemoteUp
             .await
             {
                 Ok(status) => status,
-                Err(err) => {
-                    log::error!("could not get status from remote: {err:#}");
-                    return (task, PollResult::RequestError);
-                }
+                Err(err) => return (task, PollResult::RequestError(format!("{err:#}"))),
             };
 
             let result = if status.exitstatus.is_some() {
@@ -482,10 +533,7 @@ async fn poll_single_tracked_task(remote: Remote, task: RemoteUpid) -> (RemoteUp
             .await
             {
                 Ok(status) => status,
-                Err(err) => {
-                    log::error!("could not get status from remote: {err:#}");
-                    return (task, PollResult::RequestError);
-                }
+                Err(err) => return (task, PollResult::RequestError(format!("{err:#}"))),
             };
 
             let result = if status.exitstatus.is_some() {
@@ -540,7 +588,7 @@ async fn update_task_cache(
             .into_iter()
             .filter_map(|(upid, result)| match result {
                 PollResult::Running => None,
-                PollResult::Finished | PollResult::RequestError | PollResult::RemoteGone => {
+                PollResult::Finished | PollResult::RequestError(_) | PollResult::RemoteGone => {
                     Some(upid)
                 }
             })
@@ -562,10 +610,37 @@ fn align_timestamp(now: i64, interval: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use crate::remote_tasks::refresh_task::align_timestamp;
+    use super::*;
 
     #[test]
     fn test_align_timestamp() {
         assert_eq!(align_timestamp(1782898009, 24 * 3600), 1782864000);
+    }
+
+    #[test]
+    fn test_filter_poll_errors() {
+        let upid = |upid: &str| RemoteUpid::new("remote".into(), RemoteType::Pve, upid.into());
+        let error = || PollResult::RequestError("connection error".into());
+        let mut task_state = TaskState::default();
+
+        let mut results = HashMap::from([(upid("a"), error()), (upid("b"), PollResult::Running)]);
+        task_state.filter_poll_errors(&mut results);
+        assert_eq!(results, HashMap::from([(upid("b"), PollResult::Running)]));
+
+        // a successful poll resets the failure time
+        let mut results = HashMap::from([(upid("a"), PollResult::Running)]);
+        task_state.filter_poll_errors(&mut results);
+        assert!(task_state.poll_failing_since.is_empty());
+
+        let mut results = HashMap::from([(upid("a"), error())]);
+        task_state.filter_poll_errors(&mut results);
+        assert!(results.is_empty());
+
+        *task_state.poll_failing_since.get_mut(&upid("a")).unwrap() -= DROP_UNPOLLABLE_TASK_AFTER;
+
+        let mut results = HashMap::from([(upid("a"), error())]);
+        task_state.filter_poll_errors(&mut results);
+        assert_eq!(results, HashMap::from([(upid("a"), error())]));
+        assert!(task_state.poll_failing_since.is_empty());
     }
 }
