@@ -70,7 +70,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
 use proxmox_log::LogContext;
-use pve_api_types::ClusterNodeIndexResponse;
+use pve_api_types::{ClusterNodeIndexResponse, ClusterNodeIndexResponseStatus};
 
 use pdm_api_types::remotes::{Remote, RemoteType};
 
@@ -230,6 +230,7 @@ impl<T> NodeResponse<T> {
 pub struct ParallelFetcherBuilder<C> {
     max_connections: Option<usize>,
     max_connections_per_remote: Option<usize>,
+    skip_offline_nodes: bool,
     pdm_application: PdmApplication,
     context: C,
 }
@@ -240,6 +241,7 @@ impl<C> ParallelFetcherBuilder<C> {
             context,
             max_connections: None,
             max_connections_per_remote: None,
+            skip_offline_nodes: false,
             pdm_application,
         }
     }
@@ -258,6 +260,16 @@ impl<C> ParallelFetcherBuilder<C> {
         self
     }
 
+    /// Set whether to leave out PVE cluster nodes that the cluster reports as offline.
+    ///
+    /// Requests to such nodes usually fail, possibly only after a timeout. Skipped nodes are not
+    /// passed to the handler and are missing from the response of
+    /// [`ParallelFetcher::do_for_all_remote_nodes`].
+    pub fn skip_offline_nodes(mut self, skip: bool) -> Self {
+        self.skip_offline_nodes = skip;
+        self
+    }
+
     /// Build the [`ParallelFetcher`] instance.
     pub fn build(self) -> ParallelFetcher<C> {
         ParallelFetcher {
@@ -265,6 +277,7 @@ impl<C> ParallelFetcherBuilder<C> {
             max_connections_per_remote: self
                 .max_connections_per_remote
                 .unwrap_or(DEFAULT_MAX_CONNECTIONS_PER_REMOTE),
+            skip_offline_nodes: self.skip_offline_nodes,
             context: self.context,
             pdm_application: self.pdm_application,
         }
@@ -324,6 +337,7 @@ impl<C> ParallelFetcherArgs<C> {
 pub struct ParallelFetcher<C> {
     max_connections: usize,
     max_connections_per_remote: usize,
+    skip_offline_nodes: bool,
     pdm_application: PdmApplication,
     context: C,
 }
@@ -367,6 +381,7 @@ impl<C: Clone + Send + 'static> ParallelFetcher<C> {
                 semaphore,
                 f,
                 self.max_connections_per_remote,
+                self.skip_offline_nodes,
                 app,
             );
 
@@ -399,6 +414,7 @@ impl<C: Clone + Send + 'static> ParallelFetcher<C> {
         semaphore: Arc<Semaphore>,
         func: F,
         max_connections_per_remote: usize,
+        skip_offline_nodes: bool,
         pdm_application: PdmApplication,
     ) -> RemoteResponse<MultipleNodesResponse<T>>
     where
@@ -438,6 +454,16 @@ impl<C: Clone + Send + 'static> ParallelFetcher<C> {
                 let mut nodes_join_set = JoinSet::new();
 
                 for node in nodes {
+                    if skip_offline_nodes && node.status == ClusterNodeIndexResponseStatus::Offline
+                    {
+                        log::debug!(
+                            "skipping offline node '{}' of remote '{}'",
+                            node.node,
+                            remote.id
+                        );
+                        continue;
+                    }
+
                     let permit = if let Some(permit) = permit.take() {
                         permit
                     } else {
