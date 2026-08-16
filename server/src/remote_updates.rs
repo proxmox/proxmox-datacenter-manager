@@ -425,14 +425,11 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
         })
         .await;
 
+    let (config, _digest) = pdm_config::remotes::config()?;
+
     let cache = api_cache::write_global().await?;
     let mut content =
         summary_or_default(cache.get::<UpdateSummary>(UPDATE_SUMMARY_CACHE_KEY).await);
-
-    // Clean out any remotes that might have been removed from the remote config in the meanwhile.
-    content
-        .remotes
-        .retain(|remote, _| fetch_response.iter().any(|r| r.remote() == remote));
 
     for remote_response in fetch_response {
         let remote_name = remote_response.remote().to_string();
@@ -484,6 +481,12 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
             }
         }
     }
+
+    // Only prune remotes that are gone from the config: a refresh may cover just the subset of
+    // remotes the caller may modify, and remotes may have been removed while it ran.
+    content
+        .remotes
+        .retain(|remote, _| config.contains_key(remote));
 
     cache.set(UPDATE_SUMMARY_CACHE_KEY, content).await?;
 
