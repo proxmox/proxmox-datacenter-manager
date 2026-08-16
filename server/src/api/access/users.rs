@@ -214,6 +214,9 @@ pub fn read_user(userid: Userid, rpcenv: &mut dyn RpcEnvironment) -> Result<User
             &Permission::Privilege(&["access", "users"], PRIV_ACCESS_MODIFY, false),
             &Permission::UserParam("userid"),
         ]),
+        description: "Setting the password or expiration date requires Access.Modify on \
+            '/access/users', and API tokens cannot set passwords. Users can change their own \
+            password through 'PUT /access/password'.",
     },
 )]
 /// Update user configuration.
@@ -281,14 +284,9 @@ pub fn update_user(
     }
 
     if let Some(password) = password {
-        let current_auth_id: Authid = rpcenv
-            .get_auth_id()
-            .context("no authid available")?
-            .parse()?;
-        let self_service = current_auth_id.user() == &userid;
-        let target_realm = userid.realm();
-        if !self_service && target_realm == "pam" && !user_info.is_superuser(&current_auth_id) {
-            bail!("only superuser can edit pam credentials!");
+        super::check_password_change(&user_info, &auth_id, &userid)?;
+        if !top_level_modify_allowed {
+            bail!("setting the password not allowed, use 'PUT /access/password' instead");
         }
         let authenticator = crate::auth::lookup_authenticator(userid.realm())?;
         let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());
