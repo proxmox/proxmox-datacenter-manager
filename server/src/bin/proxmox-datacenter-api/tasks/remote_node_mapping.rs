@@ -84,7 +84,6 @@ impl CachingTask {
             .is_none_or(|d| digest != *d)
         {
             log::trace!("new config - updating remote node name cache");
-            self.last_config_digest = Some(digest);
 
             // the config got updated - abort the current name-fetching task, we'll
             // spawn a new one
@@ -93,8 +92,10 @@ impl CachingTask {
                 name_task.abort();
             }
 
-            if let Err(err) = self.config_update(&config) {
-                log::error!("error updating remote node cache: {err:?}");
+            // only remember the digest once the cache matches it, so a failed update is retried
+            match self.config_update(&config) {
+                Ok(()) => self.last_config_digest = Some(digest),
+                Err(err) => log::error!("error updating remote node cache: {err:?}"),
             }
         }
 
