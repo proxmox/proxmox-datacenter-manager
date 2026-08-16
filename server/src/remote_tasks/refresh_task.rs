@@ -171,20 +171,28 @@ impl Default for TaskState {
 pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> {
     let cache = super::get_cache();
 
+    // Maintenance failures must not keep tasks from being polled and fetched, and are only retried
+    // at their regular interval, as retrying them on every tick would mostly repeat the error.
     if task_state.is_due_for_rotate_check() {
         log::debug!("checking if remote task archive should be rotated");
-        if rotate_cache(cache).await? {
-            log::info!("rotated remote task archive");
+        match rotate_cache(cache).await {
+            Ok(true) => {
+                log::info!("rotated remote task archive");
 
-            // rotation always applies the journal as well
-            task_state.reset_journal_apply();
+                // rotation always applies the journal as well
+                task_state.reset_journal_apply();
+            }
+            Ok(false) => {}
+            Err(err) => log::error!("could not rotate remote task archive: {err:#}"),
         }
 
         task_state.reset_rotate_check();
     }
 
     if task_state.is_due_for_journal_apply() {
-        apply_journal(cache).await?;
+        if let Err(err) = apply_journal(cache).await {
+            log::error!("could not apply remote task journal: {err:#}");
+        }
         task_state.reset_journal_apply();
     }
 
