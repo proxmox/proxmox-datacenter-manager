@@ -362,7 +362,11 @@ impl RemoteMetricCollectionTask {
 
         match res {
             Ok(result) => {
-                status.most_recent_datapoint = result.most_recent_timestamp;
+                // A response without usable datapoints reports 0, which must not reset the cursor
+                // and make the next collection request the remote's whole history.
+                status.most_recent_datapoint = status
+                    .most_recent_datapoint
+                    .max(result.most_recent_timestamp);
                 status.last_collection = Some(now);
                 status.error = None;
             }
@@ -614,6 +618,47 @@ pub(super) mod tests {
 
         drop(task);
         assert_eq!(handle.await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_empty_response_keeps_most_recent_datapoint() {
+        let (tx, rx) = tokio::sync::mpsc::channel(10);
+        let handle = tokio::task::spawn(fake_rrd_task(rx));
+
+        let config = make_remote_config();
+
+        let state_file = tempfile::NamedTempFile::new().unwrap();
+        let mut state = MetricCollectionState::new(state_file.path().into(), get_create_options());
+
+        // The faked PVE client returns no datapoints at or after its current time.
+        state.set_status(
+            "pve-0-pass".into(),
+            RemoteStatus {
+                most_recent_datapoint: NOW,
+                ..Default::default()
+            },
+        );
+
+        let (_control_tx, control_rx) = tokio::sync::mpsc::channel(10);
+
+        let app = TestContextFactory().make_pdm_application().unwrap();
+
+        let mut task = RemoteMetricCollectionTask {
+            app,
+            state,
+            metric_data_tx: tx,
+            control_message_rx: control_rx,
+        };
+
+        task.fetch_remotes(&config, &["pve-0-pass".into()]).await;
+
+        let status = task.state.get_status("pve-0-pass").unwrap();
+        assert!(status.error.is_none());
+        assert!(status.last_collection.is_some());
+        assert_eq!(status.most_recent_datapoint, NOW);
+
+        drop(task);
+        assert_eq!(handle.await.unwrap(), 1);
     }
 
     #[tokio::test]
