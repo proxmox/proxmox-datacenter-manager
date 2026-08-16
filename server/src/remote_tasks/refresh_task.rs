@@ -295,9 +295,12 @@ async fn fetch_remotes(
     remotes: Vec<Remote>,
     cache_state: Arc<State>,
 ) -> (Vec<TaskCacheItem>, NodeFetchSuccessMap) {
+    // Offline nodes are not marked as successfully fetched, so their cutoff stays and their tasks
+    // are fetched once they are back online.
     let fetcher = ParallelFetcher::builder(context::pdm_application(), cache_state)
         .max_connections(MAX_CONNECTIONS)
         .max_connections_per_remote(CONNECTIONS_PER_PVE_REMOTE)
+        .skip_offline_nodes(true)
         .build();
 
     let fetch_response = fetcher
