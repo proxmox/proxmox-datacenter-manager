@@ -206,10 +206,8 @@ impl RemoteMetricCollectionTask {
         }
     }
 
-    /// Fetch metric data from a provided list of remotes concurrently.
-    /// The maximum number of concurrent connections is determined by
-    /// `max_concurrent_connections` in the [`CollectionSettings`]
-    /// instance in `self`.
+    /// Fetch metric data from a provided list of remotes concurrently, using at most
+    /// [`MAX_CONCURRENT_CONNECTIONS`] connections at once.
     async fn fetch_remotes(
         &mut self,
         remote_config: &SectionConfigData<Remote>,
@@ -266,8 +264,7 @@ impl RemoteMetricCollectionTask {
 
     /// Fetch metric data from remotes which are overdue for collection.
     ///
-    /// Use this on startup of the metric collection loop as well as
-    /// when the collection interval changes.
+    /// Use this on startup of the metric collection loop.
     async fn fetch_overdue(
         &mut self,
         remote_config: &SectionConfigData<Remote>,
