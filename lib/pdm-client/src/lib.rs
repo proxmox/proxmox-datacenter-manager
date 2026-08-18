@@ -315,10 +315,17 @@ impl<T: HttpApiClient> PdmClient<T> {
         password: Option<&str>,
         id: &str,
     ) -> Result<(), proxmox_client::Error> {
-        let path = ApiPathBuilder::new(format!("/api2/extjs/access/tfa/{userid}/{id}"))
-            .maybe_arg("password", &password)
-            .build();
-        self.0.delete(&path).await?.nodata()
+        #[derive(Serialize)]
+        struct DeleteTfaArgs<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            password: Option<&'a str>,
+        }
+        // Keep the password out of the query string, which ends up in the access log.
+        let path = format!("/api2/extjs/access/tfa/{userid}/{id}");
+        self.0
+            .request(Method::DELETE, &path, Some(DeleteTfaArgs { password }))
+            .await?
+            .nodata()
     }
 
     pub async fn add_recovery_keys(
