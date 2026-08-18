@@ -2158,8 +2158,11 @@ impl<T: HttpApiClient> PdmClient<T> {
         #[serde(rename_all = "kebab-case")]
         struct CreateTokenRequest<'a> {
             id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
             comment: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             enabled: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             expire_at: Option<i64>,
         }
 
@@ -2390,9 +2393,11 @@ struct RemoteMigrateCommon {
     online: Option<bool>,
 
     #[serde(rename = "target-storage", serialize_with = "stringify_target_mapping")]
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     target_storages: HashMap<String, String>,
 
     #[serde(rename = "target-bridge", serialize_with = "stringify_target_mapping")]
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     target_bridges: HashMap<String, String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2492,10 +2497,6 @@ fn stringify_target_mapping<S>(
 where
     S: serde::Serializer,
 {
-    if mapping.is_empty() {
-        return serializer.serialize_none();
-    }
-
     let mut list = Vec::with_capacity(mapping.len());
 
     if mapping.len() == 1 {

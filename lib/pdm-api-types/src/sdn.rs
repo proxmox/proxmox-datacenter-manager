@@ -64,6 +64,7 @@ pub struct CreateZoneRemote {
 #[serde(rename_all = "kebab-case")]
 pub struct CreateZoneParams {
     pub zone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vrf_vxlan: Option<u32>,
     pub remotes: Vec<CreateZoneRemote>,
 }
