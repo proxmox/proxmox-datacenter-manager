@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use http::Method;
 use pdm_api_types::auto_installer::{
     AnswerToken, AnswerTokenCreateResult, AnswerTokenUpdateResult, AnswerTokenUpdater,
     DeletableAnswerTokenProperty, DeletablePreparedInstallationConfigProperty, Installation,
@@ -1454,10 +1455,16 @@ impl<T: HttpApiClient> PdmClient<T> {
         key: &str,
         digest: Option<ConfigDigest>,
     ) -> Result<(), Error> {
-        let path = ApiPathBuilder::new(format!("/api2/extjs/subscriptions/keys/{key}/assignment"))
-            .maybe_arg("digest", &digest.map(Value::from))
-            .build();
-        self.0.delete(&path).await?.nodata()
+        #[derive(Serialize)]
+        struct ClearArgs {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            digest: Option<ConfigDigest>,
+        }
+        let path = format!("/api2/extjs/subscriptions/keys/{key}/assignment");
+        self.0
+            .request(Method::DELETE, &path, Some(ClearArgs { digest }))
+            .await?
+            .nodata()
     }
 
     /// Remove a key from the pool entirely.
