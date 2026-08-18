@@ -58,9 +58,12 @@ INTERNAL_SERVICE_BIN := \
 COMPILED_BINS := \
 	$(addprefix $(COMPILEDIR)/,$(USR_BIN) $(USR_SBIN) $(SERVICE_BIN) $(INTERNAL_SERVICE_BIN))
 
+# pdmAtoB ignores its arguments, a completion would run all of its checks
+COMPLETION_BIN := $(filter-out pdmAtoB,$(USR_BIN) $(USR_SBIN))
+
 # completion helper get generated on build
-BASH_COMPLETIONS := $(addsuffix .bash,$(USR_BIN) $(USR_SBIN))
-ZSH_COMPLETIONS := $(addprefix _,$(USR_BIN) $(USR_SBIN))
+BASH_COMPLETIONS := $(addsuffix .bash,$(COMPLETION_BIN))
+ZSH_COMPLETIONS := $(addprefix _,$(COMPLETION_BIN))
 SHELL_COMPLETION_FILES := $(addprefix $(COMPLETION_DIR)/,$(BASH_COMPLETIONS) $(ZSH_COMPLETIONS))
 
 tests ?= --workspace
