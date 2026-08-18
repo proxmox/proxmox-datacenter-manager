@@ -39,8 +39,8 @@ impl SubscriptionLevel {
             Some("") | None => SubscriptionLevel::None,
             Some(key) => {
                 let (key_type, _) = key.split_once("-").unwrap_or(("", ""));
-                if !key_type.is_empty() {
-                    Self::from_str(&key_type[key_type.len() - 1..])
+                if let Some((level_start, _)) = key_type.char_indices().next_back() {
+                    Self::from_str(&key_type[level_start..])
                         .ok()
                         .unwrap_or(SubscriptionLevel::Unknown)
                 } else {

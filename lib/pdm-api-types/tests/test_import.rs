@@ -218,6 +218,10 @@ fn subscription_level_from_key_suffix() {
         SubscriptionLevel::from_key(Some("")),
         SubscriptionLevel::None
     );
+    assert_eq!(
+        SubscriptionLevel::from_key(Some("pveä-123")),
+        SubscriptionLevel::Unknown
+    );
 }
 
 #[test]
