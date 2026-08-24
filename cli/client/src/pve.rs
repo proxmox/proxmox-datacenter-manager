@@ -3,8 +3,9 @@
 use std::fmt;
 use std::time::Duration;
 
-use anyhow::{Error, format_err};
+use anyhow::{Error, bail, format_err};
 
+use proxmox_client::Client;
 use proxmox_router::cli::{
     CliCommand, CliCommandMap, CommandLineInterface, OutputFormat, format_and_print_result,
     format_and_print_result_full,
@@ -13,7 +14,10 @@ use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 use proxmox_schema::{ApiType, ArraySchema, ReturnType, Schema, api};
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
-use pdm_api_types::{CIDR_FORMAT, NODE_SCHEMA, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA};
+use pdm_api_types::{
+    CIDR_FORMAT, NODE_SCHEMA, RemoteUpid, SNAPSHOT_NAME_SCHEMA, TaskStateType, VMID_SCHEMA,
+};
+use pdm_client::PdmClient;
 use pve_api_types::StartQemuMigrationType;
 
 use crate::{client, env};
@@ -206,6 +210,34 @@ fn task_cli() -> CommandLineInterface {
             CliCommand::new(&API_METHOD_TASK_STATUS).arg_param(&["remote", "upid"]),
         )
         .into()
+}
+
+/// Wait for a task on a PVE remote and fail unless it finished OK or with warnings.
+async fn wait_for_task(client: &PdmClient<Client>, upid: RemoteUpid) -> Result<(), Error> {
+    let output_format = env().format_args.output_format;
+    if output_format == OutputFormat::Text {
+        println!("upid: {upid}");
+    } else {
+        // keep stdout parseable, but show the UPID in case the wait is interrupted
+        eprintln!("upid: {upid}");
+    }
+
+    let status = client.pve_wait_for_task(&upid).await?;
+    let exitstatus = status.exitstatus.as_deref().unwrap_or_default();
+    if output_format != OutputFormat::Text {
+        format_and_print_result(&status, &output_format.to_string());
+    }
+
+    match TaskStateType::new_from_str(exitstatus) {
+        TaskStateType::OK | TaskStateType::Warning => {
+            if output_format == OutputFormat::Text {
+                println!("Task finished: {exitstatus}");
+            }
+            Ok(())
+        }
+        TaskStateType::Error => bail!("task failed - {exitstatus}"),
+        TaskStateType::Unknown => bail!("task ended with an unknown status"),
+    }
 }
 
 #[api(
@@ -469,11 +501,7 @@ async fn start_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<(
     let upid = client
         .pve_qemu_start(&remote, node.as_deref(), vmid)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -494,11 +522,7 @@ async fn shutdown_qemu(remote: String, node: Option<String>, vmid: u32) -> Resul
     let upid = client
         .pve_qemu_shutdown(&remote, node.as_deref(), vmid)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -517,11 +541,7 @@ async fn shutdown_qemu(remote: String, node: Option<String>, vmid: u32) -> Resul
 async fn stop_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
     let client = client()?;
     let upid = client.pve_qemu_stop(&remote, node.as_deref(), vmid).await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -620,11 +640,7 @@ async fn migrate_qemu(
     let upid = client
         .pve_qemu_migrate(&remote, node.as_deref(), vmid, target, params)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -719,11 +735,7 @@ async fn remote_migrate_qemu(
     let upid = client
         .pve_qemu_remote_migrate(&remote, node.as_deref(), vmid, target, None, params)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -888,11 +900,7 @@ async fn get_lxc_config(
 async fn start_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
     let client = client()?;
     let upid = client.pve_lxc_start(&remote, node.as_deref(), vmid).await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -913,11 +921,7 @@ async fn shutdown_lxc(remote: String, node: Option<String>, vmid: u32) -> Result
     let upid = client
         .pve_lxc_shutdown(&remote, node.as_deref(), vmid)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -936,11 +940,7 @@ async fn shutdown_lxc(remote: String, node: Option<String>, vmid: u32) -> Result
 async fn stop_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
     let client = client()?;
     let upid = client.pve_lxc_stop(&remote, node.as_deref(), vmid).await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1018,11 +1018,7 @@ async fn migrate_lxc(
     let upid = client
         .pve_lxc_migrate(&remote, node.as_deref(), vmid, target, params)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1131,11 +1127,7 @@ async fn remote_migrate_lxc(
     let upid = client
         .pve_lxc_remote_migrate(&remote, node.as_deref(), vmid, target, None, params)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1287,10 +1279,7 @@ async fn qemu_create_snapshot(
             vmstate,
         )
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1314,10 +1303,7 @@ async fn qemu_delete_snapshot(
     let upid = client
         .pve_qemu_snapshot_delete(&remote, node.as_deref(), vmid, &snapname)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1347,10 +1333,7 @@ async fn qemu_rollback_snapshot(
     let upid = client
         .pve_qemu_snapshot_rollback(&remote, node.as_deref(), vmid, &snapname, start)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1448,10 +1431,7 @@ async fn lxc_create_snapshot(
             description.as_deref(),
         )
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1475,10 +1455,7 @@ async fn lxc_delete_snapshot(
     let upid = client
         .pve_lxc_snapshot_delete(&remote, node.as_deref(), vmid, &snapname)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
@@ -1508,10 +1485,7 @@ async fn lxc_rollback_snapshot(
     let upid = client
         .pve_lxc_snapshot_rollback(&remote, node.as_deref(), vmid, &snapname, start)
         .await?;
-    println!("upid: {upid}");
-    let status = client.pve_wait_for_task(&upid).await?;
-    println!("{status:#?}");
-    Ok(())
+    wait_for_task(&client, upid).await
 }
 
 #[api(
