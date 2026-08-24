@@ -174,6 +174,13 @@ async fn delete_remote(id: String, delete_token: bool) -> Result<(), Error> {
 /// `remote set-fingerprint <id> <node> <fingerprint>`, or clear the pin by omitting it.
 async fn probe_certificate(id: String, node: String) -> Result<(), Error> {
     let outcome = client()?.remote_probe_certificate(&id, &node).await?;
+
+    let output_format = env().format_args.output_format;
+    if output_format != OutputFormat::Text {
+        format_and_print_result(&outcome, &output_format.to_string());
+        return Ok(());
+    }
+
     match outcome {
         TlsProbeOutcome::TrustedCertificate => {
             println!("Certificate is trusted (validates against the system certificate store).");

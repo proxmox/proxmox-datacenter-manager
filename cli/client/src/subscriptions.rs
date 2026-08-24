@@ -301,6 +301,17 @@ async fn auto_assign(apply: bool) -> Result<(), Error> {
     let client = client()?;
     let proposal = client.subscription_auto_assign().await?;
 
+    let output_format = env().format_args.output_format;
+    if output_format != OutputFormat::Text {
+        let assignments = if apply && !proposal.assignments.is_empty() {
+            client.subscription_bulk_assign(proposal).await?
+        } else {
+            proposal.assignments
+        };
+        format_and_print_result(&assignments, &output_format.to_string());
+        return Ok(());
+    }
+
     if proposal.assignments.is_empty() {
         println!("No suitable free keys for nodes without an active subscription.");
         return Ok(());
