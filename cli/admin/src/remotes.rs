@@ -70,7 +70,6 @@ fn list_remotes(param: Value, rpcenv: &mut dyn RpcEnvironment) -> Result<(), Err
                 RemoteType::Pbs => println!("Proxmox Backup Server node {}:", entry.id),
             }
             println!("    auth id: {}", entry.authid);
-            println!("    token: {}", entry.token);
             if entry.nodes.len() == 1 {
                 println!("    node: {}", property_string::print(&*entry.nodes[0])?);
             } else {
