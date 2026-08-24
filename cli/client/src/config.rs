@@ -134,7 +134,9 @@ pub struct PdmConnectArgs {
     /// Port to connect.
     pub port: Option<u16>,
 
-    /// Certificate fingerprint to expect.
+    /// Certificate fingerprint to expect. Takes precedence over interactively trusted fingerprints.
+    /// If not given, the PDM_HOST_FINGERPRINT environment variable, the fingerprint of the host's
+    /// config entry, or the one used with the remembered server apply, in this order.
     pub fingerprint: Option<Fingerprint>,
 
     /// File to read the password from.

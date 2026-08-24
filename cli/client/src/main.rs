@@ -46,19 +46,24 @@ pub fn env() -> &'static env::Env {
 pub fn client() -> Result<PdmClient<Client>, Error> {
     let address = env().url()?.parse()?;
 
-    let options = TlsOptions::Callback(Box::new(|valid, store| {
-        if valid {
-            return true;
-        }
-
-        match env().verify_cert(store) {
-            Ok(b) => b,
-            Err(err) => {
-                eprintln!("failed to validate TLS certificate: {err}");
-                false
+    let options = match &env().connect_args.fingerprint {
+        // An explicitly set fingerprint replaces the fingerprint cache, which is then neither
+        // consulted nor updated.
+        Some(fingerprint) => TlsOptions::Fingerprint(fingerprint.to_vec()),
+        None => TlsOptions::Callback(Box::new(|valid, store| {
+            if valid {
+                return true;
             }
-        }
-    }));
+
+            match env().verify_cert(store) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("failed to validate TLS certificate: {err}");
+                    false
+                }
+            }
+        })),
+    };
 
     let userid = env().query_userid(&address)?;
     let mut client = Client::with_options(address.clone(), options, Default::default())?;
@@ -121,10 +126,14 @@ fn main_do() -> Result<(), Error> {
     env.connect_args = rpcenv
         .take_global_option()
         .ok_or_else(|| format_err!("missing connect args"))?;
-    if let Err(err) = env.recall_current_server() {
+    let recalled_fingerprint = env.recall_current_server().unwrap_or_else(|err| {
         eprintln!("error reading current server from cache: {err}");
-    }
+        None
+    });
     env.connect_args.finalize()?;
+    if env.connect_args.fingerprint.is_none() {
+        env.connect_args.fingerprint = recalled_fingerprint;
+    }
     env.format_args = rpcenv.take_global_option().unwrap_or_default();
 
     if ENV.set(env).is_err() {

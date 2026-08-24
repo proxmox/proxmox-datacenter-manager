@@ -63,6 +63,8 @@ struct CurrentServer {
     user: Userid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<Fingerprint>,
 }
 
 pub struct Env {
@@ -110,21 +112,24 @@ impl Env {
     }
 
     /// Recall from `~/.cache/current-server`, unless parameters have been set.
-    pub fn recall_current_server(&mut self) -> Result<(), Error> {
+    ///
+    /// Returns the fingerprint used with the recalled server, which is not set right away, as it
+    /// only applies if no other source sets one.
+    pub fn recall_current_server(&mut self) -> Result<Option<Fingerprint>, Error> {
         if self.connect_args.host.is_some()
             || self.connect_args.user.is_some()
             || self.connect_args.port.is_some()
         {
-            return Ok(());
+            return Ok(None);
         }
 
         let Some(file) = XDG.find_cache_file(CURRENT_SERVER_CACHE_PATH) else {
-            return Ok(());
+            return Ok(None);
         };
 
         let data = match std::fs::read(&file) {
             Ok(data) => data,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
         };
 
@@ -132,7 +137,7 @@ impl Env {
         self.connect_args.host = Some(data.host);
         self.connect_args.user = Some(data.user);
         self.connect_args.port = data.port;
-        Ok(())
+        Ok(data.fingerprint)
     }
 
     pub fn remember_current_server(&self) -> Result<(), Error> {
@@ -147,6 +152,7 @@ impl Env {
             host,
             user,
             port: self.connect_args.port,
+            fingerprint: self.connect_args.fingerprint.clone(),
         })?;
 
         let path = XDG.place_cache_file(CURRENT_SERVER_CACHE_PATH)?;
