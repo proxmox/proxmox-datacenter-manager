@@ -3,17 +3,20 @@
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context as _, Error, bail, format_err};
 use http::Uri;
+use nix::sys::stat::Mode;
 use openssl::x509;
 use serde::{Deserialize, Serialize};
 
 use proxmox_auth_api::types::Userid;
 use proxmox_client::TfaChallenge;
 use proxmox_schema::api;
+use proxmox_sys::fs::{CreateOptions, replace_file};
 
 use crate::XDG;
 use crate::config::{FormatArgs, PdmConnectArgs};
@@ -155,12 +158,8 @@ impl Env {
 
         if result.modified {
             let data = self.fingerprint_cache.write()?;
-            match XDG
-                .place_cache_file(FINGERPRINT_CACHE_PATH)
-                .and_then(|path| std::fs::write(path, data.as_bytes()))
-            {
-                Ok(()) => (),
-                Err(err) => eprintln!("failed to store userid in cache: {}", err),
+            if let Err(err) = replace_private_cache_file(FINGERPRINT_CACHE_PATH, data.as_bytes()) {
+                eprintln!("failed to store fingerprint in cache: {err}");
             }
         }
 
@@ -323,8 +322,7 @@ impl Env {
     }
 
     pub fn store_ticket(&self, api_url: &Uri, userid: &Userid, ticket: &[u8]) -> Result<(), Error> {
-        let path = XDG.place_cache_file(Env::ticket_path(api_url, userid))?;
-        std::fs::write(path, ticket).map_err(Error::from)
+        replace_private_cache_file(Env::ticket_path(api_url, userid), ticket)
     }
 
     pub fn load_ticket(&self, api_url: &Uri, userid: &Userid) -> Result<Option<Vec<u8>>, Error> {
@@ -347,6 +345,13 @@ impl Env {
     pub fn use_color(&self) -> bool {
         self.format_args.color.to_bool()
     }
+}
+
+/// Replace a cache file with one only the user can access, independent of the umask.
+fn replace_private_cache_file(path: impl AsRef<Path>, data: &[u8]) -> Result<(), Error> {
+    let path = XDG.place_cache_file(path)?;
+    let options = CreateOptions::new().perm(Mode::from_bits_truncate(0o600));
+    replace_file(path, data, options, false)
 }
 
 fn perform_fido_auth(
