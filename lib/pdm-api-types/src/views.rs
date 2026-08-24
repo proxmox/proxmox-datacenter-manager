@@ -22,6 +22,12 @@ use crate::{
 const_regex! {
     /// Regex for matching global resource IDs
     pub GLOBAL_RESOURCE_ID_REGEX = concatcp!(r"^", SAFE_ID_REGEX_STR, r"(\/", SAFE_ID_REGEX_STR, r")+$");
+
+    /// Regex for the guest tags Proxmox VE accepts.
+    PVE_TAG_REGEX = r"^(?i)[a-z0-9_][a-z0-9_\-+.]*$";
+
+    /// Regex for the Proxmox VE resource pool names, which can be nested up to three levels.
+    PVE_POOL_ID_REGEX = r"^[A-Za-z0-9.\-_]+(?:/[A-Za-z0-9.\-_]+){0,2}$";
 }
 
 /// Schema for filter rules.
@@ -180,7 +186,7 @@ fn parse_filter_rule(s: &str) -> Result<FilterRule, Error> {
     Ok(match s.split_once('=') {
         Some(("resource-type", value)) => FilterRule::ResourceType(EnumMatcher(value.parse()?)),
         Some(("resource-pool", value)) => {
-            if !PROXMOX_SAFE_ID_REGEX.is_match(value) {
+            if !PVE_POOL_ID_REGEX.is_match(value) {
                 bail!("invalid resource-pool value: {value}");
             }
 
@@ -196,7 +202,7 @@ fn parse_filter_rule(s: &str) -> Result<FilterRule, Error> {
             FilterRule::ResourceId(val)
         }
         Some(("tag", value)) => {
-            if !PROXMOX_SAFE_ID_REGEX.is_match(value) {
+            if !PVE_TAG_REGEX.is_match(value) {
                 bail!("invalid tag value: {value}");
             }
             let val = StringMatcher::Exact(value.into());
@@ -388,6 +394,9 @@ mod test {
 
         assert!(parse_and_check_display("resource-pool:").is_err());
         assert!(parse_and_check_display("exact:resource-pool=somepool").unwrap());
+        assert!(parse_and_check_display("exact:resource-pool=dev/team-a/web").unwrap());
+        assert!(parse_and_check_display("exact:resource-pool=a/b/c/d").is_err());
+        assert!(parse_and_check_display("exact:resource-pool=a//b").is_err());
 
         assert!(parse_and_check_display("resource-id:").is_err());
         assert!(parse_and_check_display("exact:resource-id=remote/someremote/guest/100").unwrap());
@@ -395,6 +404,9 @@ mod test {
 
         assert!(parse_and_check_display("tag:").is_err());
         assert!(parse_and_check_display("exact:tag=sometag").unwrap());
+        assert!(parse_and_check_display("exact:tag=C++").unwrap());
+        assert!(parse_and_check_display("exact:tag=+tag").is_err());
+        assert!(parse_and_check_display("exact:tag=some tag").is_err());
 
         assert!(parse_and_check_display("exact:remote=someremote").unwrap());
         assert!(parse_and_check_display("remote:a").is_err());
