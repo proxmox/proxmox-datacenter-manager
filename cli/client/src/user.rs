@@ -413,11 +413,11 @@ fn perform_fido_creation(
     let libfido = proxmox_fido2::Lib::open()?;
 
     let Some((dev, dev_info)) = libfido.dev_open_query_by_touch(|| {
-        println!(
+        eprintln!(
             "{e}Multiple fido2 devices present!{e}",
             e = env::emoji("⚠️")
         );
-        println!(
+        eprintln!(
             "{}Please select the device to use by touching it!",
             env::emoji("👆")
         );
@@ -455,14 +455,14 @@ fn perform_fido_creation(
         }
         'with_pin: loop {
             if options.user_presence {
-                print!(
+                eprint!(
                     "{}Please confirm presence on security token.",
                     env::emoji("👆")
                 );
-                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
             }
             let response = dev.make_cred(&mut cred, pin.as_deref());
-            println!();
+            eprintln!();
             match response {
                 Ok(cred) => return finish_fido_auth(cred, client_data_json, b64u_challenge, alg),
                 Err(proxmox_fido2::Error::UnsupportedAlgorithm) => continue 'algorithm,

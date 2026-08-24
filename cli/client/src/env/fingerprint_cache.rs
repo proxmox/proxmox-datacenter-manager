@@ -146,11 +146,11 @@ impl FingerprintCache {
             return Ok(VerifyResult::unmodified(false));
         }
 
-        println!("Certificate SHA256 fingerprint: {fp}");
+        eprintln!("Certificate SHA256 fingerprint: {fp}");
 
-        let mut stdout = std::io::stdout();
-        stdout.write_all(b"Do you want to trust this certificate? [No/yes/once] ")?;
-        stdout.flush()?;
+        let mut stderr = std::io::stderr();
+        stderr.write_all(b"Do you want to trust this certificate? [No/yes/once] ")?;
+        stderr.flush()?;
         let reply = match std::io::stdin().lines().next() {
             None => return Ok(VerifyResult::unmodified(false)),
             Some(line) => line?.to_ascii_lowercase(),

@@ -198,13 +198,13 @@ impl Env {
             let userid = std::fs::read_to_string(path)?;
             let userid = userid.trim_start().trim_end();
             if !userid.is_empty() {
-                println!("Using userid {userid:?}");
+                eprintln!("Using userid {userid:?}");
                 return userid.parse().context("invalid user id");
             }
         }
 
-        print!("Userid: ");
-        io::stdout().flush()?;
+        eprint!("Userid: ");
+        io::stderr().flush()?;
         let mut userid = String::new();
         io::stdin().read_line(&mut userid)?;
         while userid.ends_with('\n') {
@@ -221,7 +221,7 @@ impl Env {
             return Ok(pw);
         }
 
-        println!("Password required for user {userid} at {api_url}");
+        eprintln!("Password required for user {userid} at {api_url}");
         let password = proxmox_sys::linux::tty::read_password("Password: ")?;
         Ok(String::from_utf8(password)?)
     }
@@ -232,7 +232,7 @@ impl Env {
         userid: &Userid,
         challenge: &TfaChallenge,
     ) -> Result<String, Error> {
-        println!(
+        eprintln!(
             "A second factor is required to authenticate as {:?} on {:?}",
             userid.as_str(),
             api_url
@@ -255,31 +255,31 @@ impl Env {
                 response.clear();
                 types.clear();
 
-                println!("Available supported 2nd factors:");
+                eprintln!("Available supported 2nd factors:");
                 if 0 != (available & TOTP) {
-                    println!("[{}] totp", types.len());
+                    eprintln!("[{}] totp", types.len());
                     types.push(TOTP);
                 }
                 if 0 != (available & WEBAUTHN) {
-                    println!("[{}] webauthn", types.len());
+                    eprintln!("[{}] webauthn", types.len());
                     types.push(WEBAUTHN);
                 }
                 if 0 != (available & YUBICO) {
-                    println!("[{}] Yubico OTP", types.len());
+                    eprintln!("[{}] Yubico OTP", types.len());
                     types.push(YUBICO);
                 }
                 if 0 != (available & RECOVERY) {
-                    println!("[{}] recovery", types.len());
+                    eprintln!("[{}] recovery", types.len());
                     types.push(RECOVERY);
                 }
-                print!("Choose 2nd factor to use: ");
-                std::io::stdout().flush()?;
+                eprint!("Choose 2nd factor to use: ");
+                std::io::stderr().flush()?;
 
                 std::io::stdin().read_line(&mut response)?;
                 let response = response.trim_end_matches('\n');
                 match response.parse::<usize>() {
                     Ok(num) if num < types.len() => break types[num],
-                    _ => println!("invalid choice"),
+                    _ => eprintln!("invalid choice"),
                 }
             }
         } else {
@@ -289,13 +289,13 @@ impl Env {
 
         let prefix;
         if tfa_type == TOTP {
-            print!("Please type in your TOTP code: ");
+            eprint!("Please type in your TOTP code: ");
             prefix = "totp";
         } else if tfa_type == YUBICO {
-            print!("Please push the button on your Yubico OTP device: ");
+            eprint!("Please push the button on your Yubico OTP device: ");
             prefix = "yubico";
         } else if tfa_type == RECOVERY {
-            print!("Please type in one of the available recovery codes: ");
+            eprint!("Please type in one of the available recovery codes: ");
             prefix = "recovery";
         } else if tfa_type == WEBAUTHN {
             let response = perform_fido_auth(
@@ -311,7 +311,7 @@ impl Env {
             bail!("unsupported tfa type selected");
         }
 
-        std::io::stdout().flush()?;
+        std::io::stderr().flush()?;
         std::io::stdin().read_line(&mut response)?;
         Ok(format!(
             "{}:{}",
@@ -371,8 +371,8 @@ fn perform_fido_auth(
     let libfido = proxmox_fido2::Lib::open()?;
 
     let Some((dev, dev_info)) = libfido.dev_open_query_by_touch(|| {
-        println!("{e}Multiple fido2 devices present!{e}", e = emoji("⚠️"));
-        println!(
+        eprintln!("{e}Multiple fido2 devices present!{e}", e = emoji("⚠️"));
+        eprintln!(
             "{}Please select the device to use by touching it!",
             emoji("👆")
         );
@@ -409,10 +409,10 @@ fn perform_fido_auth(
 
     let mut pin = None;
     'with_pin: loop {
-        print!("{}Please confirm presence on security token.", emoji("👆"));
-        std::io::stdout().flush()?;
+        eprint!("{}Please confirm presence on security token.", emoji("👆"));
+        std::io::stderr().flush()?;
         let response = dev.assert(&mut assert, pin.as_deref());
-        println!();
+        eprintln!();
         return match response {
             Ok(assert) => finish_fido_auth(assert, client_data_json, b64u_challenge),
             Err(proxmox_fido2::Error::NoCredentials) => {
