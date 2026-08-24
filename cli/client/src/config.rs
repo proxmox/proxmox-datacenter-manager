@@ -1,6 +1,7 @@
 //! Deal with client connections via config, env vars or CLI parameters.
 
 use std::io;
+use std::net::Ipv6Addr;
 use std::sync::OnceLock;
 
 use anyhow::{Context as _, Error, bail, format_err};
@@ -51,17 +52,47 @@ fn parse_userid_at_host(host: &str) -> Result<Option<(&str, &str)>, Error> {
     Ok(Some((userid, host)))
 }
 
-/// If the server includes a port, return the host and port parts separately.
-fn parse_host_port(host: &str) -> Result<Option<(&str, u16)>, Error> {
-    let Some((host, port)) = host.rsplit_once(':') else {
-        return Ok(None);
+/// Split off the port if the server includes one.
+///
+/// An IPv6 address, optionally with a zone ID, needs brackets to be followed by a port. The
+/// returned host has them removed.
+fn parse_host_port(server: &str) -> Result<(&str, Option<u16>), Error> {
+    let (host, port) = match server.strip_prefix('[') {
+        Some(bracketed) => {
+            let (host, rest) = bracketed
+                .split_once(']')
+                .ok_or_else(|| format_err!("missing ']' in host: {server:?}"))?;
+            let address = host
+                .split_once('%')
+                .map_or(host, |(address, _zone)| address);
+            if address.parse::<Ipv6Addr>().is_err() {
+                bail!("invalid IPv6 address in host: {server:?}");
+            }
+            let port = match rest {
+                "" => None,
+                rest => Some(
+                    rest.strip_prefix(':')
+                        .ok_or_else(|| format_err!("invalid host: {server:?}"))?,
+                ),
+            };
+            (host, port)
+        }
+        None => match server.split_once(':') {
+            // more than one colon, an IPv6 address without a port
+            Some((_, rest)) if rest.contains(':') => (server, None),
+            Some((host, port)) => (host, Some(port)),
+            None => (server, None),
+        },
     };
 
-    let port: u16 = port
-        .parse()
-        .map_err(|_| format_err!("invalid port: {port:?}"))?;
+    let port = port
+        .map(|port| {
+            port.parse()
+                .map_err(|_| format_err!("invalid port: {port:?}"))
+        })
+        .transpose()?;
 
-    Ok(Some((host, port)))
+    Ok((host, port))
 }
 
 fn optional_env(name: &str) -> Result<Option<String>, Error> {
@@ -135,12 +166,11 @@ impl PdmConnectArgs {
         }
 
         if let Some(host) = &self.host {
-            if let Some((host, port)) = parse_host_port(host)? {
-                if self.port.is_none() {
-                    self.port = Some(port);
-                }
-                self.host = Some(host.to_string());
+            let (host, port) = parse_host_port(host)?;
+            if self.port.is_none() {
+                self.port = port;
             }
+            self.host = Some(host.to_string());
         }
 
         Ok(())
@@ -392,5 +422,47 @@ pub fn load_config() -> Result<SectionConfigData<ConfigEntry>, Error> {
         Err(err) => {
             Err(Error::from(err).context(format!("failed to load config from {config_path:?}")))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_port() {
+        assert_eq!(parse_host_port("pdm").unwrap(), ("pdm", None));
+        assert_eq!(parse_host_port("pdm:8006").unwrap(), ("pdm", Some(8006)));
+        assert_eq!(parse_host_port("::1").unwrap(), ("::1", None));
+        assert_eq!(parse_host_port("fe80::1").unwrap(), ("fe80::1", None));
+        assert_eq!(parse_host_port("[::1]").unwrap(), ("::1", None));
+        assert_eq!(parse_host_port("[::1]:8006").unwrap(), ("::1", Some(8006)));
+        assert_eq!(
+            parse_host_port("fe80::1%eth0").unwrap(),
+            ("fe80::1%eth0", None)
+        );
+        assert_eq!(
+            parse_host_port("[fe80::1%eth0]:8006").unwrap(),
+            ("fe80::1%eth0", Some(8006))
+        );
+        assert!(parse_host_port("pdm:").is_err());
+        assert!(parse_host_port("[::1]8006").is_err());
+        assert!(parse_host_port("[::1").is_err());
+        assert!(parse_host_port("[pdm]:8006").is_err());
+        assert!(parse_host_port("[a:1]").is_err());
+    }
+
+    #[test]
+    fn normalize_ipv6_host() {
+        let mut args = PdmConnectArgs {
+            host: Some("root@pam@[::1]:8006".to_string()),
+            ..Default::default()
+        };
+        // normalizing the result again must not change it
+        args.normalize().unwrap();
+        args.normalize().unwrap();
+        assert_eq!(args.host.as_deref(), Some("::1"));
+        assert_eq!(args.port, Some(8006));
+        assert_eq!(args.user.as_ref().map(Userid::as_str), Some("root@pam"));
     }
 }

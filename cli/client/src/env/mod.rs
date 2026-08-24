@@ -80,14 +80,18 @@ impl Env {
     }
 
     pub fn url(&self) -> Result<String, Error> {
-        Ok(format!(
-            "https://{}:{}/",
-            self.connect_args
-                .host
-                .as_deref()
-                .ok_or_else(|| format_err!("no host specified"))?,
-            self.connect_args.port.unwrap_or(8443)
-        ))
+        let host = self
+            .connect_args
+            .host
+            .as_deref()
+            .ok_or_else(|| format_err!("no host specified"))?;
+        let port = self.connect_args.port.unwrap_or(8443);
+
+        if host.contains(':') {
+            Ok(format!("https://[{host}]:{port}/"))
+        } else {
+            Ok(format!("https://{host}:{port}/"))
+        }
     }
 
     pub fn new() -> Result<Self, Error> {
