@@ -553,7 +553,7 @@ async fn stop_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<()
                 optional: true,
             },
             vmid: { schema: VMID_SCHEMA },
-            target: { schema: REMOTE_ID_SCHEMA },
+            target: { schema: NODE_SCHEMA },
             bwlimit: {
                 description: "Override I/O bandwidth limit (in KiB/s).",
                 optional: true,
@@ -952,7 +952,7 @@ async fn stop_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(),
                 optional: true,
             },
             vmid: { schema: VMID_SCHEMA },
-            target: { schema: REMOTE_ID_SCHEMA },
+            target: { schema: NODE_SCHEMA },
             bwlimit: {
                 description: "Override I/O bandwidth limit (in KiB/s).",
                 optional: true,
