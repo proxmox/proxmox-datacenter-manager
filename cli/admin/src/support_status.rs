@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use proxmox_router::cli::{
-    CliCommand, CliCommandMap, CommandLineInterface, format_and_print_result_full,
+    CliCommand, CliCommandMap, CommandLineInterface, OUTPUT_FORMAT, format_and_print_result_full,
     get_output_format,
 };
 use proxmox_router::{ApiHandler, RpcEnvironment};
@@ -14,7 +14,16 @@ pub fn cli() -> CommandLineInterface {
         .into()
 }
 
-#[api]
+#[api(
+    input: {
+        properties: {
+            "output-format": {
+                schema: OUTPUT_FORMAT,
+                optional: true,
+            },
+        }
+    }
+)]
 /// Get the support status information.
 async fn support_status(
     param: Value,
@@ -38,7 +47,16 @@ async fn support_status(
     Ok(())
 }
 
-#[api]
+#[api(
+    input: {
+        properties: {
+            "output-format": {
+                schema: OUTPUT_FORMAT,
+                optional: true,
+            },
+        }
+    }
+)]
 /// Update the support status information.
 async fn update_support_status(
     param: Value,

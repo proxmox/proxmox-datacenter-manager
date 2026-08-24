@@ -244,6 +244,10 @@ async fn remove_remote(
     input: {
         properties: {
             id: { schema: REMOTE_ID_SCHEMA },
+            "output-format": {
+                schema: OUTPUT_FORMAT,
+                optional: true,
+            },
         }
     }
 )]
