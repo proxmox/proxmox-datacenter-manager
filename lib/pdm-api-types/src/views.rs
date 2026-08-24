@@ -28,11 +28,11 @@ const_regex! {
 pub const FILTER_RULE_SCHEMA: Schema = StringSchema::new("Filter rule for resources.")
     .format(&ApiStringFormat::VerifyFn(verify_filter_rule))
     .type_text(
-        "[exact:]resource-type=<storage|qemu|lxc|sdn-zone|datastore|node>\
+        "[exact:]resource-type=<storage|qemu|lxc|network|datastore|node>\
             |[exact:]resource-pool=<pool-name>\
             |[exact:]tag=<tag-name>\
             |[exact:]remote=<remote-name>\
-            |[exact:]resource=id:<resource-id>",
+            |[exact:]resource-id=<resource-id>",
     )
     .schema();
 
@@ -383,6 +383,7 @@ mod test {
         assert!(parse_and_check_display("resource-type:").is_err());
         assert!(parse_and_check_display("exact:resource-type=lxc").unwrap());
         assert!(parse_and_check_display("exact:resource-type=qemu").unwrap());
+        assert!(parse_and_check_display("exact:resource-type=network").unwrap());
         assert!(parse_and_check_display("exact:resource-type=abc").is_err());
 
         assert!(parse_and_check_display("resource-pool:").is_err());

@@ -28,9 +28,9 @@ The following lists of filter types are available to be used in include or exclu
 
   - `datastore`: A Proxmox Backup Server datastore.
   - `lxc`: A LXC container.
+  - `network`: A Proxmox VE SDN zone or fabric.
   - `node`: A Proxmox VE or Proxmox Backup Server node.
   - `qemu`: A QEMU virtual machine.
-  - `sdn-zone`: A SDN zone.
   - `storage`: A Proxmox VE storage
 
 - The `resource-pool` filter allows you to include or exclude only resources that are located in a
