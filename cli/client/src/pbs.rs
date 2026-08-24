@@ -83,7 +83,7 @@ fn task_cli() -> CommandLineInterface {
         }
     }
 )]
-/// List all the remotes this instance is managing.
+/// List the datastores of a PBS remote.
 async fn list_datastores(remote: String) -> Result<(), Error> {
     let mut entries = client()?.pbs_list_datastores(&remote).await?;
 
@@ -119,7 +119,7 @@ async fn list_datastores(remote: String) -> Result<(), Error> {
         }
     }
 )]
-/// List all the remotes this instance is managing.
+/// List the snapshots of a PBS datastore.
 async fn list_snapshots(
     remote: String,
     datastore: String,
@@ -132,7 +132,7 @@ async fn list_snapshots(
     let output_format = env().format_args.output_format;
     if output_format == OutputFormat::Text {
         if entries.is_empty() {
-            println!("No datastores configured.");
+            println!("No snapshots found.");
             return Ok(());
         }
 
@@ -230,7 +230,7 @@ async fn get_pbs_datastore_rrd_data(
         }
     }
 )]
-/// List the tasks of a cluster.
+/// List the tasks of a PBS remote.
 async fn list_tasks(remote: String) -> Result<(), Error> {
     const TASK_LIST_SCHEMA: Schema =
         ArraySchema::new("task list", &pbs_api_types::TaskListItem::API_SCHEMA).schema();

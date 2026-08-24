@@ -57,7 +57,7 @@ fn tfa_cli() -> CommandLineInterface {
 }
 
 #[api]
-/// List all users or show a single user's information.
+/// List all users.
 async fn list_users() -> Result<(), Error> {
     let client = client()?;
 
@@ -115,7 +115,7 @@ async fn list_users() -> Result<(), Error> {
         }
     }
 )]
-/// List all users or show a single user's information.
+/// Create a new user.
 async fn create_user(user: User, password: Option<String>) -> Result<(), Error> {
     let client = client()?;
 
@@ -148,7 +148,7 @@ async fn create_user(user: User, password: Option<String>) -> Result<(), Error> 
         }
     }
 )]
-/// List all users or show a single user's information.
+/// Delete a user.
 async fn delete_user(userid: Userid) -> Result<(), Error> {
     client()?.delete_user(userid.as_str()).await?;
     Ok(())
@@ -236,7 +236,7 @@ async fn change_user_password(userid: Userid, password: Option<String>) -> Resul
         }
     }
 )]
-/// List all the remotes this instance is managing.
+/// List the TFA entries of a user.
 async fn list_user_tfa(userid: Option<Userid>) -> Result<(), Error> {
     let userid = userid
         .or_else(|| env().connect_args.user.clone())
@@ -280,7 +280,7 @@ async fn list_user_tfa(userid: Option<Userid>) -> Result<(), Error> {
         }
     }
 )]
-/// Add a TFA method to a user (currently only recovery keys).
+/// Add a TFA method to a user (currently only recovery keys and WebAuthn).
 async fn add_tfa(
     userid: Option<String>,
     r#type: TfaType,

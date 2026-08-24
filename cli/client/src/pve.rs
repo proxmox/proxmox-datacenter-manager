@@ -565,7 +565,7 @@ async fn stop_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<()
             },
             force: {
                 type: bool,
-                description: "Perform an online migration if the vm is running.",
+                description: "Allow migrating a VM with local devices.",
                 optional: true,
             },
             "with-local-disks": {
@@ -585,7 +585,7 @@ async fn stop_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<()
             "map-storage": {
                 type: Array,
                 optional: true,
-                description: "Mapping of source storages to ones on the target cluster.",
+                description: "Mapping of source storages to ones on the target node.",
                 items: {
                     type: String,
                     description: "Map a source storage to a target storage.",
@@ -959,7 +959,7 @@ async fn stop_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(),
             },
             online: {
                 type: bool,
-                description: "Perform an online migration if the vm is running.",
+                description: "Perform an online migration if the container is running.",
                 optional: true,
             },
             restart: {
@@ -970,7 +970,7 @@ async fn stop_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(),
             "map-storage": {
                 type: Array,
                 optional: true,
-                description: "Mapping of source storages to ones on the target cluster.",
+                description: "Mapping of source storages to ones on the target node.",
                 items: {
                     type: String,
                     description: "Map a source storage to a target storage.",
@@ -1036,12 +1036,12 @@ async fn migrate_lxc(
                 schema: VMID_SCHEMA,
             },
             delete: {
-                description: "Delete the original VM and related data after successful migration.",
+                description: "Delete the original container after a successful migration.",
                 optional: true,
             },
             online: {
                 type: bool,
-                description: "Perform an online migration if the vm is running.",
+                description: "Perform an online migration if the container is running.",
                 optional: true,
             },
             "map-storage": {

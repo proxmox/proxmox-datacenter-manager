@@ -39,7 +39,7 @@ pub fn cli() -> CommandLineInterface {
         }
     }
 )]
-/// List all users or show a single user's information.
+/// List the ACL entries.
 async fn list_acls(path: Option<String>, exact: bool) -> Result<(), Error> {
     let client = client()?;
 

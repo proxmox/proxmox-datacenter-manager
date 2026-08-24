@@ -30,7 +30,7 @@ pub fn cli() -> CommandLineInterface {
         }
     }
 )]
-/// List all the remotes this instance is managing.
+/// List the resources of all remotes.
 async fn get_resources(max_age: Option<u64>) -> Result<(), Error> {
     let mut resources = client()?.resources(max_age, None).await?;
     let output_format = env().format_args.output_format;

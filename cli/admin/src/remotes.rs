@@ -250,7 +250,7 @@ async fn remove_remote(
         }
     }
 )]
-/// Add a new remote.
+/// Show a remote's version.
 async fn remote_version(param: Value, rpcenv: &mut dyn RpcEnvironment) -> Result<(), Error> {
     let output_format = get_output_format(&param);
 
