@@ -27,7 +27,11 @@ mod zones {
                 zone: { schema: SDN_ID_SCHEMA },
             },
         },
-        returns: { type: SdnZoneIpVrf },
+        returns: {
+            type: Array,
+            description: "The routes of the zone's IP-VRF on the node.",
+            items: { type: SdnZoneIpVrf },
+        },
     )]
     /// Get the IP-VRF for an EVPN zone for a node on a given remote
     async fn get_ip_vrf(
@@ -70,7 +74,11 @@ mod vnets {
                 vnet: { schema: SDN_ID_SCHEMA },
             },
         },
-        returns: { type: SdnVnetMacVrf },
+        returns: {
+            type: Array,
+            description: "The entries of the VNet's MAC-VRF on the node.",
+            items: { type: SdnVnetMacVrf },
+        },
     )]
     /// Get the MAC-VRF for an EVPN vnet for a node on a given remote
     async fn get_mac_vrf(
