@@ -173,10 +173,8 @@ fn prepare_connect_multi_client(remote: &Remote) -> Result<(MultiClient, Connect
 }
 
 /// Like [`connect()`], but with failover support for remotes which can have multiple nodes.
-fn multi_connect(remote: &Remote) -> Result<MultiClient, anyhow::Error> {
+fn multi_connect(remote: &Remote, token: String) -> Result<MultiClient, anyhow::Error> {
     let (client, info) = prepare_connect_multi_client(remote)?;
-
-    let token = pdm_config::remotes::get_secret_token(remote)?;
 
     client.for_each_client(|client| {
         client.set_authentication(proxmox_client::Token {
@@ -301,6 +299,7 @@ struct ClientEntry<T: ?Sized> {
     last_used: SystemTime,
     client: Arc<T>,
     remote: Remote,
+    token: String,
 }
 
 /// Contains the cached clients and handle to the future dealing with timing them out.
@@ -353,23 +352,30 @@ impl ConnectionCache {
     }
 
     fn make_pve_client(&self, remote: &Remote) -> Result<Arc<PveClient>, anyhow::Error> {
+        // The remote config only holds a placeholder for the stored secret, so a changed token
+        // does not show in `remote`.
+        let token = pdm_config::remotes::get_secret_token(remote)?;
+
         let mut pve_clients = self.pve_clients.lock().unwrap();
         if let Some(client) = pve_clients.get_mut(&remote.id) {
             // Verify the remote is still the same:
-            if client.remote == *remote {
+            if client.remote == *remote && client.token == token {
                 client.last_used = SystemTime::now();
                 return Ok(Arc::clone(&client.client));
             }
         }
 
-        let client: Arc<PveClient> =
-            Arc::new(PveClientImpl(crate::connection::multi_connect(remote)?));
+        let client: Arc<PveClient> = Arc::new(PveClientImpl(crate::connection::multi_connect(
+            remote,
+            token.clone(),
+        )?));
         pve_clients.insert(
             remote.id.clone(),
             ClientEntry {
                 last_used: SystemTime::now(),
                 client: Arc::clone(&client),
                 remote: remote.clone(),
+                token,
             },
         );
         Ok(client)
@@ -387,7 +393,8 @@ impl ClientFactory for DefaultClientFactory {
     }
 
     fn make_pbs_client(&self, remote: &Remote) -> Result<Box<PbsClient>, Error> {
-        let client = crate::connection::multi_connect(remote)?;
+        let token = pdm_config::remotes::get_secret_token(remote)?;
+        let client = crate::connection::multi_connect(remote, token)?;
         Ok(Box::new(PbsClient(client)))
     }
 
