@@ -308,13 +308,13 @@ impl<C> LockedSdnClients<C> {
                 // this issue.
                 Ok(ctx) | Err((proxmox_client::Error::BadApi(_, _), ctx)) => {
                     proxmox_log::info!(
-                        "successfully rolled back configuration for remote {}",
+                        "rolled back pending sdn changes and released the lock on remote {}",
                         ctx.remote_id()
                     )
                 }
-                Err((_, ctx)) => {
+                Err((error, ctx)) => {
                     proxmox_log::error!(
-                        "could not rollback and unlock configuration for remote {} - configuration needs to be manually unlocked via 'pvesh delete /cluster/sdn/lock --force 1'",
+                        "could not roll back and unlock the sdn configuration of remote {}: {error:#} - if it is still locked, check its pending changes and unlock it via 'pvesh delete /cluster/sdn/lock --force 1'",
                         ctx.remote_id()
                     )
                 }
