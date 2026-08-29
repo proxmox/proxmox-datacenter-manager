@@ -51,7 +51,6 @@ pub const SUBDIRS: SubdirMap = &sorted!([
     ("network", &network::ROUTER),
     ("report", &report::ROUTER),
     ("rrddata", &rrddata::ROUTER),
-    ("sdn", &sdn::ROUTER),
     ("subscription", &subscription::ROUTER),
     ("status", &status::ROUTER),
     ("syslog", &syslog::ROUTER),
