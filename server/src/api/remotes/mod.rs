@@ -83,7 +83,7 @@ pub fn get_remote<'a>(
 ) -> Result<&'a Remote, Error> {
     config
         .get(id)
-        .ok_or_else(|| http_err!(NOT_FOUND, "no such node '{id}'"))
+        .ok_or_else(|| http_err!(NOT_FOUND, "no such remote '{id}'"))
 }
 
 /// Look up a remote for an API call on one of its nodes, refusing aliases of a node.
