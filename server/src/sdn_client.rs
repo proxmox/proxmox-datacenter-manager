@@ -98,20 +98,19 @@ impl LockedSdnClient {
         self.client.create_zone(params).await
     }
 
-    /// applies the changes made while the client was locked and returns the original [`PveClient`] if the
-    /// changes have been applied successfully.
-    pub async fn apply_and_release(
-        self,
-    ) -> Result<(PveUpid, Arc<dyn PveClient + Send + Sync>), proxmox_client::Error> {
+    /// applies the changes made while the client was locked and returns the UPID of the reload
+    /// task, keeping the lock.
+    ///
+    /// Without a lock, PVE accepts any token, so a rollback after a failed request that was
+    /// applied nevertheless could discard pending changes made by others in the meantime. Release
+    /// the lock with [`Self::release`] once applying succeeded.
+    pub async fn apply(&self) -> Result<PveUpid, proxmox_client::Error> {
         let params = ReloadSdn {
             lock_token: Some(self.lock_token.clone()),
-            release_lock: Some(true),
+            release_lock: Some(false),
         };
 
-        self.client
-            .sdn_apply(params)
-            .await
-            .map(move |upid| (upid, self.client))
+        self.client.sdn_apply(params).await
     }
 
     /// releases the lock on the [`PveClient`] without applying pending changes.
@@ -276,44 +275,51 @@ impl<C> LockedSdnClients<C> {
         }
 
         if errors {
-            let mut rollback_futures = FuturesUnordered::new();
-
-            for (client, ctx) in self.clients {
-                let ctx = Arc::new(ctx);
-                let err_ctx = ctx.clone();
-
-                rollback_futures.push(
-                    client
-                        .rollback_and_release()
-                        .map_ok(|_| ctx)
-                        .map_err(|err| (err, err_ctx)),
-                );
-            }
-
-            while let Some(result) = rollback_futures.next().await {
-                match result {
-                    // older versions of PVE 9 potentially return 1 instead of an empty body, which
-                    // can trigger an BadApi Error in the client. Ignore the error here to work around
-                    // this issue.
-                    Ok(ctx) | Err((proxmox_client::Error::BadApi(_, _), ctx)) => {
-                        proxmox_log::info!(
-                            "successfully rolled back configuration for remote {}",
-                            ctx.remote_id()
-                        )
-                    }
-                    Err((_, ctx)) => {
-                        proxmox_log::error!(
-                            "could not rollback and unlock configuration for remote {} - configuration needs to be manually unlocked via 'pvesh delete /cluster/sdn/lock --force 1'",
-                            ctx.remote_id()
-                        )
-                    }
-                }
-            }
+            Self::rollback_and_release(self.clients).await;
 
             bail!("running the transaction failed on at least one remote!");
         }
 
         Ok(self)
+    }
+
+    /// Rolls back the pending changes of the given clients and releases their locks.
+    ///
+    /// Failures are logged, as there is nothing left to do for the caller.
+    async fn rollback_and_release(clients: Vec<(LockedSdnClient, LockedSdnClientContext<C>)>) {
+        let mut rollback_futures = FuturesUnordered::new();
+
+        for (client, ctx) in clients {
+            let ctx = Arc::new(ctx);
+            let err_ctx = ctx.clone();
+
+            rollback_futures.push(
+                client
+                    .rollback_and_release()
+                    .map_ok(|_| ctx)
+                    .map_err(|err| (err, err_ctx)),
+            );
+        }
+
+        while let Some(result) = rollback_futures.next().await {
+            match result {
+                // older versions of PVE 9 potentially return 1 instead of an empty body, which
+                // can trigger an BadApi Error in the client. Ignore the error here to work around
+                // this issue.
+                Ok(ctx) | Err((proxmox_client::Error::BadApi(_, _), ctx)) => {
+                    proxmox_log::info!(
+                        "successfully rolled back configuration for remote {}",
+                        ctx.remote_id()
+                    )
+                }
+                Err((_, ctx)) => {
+                    proxmox_log::error!(
+                        "could not rollback and unlock configuration for remote {} - configuration needs to be manually unlocked via 'pvesh delete /cluster/sdn/lock --force 1'",
+                        ctx.remote_id()
+                    )
+                }
+            }
+        }
     }
 
     // pve-http-server TCP connection timeout is 5 seconds, use a lower amount with some margin for
@@ -356,64 +362,78 @@ impl<C> LockedSdnClients<C> {
     ///
     /// This function tries to apply the SDN configuration for all supplied locked clients and, if
     /// it was successful, to reload the SDN configuration of the remote. It logs success and error
-    /// messages via proxmox_log. Rollbacking in cases of failure is no longer possible, so this
-    /// function then returns an error if applying or reloading the configuration was unsuccessful
-    /// on at least one remote.
+    /// messages via proxmox_log. Remotes where applying failed are rolled back and unlocked, but
+    /// remotes where it succeeded cannot be rolled back anymore, so this function then returns an
+    /// error if applying or reloading the configuration was unsuccessful on at least one remote.
+    /// The lock of a remote is only released after applying succeeded, see
+    /// [`LockedSdnClient::apply`].
     ///
     /// # Errors This function returns an error if applying or reloading the configuration on one
     /// of the remotes failed. It will always wait for all futures to finish and only return an
     /// error afterwards.
     pub async fn apply_and_release(self) -> Result<(), anyhow::Error> {
-        let mut futures = FuturesUnordered::new();
-
-        for (client, context) in self.clients {
-            let ctx = Arc::new(context);
-            let err_ctx = ctx.clone();
-
-            futures.push(
-                client
-                    .apply_and_release()
-                    .map_ok(|(upid, client)| ((upid, client), ctx))
-                    .map_err(|err| (err, err_ctx)),
-            );
-        }
+        let apply_futures = self.clients.into_iter().map(|(client, ctx)| async move {
+            let result = client.apply().await;
+            (client, ctx, result)
+        });
 
         let mut reload_futures = FuturesUnordered::new();
+        let mut failed_clients = Vec::new();
+        let mut errors = false;
 
-        while let Some(result) = futures.next().await {
-            match result {
-                Ok(((upid, client), ctx)) => {
-                    proxmox_log::info!(
-                        "successfully applied sdn config on remote {}",
-                        ctx.remote_id()
-                    );
-
-                    let Ok(remote_upid) =
-                        RemoteUpid::try_from((ctx.remote_id(), upid.to_string().as_str()))
-                    else {
-                        proxmox_log::error!("invalid UPID received from PVE: {upid}");
-                        continue;
-                    };
-
-                    reload_futures.push(
-                        Self::poll_task(upid.node.clone(), remote_upid, client)
-                            .map_err(move |err| (err, ctx)),
-                    );
-                }
-                Err((error, ctx)) => {
+        for (client, ctx, result) in join_all(apply_futures).await {
+            let upid = match result {
+                Ok(upid) => upid,
+                Err(error) => {
                     proxmox_log::error!(
                         "failed to apply sdn configuration on remote {}: {error:#}, not reloading",
                         ctx.remote_id()
                     );
+                    failed_clients.push((client, ctx));
+                    continue;
+                }
+            };
+
+            proxmox_log::info!(
+                "successfully applied sdn config on remote {}",
+                ctx.remote_id()
+            );
+
+            let pve_client = Arc::clone(&client.client);
+            match client.release(false).await {
+                // Older PVE 9 versions may answer with an unexpected body, like for the rollback.
+                Ok(_) | Err(proxmox_client::Error::BadApi(_, _)) => {}
+                Err(error) => {
+                    proxmox_log::error!(
+                        "could not release the sdn lock on remote {}: {error:#} - if it is still locked, unlock it via 'pvesh delete /cluster/sdn/lock --force 1'",
+                        ctx.remote_id()
+                    );
+                    errors = true;
                 }
             }
+
+            let Ok(remote_upid) =
+                RemoteUpid::try_from((ctx.remote_id(), upid.to_string().as_str()))
+            else {
+                proxmox_log::error!("invalid UPID received from PVE: {upid}");
+                errors = true;
+                continue;
+            };
+
+            reload_futures.push(
+                Self::poll_task(upid.node.clone(), remote_upid, pve_client)
+                    .map_err(move |err| (err, ctx)),
+            );
+        }
+
+        if !failed_clients.is_empty() {
+            errors = true;
+            Self::rollback_and_release(failed_clients).await;
         }
 
         proxmox_log::info!(
             "Waiting for reload tasks to finish on all remotes, this can take awhile"
         );
-
-        let mut errors = false;
 
         while let Some(result) = reload_futures.next().await {
             match result {
@@ -439,5 +459,143 @@ impl<C> LockedSdnClients<C> {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use http::StatusCode;
+    use serde_json::json;
+
+    use pve_api_types::client::PveClient;
+    use pve_api_types::{PveUpid, ReleaseSdnLock, ReloadSdn, RollbackSdn, TaskStatus};
+
+    use super::{LockedSdnClient, LockedSdnClientContext, LockedSdnClients};
+
+    const UPID: &str = "UPID:node:0000C530:001C9BEC:6900A000:reloadnetworkall::root@pam:";
+
+    type Requests = Arc<Mutex<Vec<&'static str>>>;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Apply {
+        Succeeds,
+        Fails,
+        /// The configuration is applied, but the response gets lost.
+        Unanswered,
+    }
+
+    /// Records the SDN requests made to one remote and tracks its lock like PVE does.
+    struct SdnClient {
+        apply: Apply,
+        locked: Mutex<bool>,
+        requests: Requests,
+    }
+
+    #[async_trait::async_trait]
+    impl PveClient for SdnClient {
+        async fn sdn_apply(&self, params: ReloadSdn) -> Result<PveUpid, proxmox_client::Error> {
+            self.requests.lock().unwrap().push("apply");
+            if self.apply == Apply::Fails {
+                return Err(proxmox_client::Error::Api(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "could not commit SDN config".to_string(),
+                ));
+            }
+            if params.release_lock != Some(false) {
+                *self.locked.lock().unwrap() = false;
+            }
+            match self.apply {
+                Apply::Unanswered => Err(proxmox_client::Error::Client("connection reset".into())),
+                _ => Ok(UPID.parse().unwrap()),
+            }
+        }
+
+        async fn release_sdn_lock(
+            &self,
+            _params: ReleaseSdnLock,
+        ) -> Result<(), proxmox_client::Error> {
+            self.requests.lock().unwrap().push("release");
+            *self.locked.lock().unwrap() = false;
+            Ok(())
+        }
+
+        async fn rollback_sdn_changes(
+            &self,
+            _params: RollbackSdn,
+        ) -> Result<(), proxmox_client::Error> {
+            // Without a lock, PVE accepts the token and discards pending changes of anybody.
+            let was_locked = std::mem::replace(&mut *self.locked.lock().unwrap(), false);
+            self.requests.lock().unwrap().push(if was_locked {
+                "rollback"
+            } else {
+                "rollback without lock"
+            });
+            Ok(())
+        }
+
+        async fn get_task_status(
+            &self,
+            _node: &str,
+            _upid: &str,
+        ) -> Result<TaskStatus, proxmox_client::Error> {
+            self.requests.lock().unwrap().push("status");
+            Ok(serde_json::from_value(json!({
+                "exitstatus": "OK",
+                "id": "",
+                "node": "node",
+                "pid": 50480,
+                "pstart": 1875948,
+                "starttime": 0x6900A000,
+                "status": "stopped",
+                "type": "reloadnetworkall",
+                "upid": UPID,
+                "user": "root@pam",
+            }))
+            .unwrap())
+        }
+    }
+
+    fn locked_client(
+        remote: &str,
+        apply: Apply,
+        requests: &Requests,
+    ) -> (LockedSdnClient, LockedSdnClientContext<()>) {
+        let client = LockedSdnClient {
+            lock_token: "lock-token".to_string(),
+            client: Arc::new(SdnClient {
+                apply,
+                locked: Mutex::new(true),
+                requests: Arc::clone(requests),
+            }),
+        };
+        (client, LockedSdnClientContext::new(remote.to_string(), ()))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_apply_rolls_back_only_while_locked() {
+        let applied_requests = Requests::default();
+        let failed_requests = Requests::default();
+        let unanswered_requests = Requests::default();
+
+        let clients = LockedSdnClients {
+            clients: vec![
+                locked_client("remote-a", Apply::Succeeds, &applied_requests),
+                locked_client("remote-b", Apply::Fails, &failed_requests),
+                locked_client("remote-c", Apply::Unanswered, &unanswered_requests),
+            ],
+        };
+        clients
+            .apply_and_release()
+            .await
+            .expect_err("a failed apply was reported as success");
+
+        assert_eq!(
+            *applied_requests.lock().unwrap(),
+            ["apply", "release", "status"]
+        );
+        assert_eq!(*failed_requests.lock().unwrap(), ["apply", "rollback"]);
+        assert_eq!(*unanswered_requests.lock().unwrap(), ["apply", "rollback"]);
     }
 }
