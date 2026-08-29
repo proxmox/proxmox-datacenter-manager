@@ -1,13 +1,12 @@
 //! Access-checked view over the Ceph cluster registry (`ceph-clusters.cfg`).
 //!
 //! Access is derived from the underlying PVE remote (see [`super`] module docs): a member is
-//! accessible when the caller holds the required privilege on `/resource/<remote>` via
-//! [`CachedUserInfo::any_privs_below`] - the same predicate the resource list uses to decide remote
-//! visibility, so "if you can see the remote you can see its Ceph" holds - and a cluster is
-//! accessible when at least one of its members is. The privilege is a parameter so the same checks
-//! back both read (`Resource.Audit`) and write (`Resource.Modify`) flows; [`check_cluster_access`]
-//! and [`check_member_access`] are the only two places that map a cluster or member to a privilege
-//! check.
+//! accessible when the caller holds the required privilege on `/resource/<remote>` itself - the
+//! same check the resource list uses to decide remote visibility, so "if you can see the remote you
+//! can see its Ceph" holds - and a cluster is accessible when at least one of its members is. The
+//! privilege is a parameter so the same checks back both read (`Resource.Audit`) and write
+//! (`Resource.Modify`) flows; [`check_cluster_access`] and [`check_member_access`] are the only two
+//! places that map a cluster or member to a privilege check.
 //!
 //! Known limitation: a Ceph cluster can span several PVE remotes, and cluster-wide reads
 //! (`ceph status`, mon/osd lists) describe the whole cluster. A caller who can audit one member's
@@ -32,12 +31,12 @@ fn member_accessible(
     auth_id: &Authid,
     member: &CephMember,
     privs: u64,
-) -> Result<bool, Error> {
+) -> bool {
     match (member.kind, member.remote.as_deref()) {
         (CephMemberKind::Pve, Some(remote)) => {
-            user_info.any_privs_below(auth_id, &["resource", remote], privs)
+            user_info.lookup_privs(auth_id, &["resource", remote]) & privs != 0
         }
-        _ => Ok(false),
+        _ => false,
     }
 }
 
@@ -48,13 +47,10 @@ pub fn cluster_accessible(
     config: &CephClustersConfig,
     cluster_id: &str,
     privs: u64,
-) -> Result<bool, Error> {
-    for member in config.members_of(cluster_id) {
-        if member_accessible(user_info, auth_id, member, privs)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+) -> bool {
+    config
+        .members_of(cluster_id)
+        .any(|member| member_accessible(user_info, auth_id, member, privs))
 }
 
 /// Enforce that the caller holds `privs` on the cluster (via any member's remote). `404` when the
@@ -69,7 +65,7 @@ pub fn check_cluster_access(
         http_bail!(NOT_FOUND, "no such ceph cluster {cluster_id:?}");
     }
     let user_info = CachedUserInfo::new()?;
-    if !cluster_accessible(&user_info, auth_id, config, cluster_id, privs)? {
+    if !cluster_accessible(&user_info, auth_id, config, cluster_id, privs) {
         http_bail!(FORBIDDEN, "no access to ceph cluster {cluster_id:?}");
     }
     Ok(())
@@ -78,7 +74,7 @@ pub fn check_cluster_access(
 /// Enforce that the caller holds `privs` on the given member's remote.
 pub fn check_member_access(auth_id: &Authid, member: &CephMember, privs: u64) -> Result<(), Error> {
     let user_info = CachedUserInfo::new()?;
-    if !member_accessible(&user_info, auth_id, member, privs)? {
+    if !member_accessible(&user_info, auth_id, member, privs) {
         http_bail!(FORBIDDEN, "no access to ceph member {:?}", member.id);
     }
     Ok(())
@@ -102,7 +98,7 @@ pub fn accessible_clusters(
     let user_info = CachedUserInfo::new()?;
     let mut out = Vec::new();
     for (id, cluster) in &config.clusters {
-        if cluster_accessible(&user_info, auth_id, config, id, privs)? {
+        if cluster_accessible(&user_info, auth_id, config, id, privs) {
             out.push((cluster.clone(), sorted_members(config, id)));
         }
     }
