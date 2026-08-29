@@ -1,8 +1,10 @@
 use anyhow::{Error, anyhow};
 use http::StatusCode;
 
-use pdm_api_types::{NODE_SCHEMA, remotes::REMOTE_ID_SCHEMA, sdn::SDN_ID_SCHEMA};
-use proxmox_router::{Router, SubdirMap, list_subdirs_api_method};
+use pdm_api_types::{
+    NODE_SCHEMA, PRIV_RESOURCE_AUDIT, remotes::REMOTE_ID_SCHEMA, sdn::SDN_ID_SCHEMA,
+};
+use proxmox_router::{Permission, Router, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use pve_api_types::{SdnVnetMacVrf, SdnZoneIpVrf};
 
@@ -31,6 +33,9 @@ mod zones {
             type: Array,
             description: "The routes of the zone's IP-VRF on the node.",
             items: { type: SdnZoneIpVrf },
+        },
+        access: {
+            permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}"], PRIV_RESOURCE_AUDIT, false),
         },
     )]
     /// Get the IP-VRF for an EVPN zone for a node on a given remote
@@ -78,6 +83,9 @@ mod vnets {
             type: Array,
             description: "The entries of the VNet's MAC-VRF on the node.",
             items: { type: SdnVnetMacVrf },
+        },
+        access: {
+            permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}"], PRIV_RESOURCE_AUDIT, false),
         },
     )]
     /// Get the MAC-VRF for an EVPN vnet for a node on a given remote
