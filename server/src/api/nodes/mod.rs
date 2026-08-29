@@ -12,7 +12,6 @@ pub mod journal;
 pub mod network;
 pub mod report;
 pub mod rrddata;
-pub mod sdn;
 pub mod status;
 pub mod subscription;
 pub mod syslog;

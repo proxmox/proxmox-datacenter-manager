@@ -8,7 +8,7 @@ use proxmox_sortable_macro::sortable;
 use pdm_api_types::{Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, remotes::REMOTE_ID_SCHEMA};
 use pve_api_types::{NodeConfig, StorageContent};
 
-use crate::api::{nodes::sdn, pve::storage};
+use crate::api::pve::{sdn, storage};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))

@@ -45,6 +45,7 @@ mod lxc;
 mod node;
 mod qemu;
 mod rrddata;
+mod sdn;
 mod storage;
 pub mod tasks;
 
