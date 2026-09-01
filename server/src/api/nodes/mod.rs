@@ -1,6 +1,6 @@
 //! Server/Node Configuration and Administration
 
-use proxmox_router::{Router, SubdirMap, list_subdirs_api_method};
+use proxmox_router::{Permission, Router, SubdirMap, list_subdirs_api_method};
 use proxmox_sortable_macro::sortable;
 
 pub mod access_log;
@@ -25,7 +25,11 @@ use serde_json::{Value, json};
 
 use proxmox_schema::api;
 
-#[api]
+#[api(
+    access: {
+        permission: &Permission::Anybody,
+    },
+)]
 /// List Nodes (only for compatibility)
 pub fn list_nodes() -> Result<Value, Error> {
     Ok(json!([ { "node": proxmox_sys::nodename().to_string() } ]))
