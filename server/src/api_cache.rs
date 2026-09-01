@@ -190,6 +190,11 @@ pub async fn write_remote(remote: &str) -> Result<WritableCacheNamespace, CacheE
         .await
 }
 
+/// Remove all cached data of a remote.
+pub async fn clear_remote(remote: &str) -> Result<(), CacheError> {
+    write_remote(remote).await?.clear().await
+}
+
 /// Lock the cache for reading global data (async interface).
 pub async fn read_global() -> Result<ReadableCacheNamespace, CacheError> {
     context::pdm_application().api_cache().read_global().await

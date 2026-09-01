@@ -405,6 +405,16 @@ impl WritableCacheNamespace {
         tokio::task::spawn_blocking(move || remove_impl(&inner, &key)).await?
     }
 
+    /// Remove all entries of the namespace.
+    ///
+    /// # Errors:
+    ///   - The namespace directory could not be deleted.
+    pub async fn clear(&self) -> Result<(), CacheError> {
+        let inner = Arc::clone(&self.inner);
+
+        tokio::task::spawn_blocking(move || clear_impl(&inner)).await?
+    }
+
     /// Set a cache entry.
     ///
     /// # Errors
@@ -663,6 +673,13 @@ fn remove_impl(inner: &WritableInner, key: &str) -> Result<(), CacheError> {
     Ok(())
 }
 
+fn clear_impl(inner: &WritableInner) -> Result<(), CacheError> {
+    match std::fs::remove_dir_all(inner.base_path.join(&inner.namespace)) {
+        Err(err) if err.kind() != ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
 fn get_path(base: &Path, namespace: &str, key: &str) -> PathBuf {
     let path = base.join(namespace).join(format!("{key}.json"));
     path
@@ -917,6 +934,36 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn test_async_clear() {
+        let (_dir, cache) = make_cache();
+
+        let lock = cache.write("some-remote", TIMEOUT).await.unwrap();
+        // Clearing a namespace without any entries is okay.
+        lock.clear().await.unwrap();
+
+        lock.set("somekey", 1234).await.unwrap();
+        lock.set("otherkey", 1235).await.unwrap();
+        lock.clear().await.unwrap();
+        assert!(lock.get::<i32>("somekey").await.unwrap().is_none());
+        assert!(lock.get::<i32>("otherkey").await.unwrap().is_none());
+
+        lock.set("somekey", 1236).await.unwrap();
+        assert_eq!(lock.get::<i32>("somekey").await.unwrap(), Some(1236));
+        drop(lock);
+
+        let other = cache.write("other-remote", TIMEOUT).await.unwrap();
+        other.set("somekey", 1).await.unwrap();
+        cache
+            .write("some-remote", TIMEOUT)
+            .await
+            .unwrap()
+            .clear()
+            .await
+            .unwrap();
+        assert_eq!(other.get::<i32>("somekey").await.unwrap(), Some(1));
     }
 
     #[tokio::test]
