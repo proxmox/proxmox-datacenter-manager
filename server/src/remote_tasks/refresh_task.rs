@@ -242,14 +242,15 @@ pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> 
         get_remotes_with_finished_tasks(&remote_config, &poll_results)
     };
 
-    let (all_tasks, update_state_for_remote) = fetch_remotes(remotes, Arc::new(cache_state)).await;
+    let (all_tasks, update_state_for_remote) =
+        fetch_remotes(remotes.clone(), Arc::new(cache_state)).await;
 
     if !all_tasks.is_empty()
         || poll_results.iter().any(|(_, result)| {
             matches!(result, PollResult::RemoteGone | PollResult::RequestError(_))
         })
     {
-        update_task_cache(all_tasks, update_state_for_remote, poll_results).await?;
+        update_task_cache(all_tasks, update_state_for_remote, remotes, poll_results).await?;
     }
 
     Ok(())
@@ -260,10 +261,11 @@ pub async fn refresh_taskcache(remotes: Vec<Remote>) -> Result<(), Error> {
     let cache = super::get_cache();
     let cache_state = cache.read_state();
 
-    let (all_tasks, update_state_for_remote) = fetch_remotes(remotes, Arc::new(cache_state)).await;
+    let (all_tasks, update_state_for_remote) =
+        fetch_remotes(remotes.clone(), Arc::new(cache_state)).await;
 
     if !all_tasks.is_empty() {
-        update_task_cache(all_tasks, update_state_for_remote, HashMap::new()).await?;
+        update_task_cache(all_tasks, update_state_for_remote, remotes, HashMap::new()).await?;
     }
 
     Ok(())
@@ -590,8 +592,9 @@ fn map_pbs_task(task: pbs_api_types::TaskListItem, remote: String) -> TaskCacheI
 
 /// Update task cache with results from tracked task polling & regular task fetching.
 async fn update_task_cache(
-    new_tasks: Vec<TaskCacheItem>,
-    update_state_for_remote: NodeFetchSuccessMap,
+    mut new_tasks: Vec<TaskCacheItem>,
+    mut update_state_for_remote: NodeFetchSuccessMap,
+    fetched_remotes: Vec<Remote>,
     poll_results: HashMap<RemoteUpid, PollResult>,
 ) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || {
@@ -605,13 +608,41 @@ async fn update_task_cache(
             })
             .collect();
 
-        super::get_cache()
-            .write()?
-            .update(new_tasks, &update_state_for_remote, drop_tracked)?;
+        let cache = super::get_cache().write()?;
+
+        // Removing a remote saves the remotes config before it drops the remote's task state
+        // under the cache lock, so this check keeps a fetch that overlapped the removal from
+        // restoring that state.
+        let (remote_config, _) = pdm_config::remotes::config()?;
+        discard_outdated_results(
+            &fetched_remotes,
+            &remote_config,
+            &mut new_tasks,
+            &mut update_state_for_remote,
+        );
+
+        cache.update(new_tasks, &update_state_for_remote, drop_tracked)?;
 
         Ok(())
     })
     .await?
+}
+
+/// Drop the fetched tasks and node results of remotes whose config entry changed since the fetch,
+/// as they were removed, possibly replaced by another remote with the same ID. An entry that was
+/// removed and added again unchanged during the fetch counts as the same remote.
+fn discard_outdated_results(
+    fetched_remotes: &[Remote],
+    remote_config: &SectionConfigData<Remote>,
+    tasks: &mut Vec<TaskCacheItem>,
+    node_success_map: &mut NodeFetchSuccessMap,
+) {
+    for remote in fetched_remotes {
+        if remote_config.get(&remote.id) != Some(remote) {
+            tasks.retain(|task| task.upid.remote() != remote.id);
+            node_success_map.remove_remote(&remote.id);
+        }
+    }
 }
 
 /// Align a UNIX timestamp to the specified interval.
@@ -621,7 +652,63 @@ fn align_timestamp(now: i64, interval: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use proxmox_section_config::typed::ApiSectionDataEntry;
+    use proxmox_sys::fs::CreateOptions;
+
     use super::*;
+
+    fn running_task(remote: &str) -> TaskCacheItem {
+        TaskCacheItem {
+            upid: format!("{remote}!UPID:pve:00039E4D:002638B8:000003E8:stopall::root@pam:")
+                .parse()
+                .unwrap(),
+            starttime: 1000,
+            status: None,
+            endtime: None,
+        }
+    }
+
+    #[test]
+    fn fetch_overlapping_a_removal_does_not_restore_state() -> Result<(), Error> {
+        let remotes = Remote::parse_section_config(
+            "remotes.cfg",
+            "pve: removed\n\tauthid root@pam!pdm\n\tnodes old.example\n\ttoken -\n\n\
+             pve: other\n\tauthid root@pam!pdm\n\tnodes other.example\n\ttoken -\n",
+        )?;
+        let fetched: Vec<Remote> = get_all_remotes(&remotes);
+
+        let mut readded = remotes.clone();
+        readded.get_mut("removed").unwrap().nodes = vec!["new.example".parse()?];
+        let mut removed = remotes.clone();
+        removed.remove("removed");
+
+        for current in [removed, readded] {
+            let dir = tempfile::tempdir()?;
+            let cache = TaskCache::new(dir.path(), CreateOptions::new(), 3, 1, 0, 10000);
+            let cache = cache.write()?;
+
+            let mut tasks = vec![running_task("removed"), running_task("other")];
+            let mut node_success_map = NodeFetchSuccessMap::default();
+            node_success_map.set_node_success("removed".to_string(), "pve".to_string());
+            node_success_map.set_node_success("other".to_string(), "pve".to_string());
+
+            // The fetch started before the remote was removed and is stored afterwards.
+            cache.remove_remote("removed")?;
+            discard_outdated_results(&fetched, &current, &mut tasks, &mut node_success_map);
+            cache.update(tasks, &node_success_map, HashSet::new())?;
+
+            let state = cache.read_state();
+            assert_eq!(state.cutoff_timestamp("removed", "pve"), None);
+            assert_eq!(state.cutoff_timestamp("other", "pve"), Some(1000));
+            let active: Vec<String> = cache
+                .get_tasks(GetTasks::Active)?
+                .map(|task| task.upid.remote().to_string())
+                .collect();
+            assert_eq!(active, ["other"]);
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn test_align_timestamp() {

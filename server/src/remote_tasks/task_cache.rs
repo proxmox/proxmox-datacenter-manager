@@ -227,6 +227,11 @@ impl NodeFetchSuccessMap {
     pub fn merge(&mut self, other: Self) {
         self.0.extend(other.0);
     }
+
+    /// Forget the results of all nodes of a remote.
+    pub fn remove_remote(&mut self, remote: &str) {
+        self.0.retain(|(name, _), _| name != remote);
+    }
 }
 
 impl<'a> ReadableTaskCache<'a> {
@@ -755,6 +760,29 @@ impl<'a> WritableTaskCache<'a> {
 
         self.write_state(state)
             .context("failed to write state when adding tracked task")?;
+
+        Ok(())
+    }
+
+    /// Forget the fetch cutoffs and the running tasks of a remote.
+    ///
+    /// Its finished tasks stay in the archive until they are rotated out.
+    pub fn remove_remote(&self, remote: &str) -> Result<(), Error> {
+        let mut state = self.read_state();
+        state.remote_state.remove(remote);
+        state.tracked_tasks.retain(|upid| upid.remote() != remote);
+
+        let tasks: Vec<TaskCacheItem> = self
+            .get_tasks(GetTasks::Active)
+            .context("failed to create active task iterator")?
+            .filter(|task| task.upid.remote() != remote)
+            .collect();
+
+        self.write_active_tasks(tasks.into_iter())
+            .context("failed to write active tasks file when removing remote")?;
+
+        self.write_state(state)
+            .context("failed to write state when removing remote")?;
 
         Ok(())
     }
@@ -1836,6 +1864,39 @@ mod tests {
         assert_eq!(cache.get_tasks(GetTasks::Active)?.count(), 0);
         assert_eq!(cache.get_tasks(GetTasks::Archived)?.count(), 2);
         assert_eq!(cache.read_state().tracked_tasks().count(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn removing_remote_drops_its_state() -> Result<(), Error> {
+        let (_tmp_dir, cache) = make_cache()?;
+        let cache = cache.write()?;
+
+        let other = TaskCacheItem {
+            upid: "other-remote!UPID:pve:00039E4D:002638B8:000003E8:stopall::root@pam:".parse()?,
+            ..task(1000, None)
+        };
+        let mut node_map = NodeFetchSuccessMap::default();
+        node_map.set_node_success("pve-remote".to_string(), "pve".to_string());
+        node_map.set_node_success("other-remote".to_string(), "pve".to_string());
+        cache.update(
+            vec![task(900, Some(910)), task(1000, None), other.clone()],
+            &node_map,
+            HashSet::new(),
+        )?;
+        cache.add_tracked_task(task(1100, None))?;
+
+        cache.remove_remote("pve-remote")?;
+
+        let state = cache.read_state();
+        assert_eq!(state.cutoff_timestamp("pve-remote", "pve"), None);
+        assert_eq!(state.cutoff_timestamp("other-remote", "pve"), Some(1000));
+        assert_eq!(state.tracked_tasks().count(), 0);
+
+        let active: Vec<TaskCacheItem> = cache.get_tasks(GetTasks::Active)?.collect();
+        assert_eq!(active, [other]);
+        assert_eq!(cache.get_tasks(GetTasks::Archived)?.count(), 1);
 
         Ok(())
     }

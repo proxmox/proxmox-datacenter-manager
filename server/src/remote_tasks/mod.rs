@@ -229,6 +229,11 @@ pub async fn track_running_pbs_task(
     .await?
 }
 
+/// Forget the task fetch state and the running tasks of a removed remote.
+pub async fn remove_remote(remote: String) -> Result<(), Error> {
+    tokio::task::spawn_blocking(move || get_cache().write()?.remove_remote(&remote)).await?
+}
+
 /// Get a reference to the [`TaskCache`] instance.
 pub fn get_cache() -> &'static TaskCache {
     static CACHE: LazyLock<TaskCache> = LazyLock::new(|| {

@@ -829,6 +829,11 @@ pub async fn remove_remote(id: String, delete_token: bool) -> Result<(), Error> 
         log::error!("failed to clear the cached data of removed remote {id}: {err}");
     }
 
+    // A new remote with the same ID would otherwise only fetch tasks newer than the old remote's.
+    if let Err(err) = crate::remote_tasks::remove_remote(id.clone()).await {
+        log::error!("failed to clean up the task cache of removed remote {id}: {err}");
+    }
+
     // Drop any Ceph members that referenced this remote (and clusters left
     // empty). Best-effort: the remote is already gone, so a cleanup failure
     // must not fail the removal.
