@@ -79,6 +79,7 @@ pub const REMOTE_ONBOARDING_TIMEOUT_SECS: u64 = 180;
         "type": { type: RemoteType },
         "nodes": {
             type: Array,
+            min_length: 1,
             items: {
                 type: String,
                 description: "A cluster node IP or hostname.",
