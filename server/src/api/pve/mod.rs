@@ -145,11 +145,22 @@ pub fn connect_to_remote_by_id(id: &str) -> Result<Arc<PveClient>, Error> {
             type: RemoteListEntry,
         },
     },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Only remotes on which the user has `Resource.Audit` are listed.",
+    },
 )]
 /// Return the list of PVE remotes
-fn list_remotes() -> Result<Vec<RemoteListEntry>, Error> {
+fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>, Error> {
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let user_info = CachedUserInfo::new()?;
+
     Ok(RemoteIterator::new(pdm_config::remotes::instance())?
         .remote_type(RemoteType::Pve)
+        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
         .into_names()
         .map(|name| RemoteListEntry { remote: name })
         .collect())

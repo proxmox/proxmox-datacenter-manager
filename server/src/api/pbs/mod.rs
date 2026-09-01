@@ -1,7 +1,8 @@
-use anyhow::{Error, format_err};
+use anyhow::{Context, Error, format_err};
 use futures::StreamExt;
 
-use proxmox_router::{Permission, Router, SubdirMap, list_subdirs_api_method};
+use proxmox_access_control::CachedUserInfo;
+use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_sortable_macro::sortable;
@@ -91,11 +92,22 @@ pub async fn new_remote_upid(
             type: pdm_api_types::remotes::RemoteListEntry,
         },
     },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Only remotes on which the user has `Resource.Audit` are listed.",
+    },
 )]
 /// Return the list of PBS remotes
-fn list_remotes() -> Result<Vec<RemoteListEntry>, Error> {
+fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>, Error> {
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let user_info = CachedUserInfo::new()?;
+
     Ok(RemoteIterator::new(pdm_config::remotes::instance())?
         .remote_type(RemoteType::Pbs)
+        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
         .into_names()
         .map(|name| RemoteListEntry { remote: name })
         .collect())
