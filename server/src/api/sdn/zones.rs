@@ -130,6 +130,7 @@ pub async fn list_zones(
             },
             remotes: {
                 type: Array,
+                min_length: 1,
                 description: "List of remotes with their controller where zone should get created.",
                 items: {
                     type: CreateZoneRemote
@@ -138,6 +139,10 @@ pub async fn list_zones(
         },
     },
     returns: { schema: pdm_api_types::UPID_SCHEMA },
+    access: {
+        permission: &Permission::Anybody,
+        description: "The user needs `Resource.Modify` on `/resource/{remote}` for every remote in `remotes`.",
+    },
 )]
 /// Create a zone across multiple remotes
 async fn create_zone(
@@ -150,6 +155,11 @@ async fn create_zone(
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
+
+    super::check_remotes_modify(
+        &auth_id,
+        remotes.iter().map(|remote| remote.remote.as_str()),
+    )?;
 
     let upid = WorkerTask::spawn(
         "create_zone",

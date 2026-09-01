@@ -124,6 +124,7 @@ pub async fn list_vnets(
             tag: { schema: VXLAN_ID_SCHEMA, optional: true },
             remotes: {
                 type: Array,
+                min_length: 1,
                 description: "List of remotes with the zone in which the VNet should get created.",
                 items: {
                     type: CreateVnetRemote,
@@ -132,6 +133,10 @@ pub async fn list_vnets(
         },
     },
     returns: { schema: pdm_api_types::UPID_SCHEMA },
+    access: {
+        permission: &Permission::Anybody,
+        description: "The user needs `Resource.Modify` on `/resource/{remote}` for every remote in `remotes`.",
+    },
 )]
 /// Create a VNet across multiple remotes
 async fn create_vnet(
@@ -144,6 +149,11 @@ async fn create_vnet(
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
+
+    super::check_remotes_modify(
+        &auth_id,
+        remotes.iter().map(|remote| remote.remote.as_str()),
+    )?;
 
     let upid = WorkerTask::spawn(
         "create_vnet",
