@@ -900,7 +900,10 @@ impl DataPoint for RemoteDatapoint {
         items: {
             type: RemoteDatapoint,
         }
-    }
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{id}"], PRIV_RESOURCE_AUDIT, false),
+    },
 )]
 /// Read metric collection RRD data.
 fn get_per_remote_rrd_data(

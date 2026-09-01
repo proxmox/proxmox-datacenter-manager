@@ -1,10 +1,14 @@
-use anyhow::Error;
+use anyhow::{Context, Error};
 
-use proxmox_router::{Router, SubdirMap};
+use proxmox_access_control::CachedUserInfo;
+use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
-use pdm_api_types::{RemoteMetricCollectionStatus, remotes::REMOTE_ID_SCHEMA};
+use pdm_api_types::{
+    Authid, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteMetricCollectionStatus,
+    remotes::REMOTE_ID_SCHEMA,
+};
 
 use crate::metric_collection;
 
@@ -31,9 +35,28 @@ const SUBDIRS: SubdirMap = &sorted!([
             },
         },
     },
+    access: {
+        permission: &Permission::Anybody,
+        description: "The user needs `Resource.Modify` on `/resource/{remote}`, or on `/resource` if no remote is passed.",
+    },
 )]
 /// Trigger metric collection for a provided remote or for all remotes if no remote is passed.
-pub async fn trigger_metric_collection(remote: Option<String>) -> Result<(), Error> {
+pub async fn trigger_metric_collection(
+    remote: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<(), Error> {
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let user_info = CachedUserInfo::new()?;
+    match &remote {
+        Some(remote) => {
+            user_info.check_privs(&auth_id, &["resource", remote], PRIV_RESOURCE_MODIFY, false)?
+        }
+        None => user_info.check_privs(&auth_id, &["resource"], PRIV_RESOURCE_MODIFY, false)?,
+    }
+
     crate::metric_collection::trigger_remote_metric_collection(remote, false).await?;
 
     Ok(())
@@ -46,9 +69,25 @@ pub async fn trigger_metric_collection(remote: Option<String>) -> Result<(), Err
         items: {
             type: RemoteMetricCollectionStatus,
         }
-    }
+    },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Only remotes on which the user has `Resource.Audit` are listed.",
+    },
 )]
 /// Read metric collection status.
-fn get_metric_collection_status() -> Result<Vec<RemoteMetricCollectionStatus>, Error> {
-    metric_collection::remote_metric_collection_status()
+fn get_metric_collection_status(
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<Vec<RemoteMetricCollectionStatus>, Error> {
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let user_info = CachedUserInfo::new()?;
+
+    let mut status = metric_collection::remote_metric_collection_status()?;
+    status.retain(|status| {
+        user_info.lookup_privs(&auth_id, &["resource", &status.remote]) & PRIV_RESOURCE_AUDIT != 0
+    });
+    Ok(status)
 }
