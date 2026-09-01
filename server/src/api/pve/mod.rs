@@ -21,8 +21,8 @@ use pdm_api_types::remotes::{
 };
 use pdm_api_types::resource::PveResource;
 use pdm_api_types::{
-    Authid, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_DELETE, PRIV_SYS_MODIFY,
-    RemoteUpid,
+    Authid, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_DELETE,
+    PRIV_RESOURCE_MODIFY, RemoteUpid,
 };
 
 use pve_api_types::ClusterNodeIndexResponseStatus;
@@ -493,7 +493,7 @@ fn check_guest_delete_perms(
     },
     access: {
         permission:
-            &Permission::Privilege(&["/"], PRIV_SYS_MODIFY, false),
+            &Permission::Privilege(&["resource"], PRIV_RESOURCE_MODIFY, false),
     },
 )]
 /// Probe the hosts TLS certificate.
@@ -535,7 +535,7 @@ async fn probe_tls(
     },
     access: {
         permission:
-            &Permission::Privilege(&["/"], PRIV_SYS_MODIFY, false),
+            &Permission::Privilege(&["resource"], PRIV_RESOURCE_MODIFY, false),
     },
     returns: { type: Remote },
 )]
@@ -621,7 +621,7 @@ fn scanned_node_url(node: pve_api_types::ClusterNodeIndexResponse) -> PropertySt
     },
     access: {
         permission:
-            &Permission::Privilege(&["/"], PRIV_SYS_MODIFY, false),
+            &Permission::Privilege(&["resource"], PRIV_RESOURCE_MODIFY, false),
     },
     returns: {
         type: Array,

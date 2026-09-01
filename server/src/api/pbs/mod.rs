@@ -11,7 +11,7 @@ use pdm_api_types::remotes::{
     NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteListEntry, RemoteType, TlsProbeOutcome,
 };
 use pdm_api_types::{
-    Authid, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid,
+    Authid, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid,
 };
 
 use crate::api::remotes::RemoteIterator;
@@ -220,7 +220,7 @@ async fn list_snapshots(
     },
     access: {
         permission:
-            &Permission::Privilege(&["/"], PRIV_SYS_MODIFY, false),
+            &Permission::Privilege(&["resource"], PRIV_RESOURCE_MODIFY, false),
     },
 )]
 /// Probe the hosts TLS certificate.
@@ -276,7 +276,7 @@ where
     },
     access: {
         permission:
-            &Permission::Privilege(&["/"], PRIV_SYS_MODIFY, false),
+            &Permission::Privilege(&["resource"], PRIV_RESOURCE_MODIFY, false),
     },
     returns: { type: Remote }
 )]
@@ -334,7 +334,7 @@ pub async fn scan_remote_pbs(
     },
     access: {
         permission:
-            &Permission::Privilege(&["/"], PRIV_SYS_MODIFY, false),
+            &Permission::Privilege(&["resource"], PRIV_RESOURCE_MODIFY, false),
     },
     returns: {
         type: Array,
