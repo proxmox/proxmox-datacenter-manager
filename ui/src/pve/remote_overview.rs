@@ -53,7 +53,7 @@ struct RemoteStatus {
     storage: u64,
     max_storage: u64,
     nodes: i32,
-    cpu_usage: f64,
+    cpu_usage: Option<f64>,
     level: &'static str,
 }
 
@@ -110,7 +110,7 @@ impl RemoteStatus {
                     max_cores += node.maxcpu;
                     memory += node.mem;
                     max_memory += node.maxmem;
-                    cpu_usage += node.cpu;
+                    cpu_usage += node.cpu * node.maxcpu;
 
                     match (node.level.as_str(), level) {
                         (x, Some(y)) if x == y => {}
@@ -133,7 +133,8 @@ impl RemoteStatus {
             _ => "",
         };
 
-        let cpu_usage = cpu_usage / nodes as f64;
+        // weighted by cores, like the PVE datacenter summary and the PDM dashboard
+        let cpu_usage = (max_cores > 0.0).then(|| cpu_usage / max_cores);
 
         RemoteStatus {
             guests,
@@ -210,14 +211,14 @@ impl yew::Component for RemotePanelComp {
                         .with_child(Fa::new("bar-chart"))
                         .with_child(tr!("Usage")),
                 )
-                .with_child(
-                    status_row_right_icon(
-                        tr! {"Host CPU usage (avg.)"},
-                        "fa-cpu",
-                        format!("{:.2}%", status.cpu_usage * 100.0),
-                    )
-                    .value(status.cpu_usage as f32),
-                )
+                .with_child({
+                    let text = match status.cpu_usage {
+                        Some(usage) => format!("{:.2}%", usage * 100.0),
+                        None => tr!("N/A"),
+                    };
+                    status_row_right_icon(tr! {"Host CPU usage (avg.)"}, "fa-cpu", text)
+                        .value(status.cpu_usage.map(|usage| usage as f32))
+                })
                 .with_child({
                     let (usage, text) = render_usage(status.memory, status.max_memory);
                     status_row_right_icon(tr! {"Host Memory used"}, "fa-memory", text).value(usage)
@@ -279,7 +280,7 @@ impl yew::Component for RemotePanelComp {
 
 #[cfg(test)]
 mod tests {
-    use pdm_api_types::resource::PveStorageResource;
+    use pdm_api_types::resource::{PveNodeResource, PveStorageResource};
 
     use super::*;
 
@@ -292,6 +293,22 @@ mod tests {
             node: node.into(),
             status: status.into(),
             shared,
+        })
+    }
+
+    fn node(name: &str, cpu: f64, maxcpu: f64) -> PveResource {
+        PveResource::Node(PveNodeResource {
+            cgroup_mode: 2,
+            cpu,
+            maxcpu,
+            id: format!("remote/test/node/{name}"),
+            maxmem: 0,
+            mem: 0,
+            node: name.into(),
+            uptime: 0,
+            status: "online".into(),
+            level: String::new(),
+            ha_state: None,
         })
     }
 
@@ -309,5 +326,14 @@ mod tests {
         let status = RemoteStatus::from_resources(&resources);
         assert_eq!(status.storage, 330);
         assert_eq!(status.max_storage, 3000);
+    }
+
+    #[test]
+    fn cpu_usage_is_weighted_by_cores() {
+        assert_eq!(RemoteStatus::from_resources(&[]).cpu_usage, None);
+
+        let resources = [node("large", 0.25, 60.0), node("small", 1.0, 4.0)];
+        let status = RemoteStatus::from_resources(&resources);
+        assert_eq!(status.cpu_usage, Some(0.296875));
     }
 }
