@@ -43,6 +43,7 @@ pub struct RemotePanelComp {
 struct RemoteStatus {
     guests: i32,
     guests_running: i32,
+    templates: i32,
     guest_cores_running: f64,
     guest_cores: f64,
     guest_memory_running: u64,
@@ -61,6 +62,7 @@ impl RemoteStatus {
     fn from_resources(resources: &[PveResource]) -> Self {
         let mut guests = 0;
         let mut guests_running = 0;
+        let mut templates = 0;
         let mut guest_cores_running = 0.0;
         let mut guest_cores = 0.0;
         let mut guest_memory_running = 0;
@@ -85,7 +87,7 @@ impl RemoteStatus {
                         max_storage += store.maxdisk;
                     }
                 }
-                PveResource::Qemu(qemu) => {
+                PveResource::Qemu(qemu) if !qemu.template => {
                     guests += 1;
                     guest_cores += qemu.maxcpu;
                     guest_memory += qemu.maxmem;
@@ -95,7 +97,7 @@ impl RemoteStatus {
                         guest_memory_running += qemu.maxmem;
                     }
                 }
-                PveResource::Lxc(lxc) => {
+                PveResource::Lxc(lxc) if !lxc.template => {
                     guests += 1;
                     guest_cores += lxc.maxcpu;
                     guest_memory += lxc.maxmem;
@@ -121,6 +123,8 @@ impl RemoteStatus {
                         _ => level = Some(""),
                     }
                 }
+                // templates cannot run, so they are counted apart from the guests
+                PveResource::Qemu(_) | PveResource::Lxc(_) => templates += 1,
                 PveResource::Storage(_) | PveResource::Network(_) => {}
             }
         }
@@ -139,6 +143,7 @@ impl RemoteStatus {
         RemoteStatus {
             guests,
             guests_running,
+            templates,
             guest_cores_running,
             guest_cores,
             guest_memory_running,
@@ -202,6 +207,13 @@ impl yew::Component for RemotePanelComp {
                         status.guests
                     ),
                 ))
+                .with_optional_child((status.templates > 0).then(|| {
+                    status_row_right_icon(
+                        tr!("Templates"),
+                        "fa-file-o",
+                        status.templates.to_string(),
+                    )
+                }))
                 .with_child(separator())
                 .with_child(
                     Row::new()
@@ -280,7 +292,7 @@ impl yew::Component for RemotePanelComp {
 
 #[cfg(test)]
 mod tests {
-    use pdm_api_types::resource::{PveNodeResource, PveStorageResource};
+    use pdm_api_types::resource::{PveNodeResource, PveQemuResource, PveStorageResource};
 
     use super::*;
 
@@ -312,6 +324,26 @@ mod tests {
         })
     }
 
+    fn qemu(vmid: u32, status: &str, template: bool) -> PveResource {
+        PveResource::Qemu(PveQemuResource {
+            cpu: 0.0,
+            maxcpu: 2.0,
+            disk: 0,
+            maxdisk: 0,
+            id: format!("remote/test/guest/{vmid}"),
+            maxmem: 1024,
+            mem: 0,
+            name: format!("vm{vmid}"),
+            node: "node1".into(),
+            pool: String::new(),
+            status: status.into(),
+            tags: Vec::new(),
+            template,
+            uptime: 0,
+            vmid,
+        })
+    }
+
     #[test]
     fn storages_are_counted_per_node_unless_shared() {
         let resources = [
@@ -335,5 +367,19 @@ mod tests {
         let resources = [node("large", 0.25, 60.0), node("small", 1.0, 4.0)];
         let status = RemoteStatus::from_resources(&resources);
         assert_eq!(status.cpu_usage, Some(0.296875));
+    }
+
+    #[test]
+    fn templates_are_not_counted_as_guests() {
+        let resources = [
+            qemu(100, "running", false),
+            qemu(101, "stopped", false),
+            qemu(900, "stopped", true),
+        ];
+        let status = RemoteStatus::from_resources(&resources);
+        assert_eq!((status.guests, status.guests_running), (2, 1));
+        assert_eq!(status.templates, 1);
+        assert_eq!(status.guest_cores, 4.0);
+        assert_eq!(status.guest_memory, 2048);
     }
 }
