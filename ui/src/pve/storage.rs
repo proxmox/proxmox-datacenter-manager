@@ -6,7 +6,6 @@ use yew::{
     virtual_dom::{VComp, VNode},
 };
 
-use proxmox_human_byte::HumanByte;
 use proxmox_yew_comp::{
     RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, Status, rrd_value_renderer,
 };
@@ -24,7 +23,7 @@ use pdm_client::types::PveStorageStatus;
 use crate::{
     LoadResult,
     pve::utils::{render_content_type, render_storage_type},
-    renderer::{separator, status_row_right_icon},
+    renderer::{render_usage, separator, status_row_right_icon},
 };
 
 #[derive(Clone, Debug, Properties)]
@@ -281,19 +280,9 @@ impl yew::Component for StoragePanelComp {
 
         let disk = status.used.unwrap_or_default();
         let maxdisk = status.total.unwrap_or_default();
-        let disk_usage = disk as f64 / maxdisk as f64;
+        let (disk_usage, usage_text) = render_usage(disk as u64, maxdisk as u64);
         status_comp.add_child(
-            crate::renderer::status_row(
-                tr!("Usage"),
-                "fa-database",
-                tr!(
-                    "{0}% ({1} of {2})",
-                    format!("{:.2}", disk_usage * 100.0),
-                    HumanByte::from(disk as u64),
-                    HumanByte::from(maxdisk as u64),
-                ),
-            )
-            .value(disk_usage as f32),
+            crate::renderer::status_row(tr!("Usage"), "fa-database", usage_text).value(disk_usage),
         );
 
         Panel::new()

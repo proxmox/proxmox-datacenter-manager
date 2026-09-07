@@ -15,7 +15,7 @@ use pwt_macros::widget;
 
 use pdm_api_types::resource::PveResource;
 
-use crate::renderer::{separator, status_row_right_icon};
+use crate::renderer::{render_usage, separator, status_row_right_icon};
 
 #[widget(comp=RemotePanelComp, @element)]
 #[derive(Clone, Debug, PartialEq, Properties)]
@@ -69,7 +69,7 @@ impl RemotePanelComp {
         let mut memory = 0;
         let mut max_memory = 0;
         let mut storage = 0;
-        let mut max_storage = 1;
+        let mut max_storage = 0;
         let mut nodes = 0;
         let mut cpu_usage = 0.0;
         let mut level = None;
@@ -217,38 +217,15 @@ impl yew::Component for RemotePanelComp {
                     )
                     .value(status.cpu_usage as f32),
                 )
-                .with_child(
-                    status_row_right_icon(
-                        tr! {"Host Memory used"},
-                        "fa-memory",
-                        tr!(
-                            "{0}% ({1} of {2})",
-                            format!(
-                                "{:.2}",
-                                100.0 * status.memory as f64 / status.max_memory as f64
-                            ),
-                            HumanByte::from(status.memory),
-                            HumanByte::from(status.max_memory),
-                        ),
-                    )
-                    .value((status.memory as f64 / status.max_memory as f64) as f32),
-                )
-                .with_child(
-                    status_row_right_icon(
-                        tr! {"Host Storage used"},
-                        "fa-database",
-                        tr!(
-                            "{0}% ({1} of {2})",
-                            format!(
-                                "{:.2}",
-                                100.0 * status.storage as f64 / status.max_storage as f64
-                            ),
-                            HumanByte::from(status.storage),
-                            HumanByte::from(status.max_storage)
-                        ),
-                    )
-                    .value((status.storage as f64 / status.max_storage as f64) as f32),
-                )
+                .with_child({
+                    let (usage, text) = render_usage(status.memory, status.max_memory);
+                    status_row_right_icon(tr! {"Host Memory used"}, "fa-memory", text).value(usage)
+                })
+                .with_child({
+                    let (usage, text) = render_usage(status.storage, status.max_storage);
+                    status_row_right_icon(tr! {"Host Storage used"}, "fa-database", text)
+                        .value(usage)
+                })
                 .with_child(separator())
                 .with_child(
                     Row::new()

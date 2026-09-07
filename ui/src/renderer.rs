@@ -83,21 +83,28 @@ pub(crate) fn status_row(title: String, icon: impl Into<Classes>, text: String) 
         .status(text)
 }
 
-pub(crate) fn memory_status_row(used: u64, total: u64) -> MeterLabel {
+/// Returns the usage ratio and its text for a meter, or no ratio and "N/A" if the total is zero,
+/// for example for an inactive storage or before the first load.
+pub(crate) fn render_usage(used: u64, total: u64) -> (Option<f32>, String) {
+    if total == 0 {
+        return (None, tr!("N/A"));
+    }
     let usage = used as f64 / total as f64;
-    status_row(
-        tr!("Memory usage"),
-        "fa-memory",
-        tr!(
-            "{0}% ({1} of {2})",
-            format!("{:.2}", usage * 100.0),
-            HumanByte::from(used),
-            HumanByte::from(total),
-        ),
-    )
-    .low(0.9)
-    .high(0.975)
-    .value(usage as f32)
+    let text = tr!(
+        "{0}% ({1} of {2})",
+        format!("{:.2}", usage * 100.0),
+        HumanByte::from(used),
+        HumanByte::from(total),
+    );
+    (Some(usage as f32), text)
+}
+
+pub(crate) fn memory_status_row(used: u64, total: u64) -> MeterLabel {
+    let (usage, text) = render_usage(used, total);
+    status_row(tr!("Memory usage"), "fa-memory", text)
+        .low(0.9)
+        .high(0.975)
+        .value(usage)
 }
 
 pub(crate) fn separator() -> Container {
