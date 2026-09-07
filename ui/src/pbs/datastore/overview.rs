@@ -7,7 +7,9 @@ use yew::{
     virtual_dom::{VComp, VNode},
 };
 
-use proxmox_yew_comp::{RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, StatusRow};
+use proxmox_yew_comp::{
+    RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, StatusRow, rrd_value_renderer,
+};
 use pwt::{
     AsyncPool,
     css::{ColorScheme, FlexFit, JustifyContent},
@@ -243,13 +245,8 @@ impl yew::Component for DataStoreOverviewComp {
                         .with_child(
                             RRDGraph::new(self.time.clone())
                                 .title(tr!("Disk I/O"))
-                                .render_value(|v: &f64| {
-                                    if v.is_finite() {
-                                        proxmox_human_byte::HumanByte::from(*v as u64).to_string()
-                                    } else {
-                                        v.to_string()
-                                    }
-                                })
+                                .binary(true)
+                                .render_value(rrd_value_renderer::render_bandwidth)
                                 .serie0(Some(self.disk_read.clone()))
                                 .serie1(Some(self.disk_write.clone())),
                         ),
