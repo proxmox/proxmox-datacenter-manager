@@ -232,13 +232,7 @@ impl yew::Component for DataStoreOverviewComp {
                         .with_child(
                             RRDGraph::new(self.time.clone())
                                 .title(tr!("Usage"))
-                                .render_value(|v: &f64| {
-                                    if v.is_finite() {
-                                        proxmox_human_byte::HumanByte::from(*v as u64).to_string()
-                                    } else {
-                                        v.to_string()
-                                    }
-                                })
+                                .render_value(rrd_value_renderer::render_bytes)
                                 .serie0(Some(self.disk.clone()))
                                 .serie1(Some(self.disk_max.clone())),
                         )
