@@ -281,8 +281,9 @@ impl yew::Component for QemuOverviewPanelComp {
             status
                 .ha
                 .get("state")
-                .map(|c| c.to_string())
+                .and_then(|c| c.as_str())
                 .unwrap_or_default()
+                .to_string()
         } else {
             tr!("none")
         };
