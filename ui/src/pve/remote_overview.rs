@@ -77,9 +77,10 @@ impl RemoteStatus {
 
         for res in resources {
             match res {
-                PveResource::Storage(store) => {
-                    let storage_name = store.storage.clone();
-                    if seen_shared_storages.insert(storage_name) {
+                // A shared storage is listed once per node, a local one is separate per node. Count
+                // only available entries: those of nodes without current data have no usage.
+                PveResource::Storage(store) if store.status == "available" => {
+                    if !store.shared || seen_shared_storages.insert(store.storage.clone()) {
                         storage += store.disk;
                         max_storage += store.maxdisk;
                     }
@@ -120,7 +121,7 @@ impl RemoteStatus {
                         _ => level = Some(""),
                     }
                 }
-                PveResource::Network(_) => {}
+                PveResource::Storage(_) | PveResource::Network(_) => {}
             }
         }
         // render, but this would be all better with some actual types...
@@ -273,5 +274,40 @@ impl yew::Component for RemotePanelComp {
             .with_std_props(&ctx.props().std_props)
             .with_child(content)
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::resource::PveStorageResource;
+
+    use super::*;
+
+    fn storage(node: &str, name: &str, shared: bool, status: &str, disk: u64) -> PveResource {
+        PveResource::Storage(PveStorageResource {
+            disk,
+            maxdisk: if status == "available" { 1000 } else { 0 },
+            id: format!("remote/test/storage/{node}/{name}"),
+            storage: name.into(),
+            node: node.into(),
+            status: status.into(),
+            shared,
+        })
+    }
+
+    #[test]
+    fn storages_are_counted_per_node_unless_shared() {
+        let resources = [
+            // an entry without current data first must not hide the shared storage
+            storage("node1", "nfs", true, "unknown", 0),
+            storage("node2", "nfs", true, "available", 300),
+            storage("node3", "nfs", true, "available", 300),
+            storage("node1", "local", false, "unknown", 0),
+            storage("node2", "local", false, "available", 10),
+            storage("node3", "local", false, "available", 20),
+        ];
+        let status = RemoteStatus::from_resources(&resources);
+        assert_eq!(status.storage, 330);
+        assert_eq!(status.max_storage, 3000);
     }
 }
