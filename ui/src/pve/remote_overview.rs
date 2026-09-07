@@ -57,8 +57,8 @@ struct RemoteStatus {
     level: &'static str,
 }
 
-impl RemotePanelComp {
-    fn calculate_status(&mut self, ctx: &yew::Context<Self>) {
+impl RemoteStatus {
+    fn from_resources(resources: &[PveResource]) -> Self {
         let mut guests = 0;
         let mut guests_running = 0;
         let mut guest_cores_running = 0.0;
@@ -75,7 +75,7 @@ impl RemotePanelComp {
         let mut level = None;
         let mut seen_shared_storages: HashSet<String> = HashSet::new();
 
-        for res in ctx.props().resources.iter() {
+        for res in resources {
             match res {
                 PveResource::Storage(store) => {
                     let storage_name = store.storage.clone();
@@ -134,7 +134,7 @@ impl RemotePanelComp {
 
         let cpu_usage = cpu_usage / nodes as f64;
 
-        self.status = RemoteStatus {
+        RemoteStatus {
             guests,
             guests_running,
             guest_cores_running,
@@ -149,7 +149,7 @@ impl RemotePanelComp {
             nodes,
             cpu_usage,
             level,
-        };
+        }
     }
 }
 
@@ -166,7 +166,7 @@ impl yew::Component for RemotePanelComp {
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         if ctx.props().resources != old_props.resources {
-            self.calculate_status(ctx);
+            self.status = RemoteStatus::from_resources(&ctx.props().resources);
         }
         true
     }
