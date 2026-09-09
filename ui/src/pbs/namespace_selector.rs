@@ -14,6 +14,7 @@ use pbs_api_types::percent_encoding::percent_encode_component;
 
 use pwt::props::{FieldBuilder, RenderFn, WidgetBuilder, WidgetStyleBuilder};
 use pwt::state::Store;
+use pwt::tr;
 use pwt::widget::GridPicker;
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
 use pwt::widget::form::{Selector, SelectorRenderArgs, ValidateFn};
@@ -59,24 +60,24 @@ pub struct PbsNamespaceSelector {
 
 thread_local! {
     static COLUMNS: Rc<Vec<DataTableHeader<NamespaceListItem>>> = Rc::new(vec![
-        DataTableColumn::new("Namespace")
+        DataTableColumn::new(tr!("Namespace"))
             .flex(4)
             .show_menu(false)
             .render(|item: &NamespaceListItem| {
                 let name = item.ns.name();
                 if name.is_empty() {
-                    html!{"Root"}
+                    html!{tr!("Root")}
                 } else {
                     html!{item.ns.name()}
                 }
             })
             .into(),
-        DataTableColumn::new("Comment")
+        DataTableColumn::new(tr!("Comment"))
             .flex(3)
             .show_menu(false)
             .render(|item: &NamespaceListItem| {
                 if item.ns.name().is_empty() && item.comment.is_none() {
-                    html!{"The Root (default) Namespace."}
+                    html!{tr!("The root (default) namespace.")}
                 } else {
                     html!{item.comment.clone().unwrap_or_default()}
                 }
@@ -100,7 +101,7 @@ impl Component for PbsNamespaceSelector {
                 .iter()
                 .find(|item| &item.ns.name() == ns)
                 .map(drop)
-                .ok_or_else(|| format_err!("no such namespace"))
+                .ok_or_else(|| format_err!(tr!("no such namespace")))
         });
 
         let picker = RenderFn::new(|args: &SelectorRenderArgs<Store<NamespaceListItem>>| {
@@ -127,7 +128,7 @@ impl Component for PbsNamespaceSelector {
         Selector::new(self.store.clone(), self.picker.clone())
             .with_std_props(&props.std_props)
             .with_input_props(&props.input_props)
-            .placeholder("Root")
+            .placeholder(tr!("Root"))
             .default(props.default.clone())
             .loader(&*props.url)
             .validate(self.validate.clone())

@@ -247,9 +247,10 @@ fn build_store_from_response(
 
     for resources in remote_resources {
         if let Some(error) = resources.error {
-            remote_errors.push(format!(
-                "could not fetch resources from remote {}: {error}",
+            remote_errors.push(tr!(
+                "Could not fetch resources from remote '{0}': {1}",
                 resources.remote,
+                error,
             ));
             continue;
         }

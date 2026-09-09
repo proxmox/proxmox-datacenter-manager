@@ -366,7 +366,7 @@ async fn list_snapshots(
 
     let raw_reader = response
         .body()
-        .ok_or_else(|| format_err!("response contained no body"))?;
+        .ok_or_else(|| format_err!(tr!("response contained no body")))?;
 
     let mut stream = Stream::try_from(raw_reader)?;
 
