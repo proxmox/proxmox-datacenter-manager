@@ -15,7 +15,7 @@ use pwt::css::{AlignItems, FlexFit};
 use pwt::prelude::*;
 use pwt::state::NavigationContainer;
 use pwt::tr;
-use pwt::widget::{Button, Column, Container, Fa, Panel, Row};
+use pwt::widget::{Button, Column, Container, Fa, Panel, Row, error_message};
 
 mod tree;
 
@@ -115,11 +115,7 @@ impl LoadableComponent for PbsRemoteComp {
                 self.last_error = None;
                 self.datastores = Rc::new(vec);
             }
-            Msg::ResourcesList(Err(err)) => {
-                self.last_error = Some(err.to_string());
-                _ctx.link()
-                    .show_error(tr!("Load failed"), err.to_string(), false);
-            }
+            Msg::ResourcesList(Err(err)) => self.last_error = Some(err.to_string()),
         }
         true
     }
@@ -190,6 +186,9 @@ impl LoadableComponent for PbsRemoteComp {
                                     .padding(4)
                                     .gap(4)
                                     .class(FlexFit)
+                                    .with_optional_child(
+                                        self.last_error.as_deref().map(error_message),
+                                    )
                                     // A rotated node certificate often surfaces only as an
                                     // unreachable remote; offer the re-check where it shows.
                                     .with_optional_child(self.last_error.is_some().then(|| {

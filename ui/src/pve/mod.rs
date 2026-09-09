@@ -195,11 +195,7 @@ impl LoadableComponent for PveRemoteComp {
                         self.last_error = None;
                         self.resources = Rc::new(res);
                     }
-                    Err(err) => {
-                        self.last_error = Some(err.to_string());
-                        _ctx.link()
-                            .show_error(tr!("Load failed"), err.to_string(), false);
-                    }
+                    Err(err) => self.last_error = Some(err.to_string()),
                 };
                 self.updates.update(updates);
             }
