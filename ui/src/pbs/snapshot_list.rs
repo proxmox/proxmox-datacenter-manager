@@ -357,7 +357,12 @@ async fn list_snapshots(
         .await?;
 
     if !response.ok() {
-        bail!("snapshot list request failed");
+        // the API returns the error as plain text body
+        let mut message = response.text().await.unwrap_or_default();
+        if message.is_empty() {
+            message = response.status_text();
+        }
+        bail!(tr!("Could not load the snapshot list: {0}", message));
     }
 
     let raw_reader = response
