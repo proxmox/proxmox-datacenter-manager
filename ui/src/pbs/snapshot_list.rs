@@ -141,6 +141,7 @@ impl SnapshotListComp {
     }
 
     fn clear_and_reload(&mut self, ctx: &PwtContext<Self>) {
+        self.buffer.clear();
         self.store.write().clear();
         self.store
             .write()
