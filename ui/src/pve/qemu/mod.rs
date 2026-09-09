@@ -3,7 +3,7 @@ use overview::QemuOverviewPanel;
 
 use std::rc::Rc;
 
-use yew::virtual_dom::{VComp, VNode};
+use yew::virtual_dom::{Key, VComp, VNode};
 
 use proxmox_deb_version::Version;
 use pwt::css::FlexFit;
@@ -241,6 +241,9 @@ impl yew::Component for QemuPanelComp {
 
 impl From<QemuPanel> for VNode {
     fn from(val: QemuPanel) -> Self {
-        VComp::new::<QemuPanelComp>(Rc::new(val), None).into()
+        // Key by guest: the tab panel keeps visited tabs mounted, so reusing it for another guest
+        // would carry over their state, like a loaded snapshot list, and retarget hidden consoles.
+        let key = Key::from(val.info.id.as_str());
+        VComp::new::<QemuPanelComp>(Rc::new(val), Some(key)).into()
     }
 }

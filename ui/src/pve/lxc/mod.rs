@@ -6,7 +6,7 @@ use proxmox_yew_comp::configuration::pve::{
 
 use std::rc::Rc;
 
-use yew::virtual_dom::{VComp, VNode};
+use yew::virtual_dom::{Key, VComp, VNode};
 
 use proxmox_deb_version::Version;
 use pwt::css::FlexFit;
@@ -226,6 +226,9 @@ impl yew::Component for LxcPanelComp {
 
 impl From<LxcPanel> for VNode {
     fn from(val: LxcPanel) -> Self {
-        VComp::new::<LxcPanelComp>(Rc::new(val), None).into()
+        // Key by guest: the tab panel keeps visited tabs mounted, so reusing it for another guest
+        // would carry over their state, like a loaded snapshot list, and retarget a hidden shell.
+        let key = Key::from(val.info.id.as_str());
+        VComp::new::<LxcPanelComp>(Rc::new(val), Some(key)).into()
     }
 }

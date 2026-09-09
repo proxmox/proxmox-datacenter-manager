@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gloo_utils::window;
 use proxmox_deb_version::Version;
 use proxmox_yew_comp::{AptHistory, AptPackageManager, ConsoleType, NotesView, XTermJs};
-use yew::virtual_dom::{VComp, VNode};
+use yew::virtual_dom::{Key, VComp, VNode};
 
 use pwt::{
     css::{AlignItems, ColorScheme},
@@ -46,7 +46,10 @@ impl PveNodePanel {
 
 impl From<PveNodePanel> for VNode {
     fn from(val: PveNodePanel) -> Self {
-        VComp::new::<PveNodePanelComp>(Rc::new(val), None).into()
+        // Key by node: the tab panel keeps visited tabs mounted, so reusing it for another node
+        // would carry over their state, like loaded notes, and retarget a hidden shell.
+        let key = Key::from(val.info.id.as_str());
+        VComp::new::<PveNodePanelComp>(Rc::new(val), Some(key)).into()
     }
 }
 

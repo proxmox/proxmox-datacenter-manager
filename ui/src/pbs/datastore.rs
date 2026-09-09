@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use yew::{
     Component, Properties,
-    virtual_dom::{VComp, VNode},
+    virtual_dom::{Key, VComp, VNode},
 };
 
 use pwt::{css::FlexFit, props::WidgetBuilder, tr, widget::TabBarItem};
@@ -28,7 +28,10 @@ impl DatastorePanel {
 
 impl From<DatastorePanel> for VNode {
     fn from(val: DatastorePanel) -> Self {
-        VComp::new::<DatastorePanelComp>(Rc::new(val), None).into()
+        // Key by datastore: the tab panel keeps visited tabs mounted, so reusing it for another
+        // datastore would carry over their state, like the selected namespace.
+        let key = Key::from(val.config.name.as_str());
+        VComp::new::<DatastorePanelComp>(Rc::new(val), Some(key)).into()
     }
 }
 
