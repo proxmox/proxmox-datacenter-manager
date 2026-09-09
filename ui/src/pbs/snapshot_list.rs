@@ -239,8 +239,7 @@ impl Component for SnapshotListComp {
                                     VerifyState::UnknownEnumValue(_) => {}
                                 }
 
-                                let age_days = (now - state.upid.starttime) / (30 * 24 * 60 * 60);
-                                if age_days > 30 {
+                                if verification_outdated(state.upid.starttime, now) {
                                     verify_state.outdated += 1;
                                 }
                             }
@@ -378,6 +377,11 @@ async fn list_snapshots(
     Ok(())
 }
 
+/// Whether a verification started at `starttime` is over 30 days old at `now`, both in seconds.
+fn verification_outdated(starttime: i64, now: i64) -> bool {
+    now - starttime > 30 * 24 * 60 * 60
+}
+
 fn render_verification(entry: &SnapshotTreeEntry) -> Html {
     let now = (Date::now() / 1000.0) as i64;
     match entry {
@@ -435,7 +439,6 @@ fn render_verification(entry: &SnapshotTreeEntry) -> Html {
         }
         SnapshotTreeEntry::Snapshot(entry) => match &entry.verification {
             Some(state) => {
-                let age_days = (now - state.upid.starttime) / (30 * 24 * 60 * 60);
                 let (text, icon_class, class) = match state.state {
                     VerifyState::Ok => (tr!("Ok"), "check", FontColor::Success),
                     VerifyState::Failed => (tr!("Failed"), "times", FontColor::Warning),
@@ -447,7 +450,7 @@ fn render_verification(entry: &SnapshotTreeEntry) -> Html {
                 };
                 let icon = Fa::new(icon_class).class(class).padding_end(2);
                 Tooltip::new(html! {<>{icon}<span>{text}</span></>})
-                    .tip(if age_days > 30 {
+                    .tip(if verification_outdated(state.upid.starttime, now) {
                         tr!(
                             "Last verify task over 30 days ago: {0}",
                             render_epoch_short(state.upid.starttime)
@@ -468,5 +471,19 @@ fn render_verification(entry: &SnapshotTreeEntry) -> Html {
                 html! {<>{icon}{text}</>}
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verification_outdated;
+
+    #[test]
+    fn verification_is_outdated_after_30_days() {
+        const DAY: i64 = 24 * 60 * 60;
+        let now = 1_800_000_000;
+        assert!(!verification_outdated(now - 30 * DAY, now));
+        assert!(verification_outdated(now - 30 * DAY - 1, now));
+        assert!(verification_outdated(now - 31 * DAY, now));
     }
 }
