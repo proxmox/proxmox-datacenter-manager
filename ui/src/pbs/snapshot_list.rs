@@ -285,11 +285,6 @@ impl Component for SnapshotListComp {
         }
     }
 
-    fn changed(&mut self, ctx: &PwtContext<Self>, _old_props: &Self::Properties) -> bool {
-        self.clear_and_reload(ctx);
-        true
-    }
-
     fn view(&self, ctx: &PwtContext<Self>) -> Html {
         let err = match self.load_result.as_ref() {
             Some(Err(err)) => Some(err),

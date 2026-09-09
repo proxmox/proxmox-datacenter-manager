@@ -160,25 +160,6 @@ impl yew::Component for DataStoreOverviewComp {
         }
     }
 
-    fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
-        let props = ctx.props();
-
-        if props.remote != old_props.remote || props.config != old_props.config {
-            self.last_rrd_error = None;
-
-            self.time = Rc::new(Vec::new());
-            self.disk = Rc::new(Series::new("", Vec::new()));
-            self.disk_max = Rc::new(Series::new("", Vec::new()));
-            self.disk_read = Rc::new(Series::new("", Vec::new()));
-            self.disk_write = Rc::new(Series::new("", Vec::new()));
-            self._async_pool = AsyncPool::new();
-            ctx.link().send_message(Msg::ReloadRrd);
-            true
-        } else {
-            false
-        }
-    }
-
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
 

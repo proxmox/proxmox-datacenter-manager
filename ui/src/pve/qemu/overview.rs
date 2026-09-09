@@ -196,30 +196,6 @@ impl yew::Component for QemuOverviewPanelComp {
         }
     }
 
-    fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
-        let props = ctx.props();
-
-        if props.remote != old_props.remote || props.info != old_props.info {
-            self.status = LoadResult::new();
-            self.last_rrd_error = None;
-
-            self.time = Rc::new(Vec::new());
-            self.cpu = Rc::new(Series::new("", Vec::new()));
-            self.memory = Rc::new(Series::new("", Vec::new()));
-            self.memory_max = Rc::new(Series::new("", Vec::new()));
-            self.netin = Rc::new(Series::new("", Vec::new()));
-            self.netout = Rc::new(Series::new("", Vec::new()));
-            self.diskread = Rc::new(Series::new("", Vec::new()));
-            self.diskwrite = Rc::new(Series::new("", Vec::new()));
-            self._async_pool = AsyncPool::new();
-            ctx.link()
-                .send_message_batch(vec![Msg::ReloadStatus, Msg::ReloadRrd]);
-            true
-        } else {
-            false
-        }
-    }
-
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
         let mut status_comp = Column::new().gap(2).padding(4);
