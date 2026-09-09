@@ -14,7 +14,7 @@ use pwt::{
     css::{AlignItems, ColorScheme, FlexFit, JustifyContent},
     prelude::*,
     props::WidgetBuilder,
-    widget::{Column, Container, Fa, Panel, Progress, Row},
+    widget::{Column, Container, Fa, Panel, Progress, Row, error_message},
 };
 
 use pdm_api_types::{resource::PveStorageResource, rrddata::PveStorageDataPoint};
@@ -296,7 +296,18 @@ impl yew::Component for StoragePanelComp {
                     .style("opacity", self.status.has_data().then_some("0")),
             )
             .with_child(status_comp)
+            .with_optional_child(
+                self.status
+                    .error
+                    .as_ref()
+                    .map(|err| error_message(&err.to_string())),
+            )
             .with_child(separator().padding_x(4))
+            .with_optional_child(
+                self.last_rrd_error
+                    .as_ref()
+                    .map(|err| error_message(&err.to_string())),
+            )
             .with_child(
                 Row::new()
                     .padding_x(4)

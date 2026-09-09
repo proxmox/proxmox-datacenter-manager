@@ -15,7 +15,7 @@ use pwt::{
     css::{ColorScheme, FlexFit, JustifyContent},
     prelude::*,
     props::WidgetBuilder,
-    widget::{Column, Container, Progress, Row},
+    widget::{Column, Container, Progress, Row, error_message},
 };
 
 use pdm_api_types::rrddata::PbsDatastoreDataPoint;
@@ -214,6 +214,11 @@ impl yew::Component for DataStoreOverviewComp {
                     })),
             )
             .with_child(separator().padding_x(4))
+            .with_optional_child(
+                self.last_rrd_error
+                    .as_ref()
+                    .map(|err| error_message(&err.to_string())),
+            )
             .with_child(
                 Row::new()
                     .padding_x(4)
