@@ -85,7 +85,9 @@ impl LoadableComponent for PbsRemoteComp {
     type Properties = PbsRemote;
     type ViewState = ViewState;
 
-    fn create(_ctx: &LoadableComponentContext<Self>) -> Self {
+    fn create(ctx: &LoadableComponentContext<Self>) -> Self {
+        // datastore configs rarely change, poll them as often as the PBS UI does
+        ctx.link().repeated_load(15_000);
         Self {
             state: LoadableComponentState::new(),
             datastores: Rc::new(Vec::new()),
