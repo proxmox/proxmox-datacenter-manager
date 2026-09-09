@@ -134,36 +134,38 @@ impl yew::Component for PveNodeOverviewPanelComp {
                     Msg::StatusLoadFinished(res)
                 });
             }
-            Msg::LoadFinished(res) => match res {
-                Ok(data_points) => {
-                    self.last_error = None;
-                    let mut cpu_vec = Vec::with_capacity(data_points.len());
-                    let mut load_vec = Vec::with_capacity(data_points.len());
-                    let mut mem_vec = Vec::with_capacity(data_points.len());
-                    let mut mem_total_vec = Vec::with_capacity(data_points.len());
-                    let mut time_vec = Vec::with_capacity(data_points.len());
-                    for data in data_points {
-                        cpu_vec.push(data.cpu_current.unwrap_or(f64::NAN));
-                        load_vec.push(data.cpu_avg1.unwrap_or(f64::NAN));
-                        mem_vec.push(data.mem_used.unwrap_or(f64::NAN));
-                        mem_total_vec.push(data.mem_total.unwrap_or(f64::NAN));
-                        time_vec.push(data.time as i64);
+            Msg::LoadFinished(res) => {
+                match res {
+                    Ok(data_points) => {
+                        self.last_error = None;
+                        let mut cpu_vec = Vec::with_capacity(data_points.len());
+                        let mut load_vec = Vec::with_capacity(data_points.len());
+                        let mut mem_vec = Vec::with_capacity(data_points.len());
+                        let mut mem_total_vec = Vec::with_capacity(data_points.len());
+                        let mut time_vec = Vec::with_capacity(data_points.len());
+                        for data in data_points {
+                            cpu_vec.push(data.cpu_current.unwrap_or(f64::NAN));
+                            load_vec.push(data.cpu_avg1.unwrap_or(f64::NAN));
+                            mem_vec.push(data.mem_used.unwrap_or(f64::NAN));
+                            mem_total_vec.push(data.mem_total.unwrap_or(f64::NAN));
+                            time_vec.push(data.time as i64);
+                        }
+
+                        self.cpu_data = Rc::new(Series::new(tr!("CPU"), cpu_vec));
+                        self.load_data = Rc::new(Series::new(tr!("Server Load"), load_vec));
+                        self.mem_data = Rc::new(Series::new(tr!("Used Memory"), mem_vec));
+                        self.mem_total_data =
+                            Rc::new(Series::new(tr!("Total Memory"), mem_total_vec));
+                        self.time_data = Rc::new(time_vec);
                     }
-
-                    self.cpu_data = Rc::new(Series::new(tr!("CPU"), cpu_vec));
-                    self.load_data = Rc::new(Series::new(tr!("Server Load"), load_vec));
-                    self.mem_data = Rc::new(Series::new(tr!("Used Memory"), mem_vec));
-                    self.mem_total_data = Rc::new(Series::new(tr!("Total Memory"), mem_total_vec));
-                    self.time_data = Rc::new(time_vec);
-
-                    let link = ctx.link().clone();
-                    self._timeout = Some(gloo_timers::callback::Timeout::new(
-                        ctx.props().rrd_interval,
-                        move || link.send_message(Msg::ReloadRrd),
-                    ))
+                    Err(err) => self.last_error = Some(err),
                 }
-                Err(err) => self.last_error = Some(err),
-            },
+                let link = ctx.link().clone();
+                self._timeout = Some(gloo_timers::callback::Timeout::new(
+                    ctx.props().rrd_interval,
+                    move || link.send_message(Msg::ReloadRrd),
+                ))
+            }
             Msg::StatusLoadFinished(res) => {
                 self.status.update(res);
                 let link = ctx.link().clone();
