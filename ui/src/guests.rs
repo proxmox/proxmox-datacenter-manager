@@ -193,7 +193,9 @@ impl ExtractPrimaryKey for GuestTreeNode {
 
 #[derive(PartialEq)]
 pub enum ViewState {
-    Confirm(Action, Key),
+    /// Confirm an action on the guest with the given key and remote. The remote is kept here, as
+    /// the question names it even if the guest left the list meanwhile.
+    Confirm(Action, Key, String),
     /// Open the migration dialog for the given (remote, source-node, guest).
     Migrate(String, String, GuestInfo),
     Snapshots(String, GuestInfo, String),
@@ -525,14 +527,14 @@ impl LoadableComponent for GuestPanelComp {
         view_state: &Self::ViewState,
     ) -> Option<Html> {
         match view_state {
-            ViewState::Confirm(action, key) => {
+            ViewState::Confirm(action, key, remote) => {
                 let label = self
                     .store
                     .read()
                     .lookup_record(key)
                     .map(|entry| render_resource_name(&entry.resource, false))
                     .unwrap_or_else(|| key.to_string());
-                let message = action.confirm_message(&label);
+                let message = action.confirm_message(&label, remote);
                 let action = action.clone();
                 let key = key.clone();
                 Some(
@@ -741,10 +743,12 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
                     .on_activate({
                         let link = link.clone();
                         let key = key.clone();
+                        let remote = remote.clone();
                         move |_| {
                             link.change_view(Some(ViewState::Confirm(
                                 Action::Shutdown,
                                 key.clone(),
+                                remote.clone(),
                             )))
                         }
                     }),
@@ -768,8 +772,13 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
                     .on_activate({
                         let link = link.clone();
                         let key = key.clone();
+                        let remote = remote.clone();
                         move |_| {
-                            link.change_view(Some(ViewState::Confirm(action.clone(), key.clone())))
+                            link.change_view(Some(ViewState::Confirm(
+                                action.clone(),
+                                key.clone(),
+                                remote.clone(),
+                            )))
                         }
                     }),
             )
