@@ -43,7 +43,7 @@ use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{guest_is_live, guest_status_label, render_guest_tags};
-use crate::pve::{GuestInfo, GuestType};
+use crate::pve::{Action, GuestInfo, GuestType};
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
     get_deep_url,
@@ -189,13 +189,6 @@ impl ExtractPrimaryKey for GuestTreeNode {
             GuestTreeNode::Guest(entry) => entry.key(),
         }
     }
-}
-
-#[derive(PartialEq, Clone)]
-pub enum Action {
-    Start,
-    Shutdown,
-    Resume,
 }
 
 #[derive(PartialEq)]
@@ -539,14 +532,7 @@ impl LoadableComponent for GuestPanelComp {
                     .lookup_record(key)
                     .map(|entry| render_resource_name(&entry.resource, false))
                     .unwrap_or_else(|| key.to_string());
-                // full sentences per action so translators never see concatenated fragments
-                let message = match action {
-                    Action::Start => tr!("Are you sure you want to start guest '{0}'?", label),
-                    Action::Shutdown => {
-                        tr!("Are you sure you want to shut down guest '{0}'?", label)
-                    }
-                    Action::Resume => tr!("Are you sure you want to resume guest '{0}'?", label),
-                };
+                let message = action.confirm_message(&label);
                 let action = action.clone();
                 let key = key.clone();
                 Some(

@@ -58,19 +58,23 @@ impl From<PveRemote> for VNode {
     }
 }
 
+/// A power action on a guest.
 #[derive(PartialEq, Clone)]
 pub enum Action {
     Start,
     Shutdown,
+    Resume,
 }
 
-impl std::fmt::Display for Action {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let text = match self {
-            Action::Start => tr!("Start"),
-            Action::Shutdown => tr!("Shutdown"),
-        };
-        f.write_str(&text)
+impl Action {
+    /// The question to confirm this action for the guest labeled `guest`.
+    pub fn confirm_message(&self, guest: &str) -> String {
+        // full sentences per action so translators never see concatenated fragments
+        match self {
+            Action::Start => tr!("Are you sure you want to start guest '{0}'?", guest),
+            Action::Shutdown => tr!("Are you sure you want to shut down guest '{0}'?", guest),
+            Action::Resume => tr!("Are you sure you want to resume guest '{0}'?", guest),
+        }
     }
 }
 
