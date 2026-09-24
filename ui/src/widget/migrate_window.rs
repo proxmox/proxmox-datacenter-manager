@@ -73,7 +73,7 @@ impl MigrateWindow {
 pub enum Msg {
     RemoteChange(String),
     EndpointChange(String),
-    NodenameResult(Result<String, proxmox_client::Error>),
+    NodenameResult(Result<Option<String>, proxmox_client::Error>),
     Result(RemoteUpid),
     LoadPreconditions(Option<AttrValue>),
     PreconditionResult(Result<QemuMigratePreconditions, proxmox_client::Error>),
@@ -85,10 +85,12 @@ pub enum Msg {
 
 pub struct PdmMigrateWindow {
     target_remote: AttrValue,
-    preconditions: Option<QemuMigratePreconditions>,
+    /// The preconditions for the selected target node, or a warning why they could not be queried.
+    preconditions: Option<Result<QemuMigratePreconditions, String>>,
     /// Aborts the precondition query for a previously selected target node.
     precondition_guard: Option<AsyncAbortGuard>,
-    target_node: Option<AttrValue>,
+    /// The node of the selected target endpoint, or a warning why it could not be looked up.
+    target_node: Option<Result<AttrValue, String>>,
     /// Aborts the node name lookup for a previously selected target endpoint.
     target_node_guard: Option<AsyncAbortGuard>,
     /// Next free VMID on the (external) target cluster, used to prefill the target VMID field.
@@ -103,20 +105,15 @@ impl PdmMigrateWindow {
     async fn get_nodename(
         remote: AttrValue,
         target_endpoint: AttrValue,
-    ) -> Result<String, proxmox_client::Error> {
+    ) -> Result<Option<String>, proxmox_client::Error> {
         let status_list = crate::pdm_client()
             .pve_cluster_status(&remote, Some(&target_endpoint))
             .await?;
 
-        for status in status_list {
-            if status.local.unwrap_or(false) {
-                return Ok(status.name);
-            }
-        }
-
-        Err(proxmox_client::Error::Other(
-            "could not find local nodename",
-        ))
+        Ok(status_list
+            .into_iter()
+            .find(|status| status.local.unwrap_or(false))
+            .map(|status| status.name))
     }
 
     async fn load_preconditions(
@@ -321,14 +318,22 @@ impl PdmMigrateWindow {
         source_remote: AttrValue,
         source_node: Option<AttrValue>,
         guest_info: GuestInfo,
-        preconditions: Option<QemuMigratePreconditions>,
-        target_node: Option<AttrValue>,
+        preconditions: Option<Result<QemuMigratePreconditions, String>>,
+        target_node: Option<Result<AttrValue, String>>,
         target_nextid: Option<u32>,
         last_seeded: Option<u32>,
     ) -> Html {
         let same_remote = target_remote == source_remote;
+        let mut warnings = Vec::new();
         if !same_remote {
-            let node = target_node.unwrap_or_default().to_string();
+            let node = match target_node {
+                Some(Ok(node)) => node.to_string(),
+                Some(Err(warning)) => {
+                    warnings.push(warning_row(warning));
+                    String::new()
+                }
+                None => String::new(),
+            };
             form_ctx.write().set_field_value("node", node.into());
             // Prefill the target VMID with the target cluster's next free id. Reseed while the
             // field is empty or still holds the previously auto-seeded id (so switching targets
@@ -348,7 +353,6 @@ impl PdmMigrateWindow {
         let detail_mode = form_ctx.read().get_field_checked("detailed-mode");
         let mut uses_local_disks = false;
         let mut uses_local_resources = false;
-        let mut warnings = Vec::new();
         let mut running = false;
         let target_node = form_ctx.read().get_field_text("node");
         let target_node = if target_node.is_empty() {
@@ -357,21 +361,18 @@ impl PdmMigrateWindow {
             Some(target_node)
         };
         if same_remote {
-            if let Some(preconditions) = preconditions {
+            if let Some(Err(warning)) = &preconditions {
+                warnings.push(warning_row(warning.clone()));
+            }
+            if let Some(Ok(preconditions)) = preconditions {
                 running = preconditions.running;
                 for disk in preconditions.local_disks {
                     uses_local_disks = true;
-                    warnings.push(
-                        Row::new()
-                            .gap(2)
-                            .with_child(Fa::from(Status::Warning))
-                            .with_child(tr!(
-                                "Migration with local disk might take long: {0} ({1})",
-                                disk.volid,
-                                HumanByte::from(disk.size as u64)
-                            ))
-                            .into(),
-                    );
+                    warnings.push(warning_row(tr!(
+                        "Migration with local disk might take long: {0} ({1})",
+                        disk.volid,
+                        HumanByte::from(disk.size as u64)
+                    )));
                 }
 
                 for resource in preconditions.local_resources {
@@ -558,6 +559,14 @@ impl PdmMigrateWindow {
     }
 }
 
+fn warning_row(text: String) -> Html {
+    Row::new()
+        .gap(2)
+        .with_child(Fa::from(Status::Warning))
+        .with_child(text)
+        .into()
+}
+
 impl Component for PdmMigrateWindow {
     type Message = Msg;
     type Properties = MigrateWindow;
@@ -631,10 +640,10 @@ impl Component for PdmMigrateWindow {
                 true
             }
             Msg::PreconditionResult(res) => {
-                match res {
-                    Ok(preconditions) => self.preconditions = Some(preconditions),
-                    Err(err) => log::warn!("could not get preconditions: {err}"),
-                }
+                self.preconditions =
+                    Some(res.map_err(|err| {
+                        tr!("Could not check the migration preconditions: {0}", err)
+                    }));
                 true
             }
             Msg::EndpointChange(endpoint) => {
@@ -659,16 +668,17 @@ impl Component for PdmMigrateWindow {
                 self.last_seeded = Some(id);
                 false
             }
-            Msg::NodenameResult(result) => match result {
-                Ok(nodename) => {
-                    self.target_node = Some(nodename.into());
-                    true
-                }
-                Err(err) => {
-                    log::error!("could not extract nodename from endpoint: {err}");
-                    false
-                }
-            },
+            Msg::NodenameResult(result) => {
+                self.target_node = Some(match result {
+                    Ok(Some(node)) => Ok(node.into()),
+                    Ok(None) => Err(tr!("Could not determine the node of the target endpoint.")),
+                    Err(err) => Err(tr!(
+                        "Could not determine the node of the target endpoint: {0}",
+                        err
+                    )),
+                });
+                true
+            }
         }
     }
 
