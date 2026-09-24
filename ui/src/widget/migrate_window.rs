@@ -350,7 +350,7 @@ impl PdmMigrateWindow {
                 }
             }
         }
-        let detail_mode = form_ctx.read().get_field_checked("detailed-mode");
+        let detail_mode = !same_remote && form_ctx.read().get_field_checked("detailed-mode");
         let mut uses_local_disks = false;
         let mut uses_local_resources = false;
         let mut running = false;
@@ -416,6 +416,9 @@ impl PdmMigrateWindow {
                             form_ctx
                                 .write()
                                 .set_field_value("node", String::new().into());
+                            form_ctx
+                                .write()
+                                .set_field_value("detailed-mode", false.into());
                             link.send_message(Msg::RemoteChange(new_remote));
                         }
                     })
@@ -536,8 +539,8 @@ impl PdmMigrateWindow {
                 .key(format!("network-{target_remote}"))
                 .name("target_network")
                 .node(target_node.clone())
-                .disabled(detail_mode)
-                .required(!detail_mode),
+                .disabled(same_remote || detail_mode)
+                .required(!same_remote && !detail_mode),
         );
         input.add_large_field(
             false,
