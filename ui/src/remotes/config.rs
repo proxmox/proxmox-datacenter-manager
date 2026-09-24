@@ -254,7 +254,10 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .selection
                 .selected_key()
                 .map(|key| self.create_edit_dialog(ctx, key)),
-            ViewState::Remove => Some(self.create_remove_remote_dialog(ctx)),
+            ViewState::Remove => self
+                .selection
+                .selected_key()
+                .map(|key| self.create_remove_remote_dialog(ctx, key)),
             ViewState::CheckCertificate => self.selection.selected_key().and_then(|key| {
                 self.store
                     .read()
@@ -327,11 +330,11 @@ impl PbsRemoteConfigPanel {
             .into()
     }
 
-    fn create_remove_remote_dialog(&self, ctx: &LoadableComponentContext<Self>) -> Html {
+    fn create_remove_remote_dialog(&self, ctx: &LoadableComponentContext<Self>, key: Key) -> Html {
         let link = ctx.link().clone();
         let close = link.change_view_callback(|_| None);
 
-        RemoveRemote::new()
+        RemoveRemote::new(key.to_string())
             .on_dismiss(close.clone())
             .on_confirm(Callback::from(move |v| {
                 link.send_message(Msg::RemoveItem(v));

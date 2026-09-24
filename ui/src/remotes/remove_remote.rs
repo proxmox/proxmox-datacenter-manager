@@ -13,6 +13,9 @@ use pwt_macros::builder;
 #[derive(PartialEq, Properties)]
 #[builder]
 pub struct RemoveRemote {
+    /// The ID of the remote to remove.
+    remote: AttrValue,
+
     /// A callback for an action that needs to be confirmed by the user.
     #[prop_or_default]
     #[builder_cb(IntoEventCallback, into_event_callback, bool)]
@@ -24,15 +27,11 @@ pub struct RemoveRemote {
     pub on_dismiss: Option<Callback<()>>,
 }
 
-impl Default for RemoveRemote {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl RemoveRemote {
-    pub fn new() -> Self {
-        yew::props!(Self {})
+    pub fn new(remote: impl Into<AttrValue>) -> Self {
+        yew::props!(Self {
+            remote: remote.into()
+        })
     }
 }
 
@@ -72,7 +71,10 @@ impl Component for PdmRemoveRemote {
 
         let content = Column::new()
             .gap(2)
-            .with_child(tr!("Are you sure you want to remove this remote?"))
+            .with_child(tr!(
+                "Are you sure you want to remove remote '{0}'?",
+                props.remote
+            ))
             .with_child(
                 Checkbox::new()
                     .box_label(tr!("Keep the API token on the remote"))
