@@ -110,8 +110,8 @@ impl From<PveTree> for VNode {
 pub enum ViewState {
     Confirm(Action, String), // ID
     /// Open the migration dialog for the given guest, carrying its current node so the
-    /// target-node selector can grey out (and reject) that entry.
-    MigrateWindow(GuestInfo, String),
+    /// target-node selector can grey out (and reject) that entry, then its name for the title.
+    MigrateWindow(GuestInfo, String, String),
 }
 
 pub enum Msg {
@@ -533,8 +533,8 @@ impl LoadableComponent for PveTreeComp {
                         .into(),
                 )
             }
-            ViewState::MigrateWindow(guest_info, source_node) => Some(
-                MigrateWindow::new(props.remote.clone(), *guest_info)
+            ViewState::MigrateWindow(guest_info, source_node, name) => Some(
+                MigrateWindow::new(props.remote.clone(), *guest_info, name.clone())
                     .source_node(AttrValue::from(source_node.clone()))
                     .on_close(ctx.link().change_view_callback(|_| None))
                     .on_submit({
@@ -702,6 +702,12 @@ fn columns(
                     }))
                     .with_optional_child(guest_info.and_then(|(guest_info, _, _)| {
                         let source_node = node.clone()?;
+                        let name = match entry {
+                            PveTreeNode::Resource(resource) => {
+                                resource.as_resource_view().name().to_string()
+                            }
+                            PveTreeNode::Root => String::new(),
+                        };
                         Some(
                             Tooltip::new(
                                 ActionIcon::new("fa fa-fw fa-paper-plane-o")
@@ -712,6 +718,7 @@ fn columns(
                                             link.change_view(Some(ViewState::MigrateWindow(
                                                 guest_info,
                                                 source_node.clone(),
+                                                name.clone(),
                                             )))
                                         }
                                     }),

@@ -196,8 +196,8 @@ pub enum ViewState {
     /// Confirm an action on the guest with the given key and remote. The remote is kept here, as
     /// the question names it even if the guest left the list meanwhile.
     Confirm(Action, Key, String),
-    /// Open the migration dialog for the given (remote, source-node, guest).
-    Migrate(String, String, GuestInfo),
+    /// Open the migration dialog for the given (remote, source-node, guest, guest name).
+    Migrate(String, String, GuestInfo, String),
     Snapshots(String, GuestInfo, String),
 }
 
@@ -555,8 +555,8 @@ impl LoadableComponent for GuestPanelComp {
                         .into(),
                 )
             }
-            ViewState::Migrate(remote, source_node, guest_info) => Some(
-                MigrateWindow::new(remote.clone(), *guest_info)
+            ViewState::Migrate(remote, source_node, guest_info, name) => Some(
+                MigrateWindow::new(remote.clone(), *guest_info, name.clone())
                     .source_node(AttrValue::from(source_node.clone()))
                     .on_close(ctx.link().change_view_callback(|_| None))
                     .on_submit({
@@ -807,6 +807,7 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
         .with_optional_child((!template).then(|| {
             let remote = remote.clone();
             let node = node.clone();
+            let name = entry.resource.name().to_string();
             Tooltip::new(
                 ActionIcon::new("fa fa-fw fa-paper-plane-o")
                     .aria_label(tr!("Migrate"))
@@ -817,6 +818,7 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
                                 remote.clone(),
                                 node.clone(),
                                 guest_info,
+                                name.clone(),
                             )))
                         }
                     }),

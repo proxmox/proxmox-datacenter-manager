@@ -42,6 +42,9 @@ pub struct MigrateWindow {
     /// The guest Info
     pub guest_info: GuestInfo,
 
+    /// The name of the guest, empty if not known.
+    pub name: AttrValue,
+
     /// The node the guest currently runs on. Threaded through to the target-node selector for
     /// intra-cluster migrations so it hides the guest's current node from the target list.
     #[builder(IntoPropValue, into_prop_value)]
@@ -62,10 +65,15 @@ pub struct MigrateWindow {
 }
 
 impl MigrateWindow {
-    pub fn new(remote: impl Into<AttrValue>, guest_info: GuestInfo) -> Self {
+    pub fn new(
+        remote: impl Into<AttrValue>,
+        guest_info: GuestInfo,
+        name: impl Into<AttrValue>,
+    ) -> Self {
         yew::props!(Self {
             remote: remote.into(),
             guest_info,
+            name: name.into(),
         })
     }
 }
@@ -689,7 +697,17 @@ impl Component for PdmMigrateWindow {
         let props = ctx.props();
         let guest_info = props.guest_info;
         let remote = props.remote.clone();
-        EditWindow::new(tr!("Migrate"))
+        let title = if props.name.is_empty() {
+            tr!("Migrate - {0} on {1}", guest_info.vmid, remote)
+        } else {
+            tr!(
+                "Migrate - {0} ({1}) on {2}",
+                props.name,
+                guest_info.vmid,
+                remote
+            )
+        };
+        EditWindow::new(title)
             .edit(false)
             .submit_text(tr!("Migrate"))
             .on_close(props.on_close.clone())
