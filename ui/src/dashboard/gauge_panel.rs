@@ -74,19 +74,16 @@ pub fn create_gauge_panel(
     let status = status.read();
     let conf = PanelConfig::new(resource_type);
 
-    let suffix = match remote_type {
-        Some(RemoteType::Pve) => " - Virtual Environment",
-        Some(RemoteType::Pbs) => " - Backup Server",
-        None => "",
+    let title = match remote_type {
+        Some(RemoteType::Pve) => tr!("{0} - Virtual Environment", &conf.title),
+        Some(RemoteType::Pbs) => tr!("{0} - Backup Server", &conf.title),
+        None => conf.title.clone(),
     };
 
     let is_loading = !status.has_data();
 
     Panel::new()
-        .title(create_title_with_icon(
-            conf.icon,
-            format!("{}{suffix}", conf.title),
-        ))
+        .title(create_title_with_icon(conf.icon, title))
         .border(true)
         .with_optional_child(status.data.as_ref().map(|data| {
             let (cpu, mem, storage) = match remote_type {

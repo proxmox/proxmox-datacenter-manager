@@ -541,14 +541,14 @@ impl Component for ViewComp {
                         Row::new()
                             .gap(2)
                             .with_child(
-                                Button::new("Add PVE Remote")
+                                Button::new(tr!("Add PVE Remote"))
                                     .class(css::ColorScheme::Primary)
                                     .on_activate(
                                         link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pve))),
                                     ),
                             )
                             .with_child(
-                                Button::new("Add PBS Remote")
+                                Button::new(tr!("Add PBS Remote"))
                                     .class(css::ColorScheme::Primary)
                                     .on_activate(
                                         link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pbs))),

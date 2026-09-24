@@ -190,10 +190,10 @@ fn columns(
         };
 
         let text = match state {
-            RemoteSubscriptionState::None => "None",
-            RemoteSubscriptionState::Unknown => "Unknown",
-            RemoteSubscriptionState::Mixed => "Mixed",
-            RemoteSubscriptionState::Active => "Active",
+            RemoteSubscriptionState::None => tr!("None"),
+            RemoteSubscriptionState::Unknown => tr!("Unknown"),
+            RemoteSubscriptionState::Mixed => tr!("Mixed"),
+            RemoteSubscriptionState::Active => tr!("Active"),
         };
 
         Row::new()

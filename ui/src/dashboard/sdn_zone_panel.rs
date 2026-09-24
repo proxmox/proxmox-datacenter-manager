@@ -126,9 +126,13 @@ fn create_list_tile(
         StatusRow::All(count) => (status_row.icon(), None, count),
     };
 
-    let name = status
-        .map(|status| status.to_string())
-        .unwrap_or_else(|| "All".to_string());
+    let name = match status {
+        Some(SdnStatus::Available) => tr!("Available"),
+        Some(SdnStatus::Error) => tr!("Error"),
+        Some(SdnStatus::Pending) => tr!("Pending"),
+        Some(SdnStatus::Unknown) => tr!("Unknown"),
+        None => tr!("All"),
+    };
 
     Some(
         ListTile::new()
