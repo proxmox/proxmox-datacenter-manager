@@ -9,7 +9,7 @@ use yew::{
 use proxmox_client::ApiResponseData;
 use proxmox_human_byte::HumanByte;
 use proxmox_yew_comp::{EditWindow, Status};
-use pwt::AsyncPool;
+use pwt::AsyncAbortGuard;
 use pwt::css;
 use pwt::prelude::*;
 use pwt::widget::{
@@ -85,11 +85,16 @@ pub enum Msg {
 
 pub struct PdmMigrateWindow {
     target_remote: AttrValue,
-    _async_pool: AsyncPool,
     preconditions: Option<QemuMigratePreconditions>,
+    /// Aborts the precondition query for a previously selected target node.
+    precondition_guard: Option<AsyncAbortGuard>,
     target_node: Option<AttrValue>,
+    /// Aborts the node name lookup for a previously selected target endpoint.
+    target_node_guard: Option<AsyncAbortGuard>,
     /// Next free VMID on the (external) target cluster, used to prefill the target VMID field.
     target_nextid: Option<u32>,
+    /// Aborts the next free VMID lookup for a previously selected target remote.
+    nextid_guard: Option<AsyncAbortGuard>,
     /// The VMID last auto-seeded into the field; distinguishes a prefill from a manual override.
     last_seeded: Option<u32>,
 }
@@ -407,6 +412,9 @@ impl PdmMigrateWindow {
                             form_ctx
                                 .write()
                                 .set_field_value("target-endpoint", String::new().into());
+                            form_ctx
+                                .write()
+                                .set_field_value("node", String::new().into());
                             link.send_message(Msg::RemoteChange(new_remote));
                         }
                     })
@@ -557,10 +565,12 @@ impl Component for PdmMigrateWindow {
     fn create(ctx: &yew::Context<Self>) -> Self {
         Self {
             target_remote: ctx.props().remote.clone(),
-            _async_pool: AsyncPool::new(),
             preconditions: None,
+            precondition_guard: None,
             target_node: None,
+            target_node_guard: None,
             target_nextid: None,
+            nextid_guard: None,
             last_seeded: None,
         }
     }
@@ -572,18 +582,24 @@ impl Component for PdmMigrateWindow {
                 let changed = self.target_remote != remote;
                 self.target_remote = remote.clone().into();
                 if changed {
+                    // the target node and its preconditions belong to the previous remote
+                    self.target_node = None;
+                    self.target_node_guard = None;
+                    self.preconditions = None;
+                    self.precondition_guard = None;
                     // stale until refetched; only external migrations get a prefilled VMID
                     self.target_nextid = None;
+                    self.nextid_guard = None;
                     if remote != props.remote.as_str() {
-                        self._async_pool
-                            .send_future(ctx.link().clone(), async move {
-                                // endpoint-agnostic: nextid is cluster-wide
-                                let res = crate::pdm_client()
-                                    .pve_cluster_nextid(&remote, None)
-                                    .await
-                                    .ok();
-                                Msg::NextidResult(res)
-                            });
+                        let link = ctx.link().clone();
+                        self.nextid_guard = Some(AsyncAbortGuard::spawn(async move {
+                            // endpoint-agnostic: nextid is cluster-wide
+                            let res = crate::pdm_client()
+                                .pve_cluster_nextid(&remote, None)
+                                .await
+                                .ok();
+                            link.send_message(Msg::NextidResult(res));
+                        }));
                     }
                 }
                 changed
@@ -595,21 +611,24 @@ impl Component for PdmMigrateWindow {
                 true
             }
             Msg::LoadPreconditions(target) => {
-                if props.guest_info.guest_type == GuestType::Lxc {
-                    return false;
+                self.preconditions = None;
+                self.precondition_guard = None;
+                // the hidden node field of a remote migration carries a node of the target remote
+                let same_remote = self.target_remote == props.remote;
+                if props.guest_info.guest_type == GuestType::Lxc || !same_remote {
+                    return true;
                 }
                 if let Some(target) = target {
                     let remote = props.remote.to_string();
                     let guest_info = props.guest_info;
                     let target = target.to_string();
-                    self._async_pool
-                        .send_future(ctx.link().clone(), async move {
-                            let res = Self::load_preconditions(remote, guest_info, target).await;
-                            Msg::PreconditionResult(res)
-                        });
+                    let link = ctx.link().clone();
+                    self.precondition_guard = Some(AsyncAbortGuard::spawn(async move {
+                        let res = Self::load_preconditions(remote, guest_info, target).await;
+                        link.send_message(Msg::PreconditionResult(res));
+                    }));
                 }
-
-                false
+                true
             }
             Msg::PreconditionResult(res) => {
                 match res {
@@ -619,13 +638,18 @@ impl Component for PdmMigrateWindow {
                 true
             }
             Msg::EndpointChange(endpoint) => {
-                let remote = self.target_remote.clone();
-                self._async_pool
-                    .send_future(ctx.link().clone(), async move {
+                self.target_node = None;
+                self.target_node_guard = None;
+                // an empty endpoint selects one automatically, so the node is not known upfront
+                if !endpoint.is_empty() {
+                    let remote = self.target_remote.clone();
+                    let link = ctx.link().clone();
+                    self.target_node_guard = Some(AsyncAbortGuard::spawn(async move {
                         let res = Self::get_nodename(remote, endpoint.into()).await;
-                        Msg::NodenameResult(res)
-                    });
-                false
+                        link.send_message(Msg::NodenameResult(res));
+                    }));
+                }
+                true
             }
             Msg::NextidResult(nextid) => {
                 self.target_nextid = nextid;
