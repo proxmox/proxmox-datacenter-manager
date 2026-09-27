@@ -8,7 +8,7 @@ use yew::{
 
 use proxmox_yew_comp::Status;
 use pwt::prelude::*;
-use pwt::widget::{Button, Column, Container, Dialog, Fa, Panel, Row};
+use pwt::widget::{Button, Column, Container, Dialog, Fa, Panel, Row, error_message};
 use pwt::{
     css::{AlignItems, FlexFit, JustifyContent, TextAlign},
     state::SharedState,
@@ -140,6 +140,11 @@ pub fn create_subscriptions_dialog(
     on_refresh: Callback<MouseEvent>,
 ) -> Dialog {
     let loading = !subs.read().has_data();
+    let error = subs
+        .read()
+        .error
+        .as_ref()
+        .map(|err| error_message(&err.to_string()));
     let subs = subs.read().data.clone();
     let subs = subs.unwrap_or_default();
     Dialog::new(tr!("Your Subscriptions"))
@@ -150,6 +155,7 @@ pub fn create_subscriptions_dialog(
         .min_width(200)
         .min_height(200)
         .with_child(SubscriptionsList::new(subs))
+        .with_optional_child(error)
         .on_close(on_dialog_close)
 }
 
@@ -164,12 +170,18 @@ pub fn create_subscription_panel(
         .with_child(tr!("Remote Subscription Status"))
         .into();
 
+    let subs = subs.read();
     let mut panel = Panel::new()
         .title(title)
         .border(true)
-        .with_child(SubscriptionInfo::new(subs.read().data.clone()));
+        .with_child(SubscriptionInfo::new(subs.data.clone()))
+        .with_optional_child(
+            subs.error
+                .as_ref()
+                .map(|err| error_message(&err.to_string())),
+        );
 
-    if subs.read().data.is_some() {
+    if subs.data.is_some() {
         panel.add_tool(Button::new(tr!("Details")).onclick(on_details_clicked));
     }
 

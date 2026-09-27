@@ -9,7 +9,7 @@ use proxmox_yew_comp::Status;
 use pwt::css::{self, TextAlign};
 use pwt::prelude::*;
 use pwt::state::SharedState;
-use pwt::widget::{Container, Fa, List, ListTile, Panel};
+use pwt::widget::{Container, Fa, List, ListTile, Panel, error_message};
 
 use crate::LoadResult;
 use crate::dashboard::create_title_with_icon;
@@ -163,8 +163,8 @@ fn create_pbs_datastores_status_search_term(search_term: Option<(&str, &str)>) -
 pub fn create_pbs_datastores_panel(
     status: SharedState<LoadResult<ResourcesStatus, Error>>,
 ) -> Panel {
+    let status = status.read();
     let pbs_datastores = status
-        .read()
         .data
         .as_ref()
         .map(|status| status.pbs_datastores.clone());
@@ -176,4 +176,10 @@ pub fn create_pbs_datastores_panel(
         ))
         .border(true)
         .with_child(PbsDatastoresPanel::new(pbs_datastores))
+        .with_optional_child(
+            status
+                .error
+                .as_ref()
+                .map(|err| error_message(&err.to_string())),
+        )
 }

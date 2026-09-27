@@ -8,7 +8,7 @@ use pwt::{
     css::{self, FontColor, TextAlign},
     prelude::*,
     state::SharedState,
-    widget::{Container, Fa, List, ListTile, Panel},
+    widget::{Container, Fa, List, ListTile, Panel, error_message},
 };
 use yew::{
     Properties,
@@ -173,13 +173,16 @@ fn create_sdn_zone_search_term(status: Option<SdnStatus>) -> Search {
 }
 
 pub fn create_sdn_panel(status: SharedState<LoadResult<ResourcesStatus, Error>>) -> Panel {
-    let sdn_zones_status = status
-        .read()
-        .data
-        .as_ref()
-        .map(|status| status.sdn_zones.clone());
+    let status = status.read();
+    let sdn_zones_status = status.data.as_ref().map(|status| status.sdn_zones.clone());
 
     Panel::new()
         .title(create_title_with_icon("sdn", tr!("SDN Zones")))
         .with_child(SdnZonePanel::new(sdn_zones_status))
+        .with_optional_child(
+            status
+                .error
+                .as_ref()
+                .map(|err| error_message(&err.to_string())),
+        )
 }
