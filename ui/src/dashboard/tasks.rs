@@ -35,7 +35,6 @@ struct TaskSummaryItem {
     error_count: u64,
     warning_count: u64,
     ok_count: u64,
-    unknown_count: u64,
 }
 
 impl TaskSummaryItem {
@@ -45,7 +44,6 @@ impl TaskSummaryItem {
             error_count: 0,
             warning_count: 0,
             ok_count: 0,
-            unknown_count: 0,
         }
     }
 }
@@ -114,7 +112,6 @@ fn extract_task_summary(data: &TaskStatistics) -> Vec<TaskSummaryItem> {
         entry.ok_count += count.ok;
         entry.warning_count += count.warning;
         entry.error_count += count.error;
-        entry.unknown_count += count.unknown;
     }
 
     map.into_values().collect()
@@ -131,7 +128,6 @@ fn extract_task_summary_remote(data: &TaskStatistics, limit: u32) -> Vec<TaskSum
         entry.ok_count += count.ok;
         entry.warning_count += count.warning;
         entry.error_count += count.error;
-        entry.unknown_count += count.unknown;
     }
 
     let mut list: Vec<TaskSummaryItem> = map.into_values().collect();
