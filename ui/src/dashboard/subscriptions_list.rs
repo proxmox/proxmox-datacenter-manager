@@ -91,14 +91,14 @@ impl PdmSubscriptionsList {
             match remote.node_status {
                 Some(node_status) if node_status.len() == 1 => {
                     let (node_name, info) = node_status.into_iter().next().unwrap();
-                    if let Some(info) = info {
-                        root.append(SubscriptionTreeEntry::Node(NodeEntry {
-                            remote: remote.remote.clone(),
-                            name: node_name.clone(),
-                            level: info.level,
-                            standalone: true,
-                        }));
-                    }
+                    root.append(SubscriptionTreeEntry::Node(NodeEntry {
+                        remote: remote.remote.clone(),
+                        name: node_name.clone(),
+                        level: info
+                            .as_ref()
+                            .map_or(SubscriptionLevel::Unknown, |info| info.level),
+                        standalone: true,
+                    }));
                     continue;
                 }
                 _ => {
@@ -114,14 +114,14 @@ impl PdmSubscriptionsList {
                         }
 
                         for (node_name, info) in node_status {
-                            if let Some(info) = info {
-                                remote_node.append(SubscriptionTreeEntry::Node(NodeEntry {
-                                    remote: remote.remote.clone(),
-                                    name: node_name.clone(),
-                                    level: info.level,
-                                    standalone: false,
-                                }));
-                            }
+                            remote_node.append(SubscriptionTreeEntry::Node(NodeEntry {
+                                remote: remote.remote.clone(),
+                                name: node_name.clone(),
+                                level: info
+                                    .as_ref()
+                                    .map_or(SubscriptionLevel::Unknown, |info| info.level),
+                                standalone: false,
+                            }));
                         }
                     }
                 }
