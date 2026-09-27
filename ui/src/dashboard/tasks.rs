@@ -135,7 +135,12 @@ fn extract_task_summary_remote(data: &TaskStatistics, limit: u32) -> Vec<TaskSum
     }
 
     let mut list: Vec<TaskSummaryItem> = map.into_values().collect();
-    list.sort_by(|a, b| b.error_count.cmp(&a.error_count));
+    list.sort_by(|a, b| {
+        b.error_count
+            .cmp(&a.error_count)
+            .then_with(|| b.warning_count.cmp(&a.warning_count))
+            .then_with(|| a.group.cmp(&b.group))
+    });
 
     list.into_iter().take(limit as usize).collect()
 }
@@ -335,4 +340,40 @@ pub fn get_task_options(last_hours: Option<u32>) -> (u32, i64) {
     let hours = last_hours.unwrap_or(DEFAULT_TASK_SUMMARY_HOURS);
     let since = (Date::now() / 1000.0) as i64 - (hours * 60 * 60) as i64;
     (hours, since)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use pdm_api_types::{TaskCount, TaskStatistics};
+
+    use super::extract_task_summary_remote;
+
+    #[test]
+    fn top_remotes_order() {
+        let count = |error, warning| TaskCount {
+            ok: 1,
+            warning,
+            error,
+            unknown: 0,
+        };
+        let by_remote = HashMap::from([
+            ("e".to_string(), count(0, 0)),
+            ("d".to_string(), count(0, 0)),
+            ("c".to_string(), count(0, 2)),
+            ("b".to_string(), count(1, 0)),
+            ("a".to_string(), count(0, 0)),
+        ]);
+        let statistics = TaskStatistics {
+            by_type: HashMap::new(),
+            by_remote,
+        };
+
+        let remotes: Vec<_> = extract_task_summary_remote(&statistics, 4)
+            .into_iter()
+            .map(|item| item.group.to_title())
+            .collect();
+        assert_eq!(remotes, ["b", "c", "a", "d"]);
+    }
 }
