@@ -191,6 +191,8 @@ impl Component for PdmResourceTree {
                     .and_then(|(context, _)| context.name);
 
                 if !props.search_only || !search_term.is_empty() {
+                    // a load still running is for a previous search or remote list, abort it
+                    self.async_pool = AsyncPool::new();
                     let async_pool = self.async_pool.clone();
                     self._load_timeout = Some(Timeout::new(INPUT_BUFFER_MS, move || {
                         async_pool.send_future(link, async move {
@@ -284,11 +286,16 @@ impl Component for PdmResourceTree {
                 None => true,
             };
         }
-        if needs_reload || redraw_request {
+        // A refresh of the same search waits for a running load instead of replacing it, so that a
+        // slow load cannot be restarted forever.
+        let refresh = redraw_request && !self.loading;
+        if needs_reload || refresh {
             if !props.search_only || !props.search_term.is_empty() {
                 ctx.link().clone().send_message(Msg::Load);
             } else if props.search_term.is_empty() {
-                // clear grid
+                // clear grid, and drop pending or running loads that could fill it again
+                self._load_timeout = None;
+                self.async_pool = AsyncPool::new();
                 ctx.link()
                     .clone()
                     .send_message(Msg::LoadResult(Ok(Vec::new())));
