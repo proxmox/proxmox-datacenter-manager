@@ -28,6 +28,7 @@ use pwt::{state::Store, tr, widget::Dialog};
 use pbs_api_types::TaskListItem;
 use pdm_api_types::{RemoteUpid, TaskFilters, TaskStateType};
 
+use crate::dashboard::view::ViewContext;
 use crate::tasks::{TaskWorkerType, format_optional_remote_upid};
 
 #[derive(PartialEq, Properties)]
@@ -79,6 +80,7 @@ impl PdmFilteredTasks {
         since: i64,
         status: TaskStatusClass,
         grouping: TaskWorkerType,
+        view: Option<AttrValue>,
     ) -> Result<Vec<TaskListItem>, Error> {
         // TODO replace with pdm client call
         let status = match status {
@@ -112,6 +114,10 @@ impl PdmFilteredTasks {
             params["remote"] = serde_json::Value::String(remote);
         }
 
+        if let Some(view) = view {
+            params["view"] = view.to_string().into();
+        }
+
         http_get("/remotes/tasks/list", Some(params)).await
     }
 }
@@ -125,10 +131,14 @@ impl Component for PdmFilteredTasks {
         let since = props.since;
         let grouping = props.grouping.clone();
         let status = props.task_status;
+        let view = ctx
+            .link()
+            .context::<ViewContext>(Callback::from(|_| {}))
+            .and_then(|(context, _)| context.name);
         let link = ctx.link().clone();
         let _async_pool = AsyncPool::new();
         _async_pool.send_future(link, async move {
-            let res = Self::load(since, status, grouping).await;
+            let res = Self::load(since, status, grouping, view).await;
             Msg::LoadFinished(res)
         });
         Self {
