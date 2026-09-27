@@ -71,6 +71,7 @@ pub struct PdmDashboardStatusRow {
 
     async_pool: AsyncPool,
     subscription_info: LoadResult<PdmSubscriptionInfo, Error>,
+    subscription_loading: bool,
 }
 
 impl PdmDashboardStatusRow {
@@ -86,11 +87,16 @@ impl PdmDashboardStatusRow {
         _interval
     }
 
-    fn load_subscription(&self, ctx: &yew::Context<Self>) {
+    fn load_subscription(&mut self, ctx: &yew::Context<Self>) {
         // only load the subscription info here in custom views
         if ctx.props().editing_state.is_none() {
             return;
         }
+        // do not pile up requests when one takes longer than the reload interval
+        if self.subscription_loading {
+            return;
+        }
+        self.subscription_loading = true;
         self.async_pool.send_future(ctx.link().clone(), async move {
             let res = proxmox_yew_comp::http_get("/nodes/localhost/subscription", None).await;
             Msg::SubscriptionInfoLoaded(res)
@@ -103,12 +109,13 @@ impl Component for PdmDashboardStatusRow {
     type Properties = DashboardStatusRow;
 
     fn create(ctx: &yew::Context<Self>) -> Self {
-        let this = Self {
+        let mut this = Self {
             _interval: Self::create_interval(ctx),
             loading: false,
             edit: false,
             async_pool: AsyncPool::new(),
             subscription_info: LoadResult::new(),
+            subscription_loading: false,
         };
         this.load_subscription(ctx);
         this
@@ -131,6 +138,7 @@ impl Component for PdmDashboardStatusRow {
                 true
             }
             Msg::SubscriptionInfoLoaded(res) => {
+                self.subscription_loading = false;
                 self.subscription_info.update(res);
                 true
             }

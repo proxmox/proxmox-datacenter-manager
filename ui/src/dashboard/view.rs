@@ -9,7 +9,6 @@ use yew::virtual_dom::{VComp, VNode};
 
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::{Status, http_get, http_put};
-use pwt::AsyncPool;
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::StorageLocation;
@@ -17,6 +16,7 @@ use pwt::state::{PersistentState, SharedState, SharedStateObserver};
 use pwt::widget::container::span;
 use pwt::widget::{Button, Fa, Panel, Row};
 use pwt::widget::{Column, Container, Progress, error_message, form::FormContext};
+use pwt::{AsyncAbortGuard, AsyncPool};
 
 use crate::dashboard::refresh_config_edit::{
     DEFAULT_MAX_AGE_S, DEFAULT_REFRESH_INTERVAL_S, FORCE_RELOAD_MAX_AGE_S, INITIAL_MAX_AGE_S,
@@ -112,6 +112,8 @@ struct ViewComp {
     refresh_config: PersistentState<RefreshConfig>,
 
     async_pool: AsyncPool,
+    // replaced by every refresh to abort the running one, so stale data cannot overwrite newer data
+    load_guard: Option<AsyncAbortGuard>,
     loading: bool,
     load_finished_time: Option<f64>,
     show_config_window: bool,
@@ -209,10 +211,10 @@ impl ViewComp {
         } else {
             INITIAL_MAX_AGE_S
         };
-        self.do_reload(ctx, max_age)
+        self.do_reload(ctx, max_age, false)
     }
 
-    fn do_reload(&mut self, ctx: &yew::Context<Self>, max_age: u64) {
+    fn do_reload(&mut self, ctx: &yew::Context<Self>, max_age: u64, force_subscriptions: bool) {
         self.render_args.redraw_controller.redraw_request();
         if let Some(data) = self.template.data.as_ref() {
             let link = ctx.link().clone();
@@ -221,7 +223,7 @@ impl ViewComp {
 
             self.loading = true;
             let view = ctx.props().view.clone();
-            self.async_pool.spawn(async move {
+            self.load_guard = Some(AsyncAbortGuard::spawn(async move {
                 let add_view_filter = |params: &mut Value| {
                     if let Some(view) = &view {
                         params["view"] = view.to_string().into();
@@ -263,7 +265,7 @@ impl ViewComp {
 
                 let subs_future = async {
                     if required.subscriptions {
-                        let res = load_subscriptions(view.as_deref(), false).await;
+                        let res = load_subscriptions(view.as_deref(), force_subscriptions).await;
                         link.send_message(Msg::LoadingResult(LoadingResult::SubscriptionInfo(res)));
                     }
                 };
@@ -290,7 +292,7 @@ impl ViewComp {
                     location_future
                 );
                 link.send_message(Msg::LoadingResult(LoadingResult::All));
-            });
+            }));
         } else {
             ctx.link()
                 .send_message(Msg::LoadingResult(LoadingResult::All));
@@ -396,6 +398,7 @@ impl Component for ViewComp {
         Self {
             template: LoadResult::new(),
             async_pool,
+            load_guard: None,
 
             refresh_config,
             load_finished_time: None,
@@ -457,8 +460,9 @@ impl Component for ViewComp {
             }
             Msg::Reload(force) => {
                 if force {
-                    self.do_reload(ctx, FORCE_RELOAD_MAX_AGE_S);
-                } else {
+                    self.do_reload(ctx, FORCE_RELOAD_MAX_AGE_S, false);
+                } else if !self.loading {
+                    // with a slow backend, periodic refreshes would otherwise pile up
                     self.reload(ctx);
                 }
             }
@@ -506,13 +510,10 @@ impl Component for ViewComp {
                 ctx.link().send_message(Msg::Reload(true));
             }
             Msg::ForceSubscriptionUpdate => {
-                let link = ctx.link().clone();
-                let view = ctx.props().view.clone();
                 self.render_args.subscriptions.write().clear();
-                self.async_pool.spawn(async move {
-                    let res = load_subscriptions(view.as_deref(), true).await;
-                    link.send_message(Msg::LoadingResult(LoadingResult::SubscriptionInfo(res)));
-                });
+                // as a refresh, so that it replaces a running one, whose cached subscription state
+                // could otherwise overwrite the result, and periodic ones wait for it
+                self.do_reload(ctx, FORCE_RELOAD_MAX_AGE_S, true);
             }
             Msg::RemoteListUpdate(remote_list) => {
                 let needs_reload = match &self.remote_list {
@@ -558,6 +559,7 @@ impl Component for ViewComp {
 
     fn changed(&mut self, ctx: &Context<Self>, _old_props: &Self::Properties) -> bool {
         self.async_pool = AsyncPool::new();
+        self.load_guard = None;
         self.render_args.subscriptions.write().clear();
         self.load_finished_time = None;
         let view = ctx.props().view.clone();
