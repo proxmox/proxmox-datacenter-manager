@@ -13,7 +13,7 @@ use pwt::AsyncPool;
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::StorageLocation;
-use pwt::state::{PersistentState, SharedState};
+use pwt::state::{PersistentState, SharedState, SharedStateObserver};
 use pwt::widget::container::span;
 use pwt::widget::{Button, Fa, Panel, Row};
 use pwt::widget::{Column, Container, Progress, error_message, form::FormContext};
@@ -102,6 +102,7 @@ pub enum Msg {
     UpdateResult(Result<(), Error>),
     ForceSubscriptionUpdate,
     RemoteListUpdate(RemoteList),
+    EditingState(Vec<EditingMessage>),
 }
 
 struct ViewComp {
@@ -121,6 +122,7 @@ struct ViewComp {
     _remote_list_handle: Option<ContextHandle<RemoteList>>,
 
     editing_state: SharedState<Vec<EditingMessage>>,
+    _editing_observer: SharedStateObserver<Vec<EditingMessage>>,
     update_result: LoadResult<(), Error>,
 }
 
@@ -194,6 +196,13 @@ fn render_widget(
 }
 
 impl ViewComp {
+    fn layout_shows_subscriptions(&self) -> bool {
+        self.template
+            .data
+            .as_ref()
+            .is_some_and(|data| required_api_calls(&data.layout).subscriptions)
+    }
+
     fn reload(&mut self, ctx: &yew::Context<Self>) {
         let max_age = if self.load_finished_time.is_some() {
             self.refresh_config.max_age.unwrap_or(DEFAULT_MAX_AGE_S)
@@ -253,12 +262,10 @@ impl ViewComp {
                 };
 
                 let subs_future = async {
-                    let mut params = json!({
-                        "verbose": true,
-                    });
-                    add_view_filter(&mut params);
-                    let res = http_get("/resources/subscription", Some(params)).await;
-                    link.send_message(Msg::LoadingResult(LoadingResult::SubscriptionInfo(res)));
+                    if required.subscriptions {
+                        let res = load_subscriptions(view.as_deref(), false).await;
+                        link.send_message(Msg::LoadingResult(LoadingResult::SubscriptionInfo(res)));
+                    }
                 };
 
                 let location_future = async {
@@ -296,7 +303,24 @@ struct RequiredApiCalls {
     status: bool,
     top_entities: bool,
     task_statistics: bool,
+    subscriptions: bool,
     locations: bool,
+}
+
+async fn load_subscriptions(
+    view: Option<&str>,
+    force: bool,
+) -> Result<Vec<RemoteSubscriptions>, Error> {
+    let mut params = json!({
+        "verbose": true,
+    });
+    if force {
+        params["max-age"] = 0.into();
+    }
+    if let Some(view) = view {
+        params["view"] = view.into();
+    }
+    http_get("/resources/subscription", Some(params)).await
 }
 
 fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
@@ -314,9 +338,7 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                         | WidgetType::NodeResourceGauge { .. } => {
                             api_calls.status = true;
                         }
-                        WidgetType::Subscription => {
-                            // panel does it itself, it's always required anyway
-                        }
+                        WidgetType::Subscription => api_calls.subscriptions = true,
                         WidgetType::Leaderboard { .. } => api_calls.top_entities = true,
                         WidgetType::TaskSummary { .. } => api_calls.task_statistics = true,
                         WidgetType::ResourceTree => {
@@ -365,6 +387,12 @@ impl Component for ViewComp {
             Msg::ViewTemplateLoaded(load_template(view).await)
         });
 
+        let editing_state = SharedState::new(Vec::new());
+        let _editing_observer =
+            editing_state.add_listener(link.callback(|state: SharedState<Vec<EditingMessage>>| {
+                Msg::EditingState(state.read().clone())
+            }));
+
         Self {
             template: LoadResult::new(),
             async_pool,
@@ -376,7 +404,8 @@ impl Component for ViewComp {
             show_create_wizard: None,
             subscriptions_dialog: false,
 
-            editing_state: SharedState::new(Vec::new()),
+            editing_state,
+            _editing_observer,
             update_result: LoadResult::new(),
 
             remote_list,
@@ -481,14 +510,7 @@ impl Component for ViewComp {
                 let view = ctx.props().view.clone();
                 self.render_args.subscriptions.write().clear();
                 self.async_pool.spawn(async move {
-                    let mut params = json!({
-                        "verbose": true,
-                        "max-age": 0,
-                    });
-                    if let Some(view) = view {
-                        params["view"] = view.to_string().into();
-                    }
-                    let res = http_get("/resources/subscription", Some(params)).await;
+                    let res = load_subscriptions(view.as_deref(), true).await;
                     link.send_message(Msg::LoadingResult(LoadingResult::SubscriptionInfo(res)));
                 });
             }
@@ -504,12 +526,39 @@ impl Component for ViewComp {
                     self.reload(ctx);
                 }
             }
+            Msg::EditingState(messages) => {
+                for message in messages {
+                    match message {
+                        // the layout editor can add a subscription widget to a view that did not
+                        // load it yet
+                        EditingMessage::Start => {
+                            if !self.layout_shows_subscriptions()
+                                && !self.render_args.subscriptions.read().has_data()
+                            {
+                                let view = ctx.props().view.clone();
+                                self.async_pool.send_future(ctx.link().clone(), async move {
+                                    let res = load_subscriptions(view.as_deref(), false).await;
+                                    Msg::LoadingResult(LoadingResult::SubscriptionInfo(res))
+                                });
+                            }
+                        }
+                        EditingMessage::Cancel => {
+                            if !self.layout_shows_subscriptions() {
+                                self.render_args.subscriptions.write().clear();
+                            }
+                        }
+                        EditingMessage::Finish => {}
+                    }
+                }
+                return false;
+            }
         }
         true
     }
 
     fn changed(&mut self, ctx: &Context<Self>, _old_props: &Self::Properties) -> bool {
         self.async_pool = AsyncPool::new();
+        self.render_args.subscriptions.write().clear();
         self.load_finished_time = None;
         let view = ctx.props().view.clone();
         self.async_pool.send_future(ctx.link().clone(), async move {
