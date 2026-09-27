@@ -304,7 +304,7 @@ impl Component for PdmTopNavBar {
                     .with_child(text)
             })
             .with_flex_spacer()
-            .with_child(SearchBox::new())
+            .with_optional_child(props.username.is_some().then(SearchBox::new))
             .with_flex_spacer()
             .with_child(button_group)
             .with_optional_child(dialog)
