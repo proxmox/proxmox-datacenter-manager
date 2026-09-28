@@ -10,10 +10,10 @@ use pbs_api_types::{
 };
 use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::resource::{
-    FailedRemote, NetworkFabricResource, NetworkZoneResource, PBS_DATASTORE_HIGH_USAGE_THRESHOLD,
-    PbsDatastoreResource, PbsNodeResource, PveLxcResource, PveNetworkResource, PveNodeResource,
-    PveQemuResource, PveStorageResource, RemoteInfo, RemoteResources, RemoteStatus, Resource,
-    ResourceType, ResourcesStatus, SdnStatus, TopEntities,
+    AsResourceView, FailedRemote, NetworkFabricResource, NetworkZoneResource,
+    PBS_DATASTORE_HIGH_USAGE_THRESHOLD, PbsDatastoreResource, PbsNodeResource, PveLxcResource,
+    PveNetworkResource, PveNodeResource, PveQemuResource, PveStorageResource, RemoteInfo,
+    RemoteResources, RemoteStatus, Resource, ResourceType, ResourcesStatus, SdnStatus, TopEntities,
 };
 use pdm_api_types::subscription::{
     NodeSubscriptionInfo, RemoteSubscriptionState, RemoteSubscriptions, SubscriptionLevel,
@@ -1531,8 +1531,17 @@ async fn get_location_info(
         let future = async move {
             match crate::location_cache::get_location_info_for_remote(&remote, max_age).await {
                 Ok(Some(info)) => match &view {
-                    Some(view) => filter_location_info(view, &remote_name, info)
-                        .map(|info| (remote_name, info)),
+                    Some(view) => {
+                        // any age will do to tell where the resources are, without asking the remote
+                        let resources = get_cached_resources(&remote_name, i64::MAX as u64)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|cached| cached.resources)
+                            .unwrap_or_default();
+                        filter_location_info(view, &remote_name, info, &resources)
+                            .map(|info| (remote_name, info))
+                    }
                     None => Some((remote_name, info)),
                 },
                 Ok(None) => None,
@@ -1550,13 +1559,31 @@ async fn get_location_info(
     Ok(res.into_iter().flatten().collect())
 }
 
+/// Keeps the nodes that a view includes or that hold a resource it includes, so that a view of
+/// guests shows where they run. Resources of Proxmox Backup Server have no node, so one of them
+/// keeps the locations of its remote.
 fn filter_location_info(
     view: &views::View,
     remote: &str,
     mut info: CachedLocationInfo,
+    resources: &[Resource],
 ) -> Option<CachedLocationInfo> {
-    info.node_locations
-        .retain(|node, _| view.is_node_included(remote, node));
+    let mut nodes = HashSet::new();
+    let mut without_node = false;
+    for resource in resources
+        .iter()
+        .filter(|r| view.resource_matches(remote, r))
+    {
+        match resource.as_resource_view().node() {
+            Some(node) => {
+                nodes.insert(node);
+            }
+            None => without_node = true,
+        }
+    }
+    info.node_locations.retain(|node, _| {
+        without_node || nodes.contains(node.as_str()) || view.is_node_included(remote, node)
+    });
     (!info.node_locations.is_empty()).then_some(info)
 }
 
@@ -1839,11 +1866,38 @@ view: test
             ]),
         };
 
-        let filtered = super::filter_location_info(&view, "a", info.clone()).unwrap();
+        let filtered = super::filter_location_info(&view, "a", info.clone(), &[]).unwrap();
         assert_eq!(filtered.node_locations.len(), 1);
         assert!(filtered.node_locations.contains_key("n1"));
         assert!(!filtered.node_locations.contains_key("n2"));
 
-        assert!(super::filter_location_info(&view, "other", info).is_none());
+        assert!(super::filter_location_info(&view, "other", info.clone(), &[]).is_none());
+
+        // a view without nodes keeps the nodes its resources are on
+        let config = ViewConfigEntry::parse_section_config(
+            "views.cfg",
+            "
+view: storages
+    include exact:resource-type=storage
+",
+        )
+        .unwrap();
+        let ViewConfigEntry::View(config) = config.get("storages").unwrap();
+        let view = View::new(config.clone());
+        let resources = [Resource::PveStorage(PveStorageResource {
+            disk: 1,
+            maxdisk: 2,
+            id: "remote/a/storage/n2/local".into(),
+            storage: "local".into(),
+            node: "n2".into(),
+            status: "available".into(),
+            shared: false,
+        })];
+
+        let filtered = super::filter_location_info(&view, "a", info.clone(), &resources).unwrap();
+        assert_eq!(filtered.node_locations.len(), 1);
+        assert!(filtered.node_locations.contains_key("n2"));
+
+        assert!(super::filter_location_info(&view, "a", info, &[]).is_none());
     }
 }
