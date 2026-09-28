@@ -592,10 +592,6 @@ impl yew::Component for DashboardMapComp {
         let props = ctx.props();
         let loader = self.loader.read();
 
-        if !props.locations.read().has_data() {
-            return loading_column().into();
-        }
-
         let geojson = match &loader.data {
             Some(Ok(geojson)) => Rc::clone(geojson),
             Some(Err(err)) => return error_message(&crate::error_text(err)).into(),
@@ -618,6 +614,16 @@ impl yew::Component for DashboardMapComp {
             );
         if let Some(status) = self.render_status(ctx) {
             map.set_status(status);
+        } else if !props.locations.read().has_data() {
+            // the map itself is ready, only its points are still missing
+            let loading: Html = Row::new()
+                .padding(2)
+                .gap(2)
+                .class(css::AlignItems::Center)
+                .with_child(Container::from_tag("i").class("pwt-loading-icon"))
+                .with_child(tr!("Loading locations..."))
+                .into();
+            map.set_status(loading);
         }
 
         let task = self.shown_task.as_ref().and_then(|upid| {
