@@ -1,9 +1,13 @@
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Error, bail};
 use futures::FutureExt;
-use futures::future::join_all;
+use futures::future::{BoxFuture, Shared, join_all};
 
 use pbs_api_types::{
     DataStoreStatusListItem, DatastoreBackendConfig, DatastoreBackendType, NodeStatus,
@@ -290,7 +294,9 @@ fn check_all_remotes_allowed(
     input: {
         properties: {
             "max-age": {
-                description: "Maximum age (in seconds) of cached remote resources.",
+                description: "Maximum age (in seconds) of cached remote resources. While \
+                    refreshing a remote takes longer than a few seconds, its older resources \
+                    are returned, unless this is 0.",
                 // TODO: What is a sensible default max-age?
                 default: 30,
                 optional: true,
@@ -455,8 +461,8 @@ pub(crate) async fn get_resources_impl(
             let (resources, error) = match get_resources_for_remote(&remote, max_age).await {
                 Ok(resources) => (resources, None),
                 Err(error) => {
-                    tracing::debug!("failed to get resources from remote - {error:?}");
-                    (Vec::new(), Some(remote_error::describe_error(&error)))
+                    tracing::debug!("failed to get resources from remote - {error}");
+                    (Vec::new(), Some(error))
                 }
             };
 
@@ -506,7 +512,9 @@ pub(crate) async fn get_resources_impl(
     input: {
         properties: {
             "max-age": {
-                description: "Maximum age (in seconds) of cached remote resources.",
+                description: "Maximum age (in seconds) of cached remote resources. While \
+                    refreshing a remote takes longer than a few seconds, its older resources \
+                    are returned, unless this is 0.",
                 // TODO: What is a sensible default max-age?
                 default: 30,
                 optional: true,
@@ -1096,25 +1104,156 @@ pub struct CachedResources {
     pub timestamp: i64,
 }
 
+/// How long a request waits for the resources of a remote whose cached ones are too old.
+///
+/// The refresh goes on in the background, so that a remote that does not answer cannot hold up
+/// the requests for all remotes until its connection times out.
+const RESOURCES_WAIT: Duration = Duration::from_secs(5);
+
+type ResourcesRefreshResult = Result<Arc<Vec<Resource>>, String>;
+type SharedResourcesRefresh = Shared<BoxFuture<'static, ResourcesRefreshResult>>;
+
+/// The refresh of the resources of a remote, which all requests for them share.
+///
+/// The running refresh and the last failure belong to the configuration of the remote they were
+/// started with, so that they never answer for an edited or replaced remote with the same ID.
+#[derive(Default)]
+struct ResourcesRefresh {
+    running: Option<(u64, Remote, SharedResourcesRefresh)>,
+    /// Why the last refresh failed, until one succeeds.
+    failed: Option<(Remote, String)>,
+}
+
+static RESOURCES_REFRESHES: LazyLock<Mutex<HashMap<String, ResourcesRefresh>>> =
+    LazyLock::new(Default::default);
+
+/// Identifies a refresh, so that one that got replaced does not record its outcome.
+static NEXT_RESOURCES_REFRESH: AtomicU64 = AtomicU64::new(0);
+
+/// Returns why the last refresh of the resources of the remote failed, if it did.
+fn failed_resources_refresh(remote: &Remote) -> Option<String> {
+    let refreshes = RESOURCES_REFRESHES.lock().unwrap();
+    match &refreshes.get(&remote.id)?.failed {
+        Some((failed_for, err)) if failed_for == remote => Some(err.clone()),
+        _ => None,
+    }
+}
+
+/// Start refreshing the resources of a remote with `fetch`, unless a refresh is running already.
+fn refresh_resources<F, Fut>(remote: &Remote, fetch: F) -> SharedResourcesRefresh
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Vec<Resource>, Error>> + Send + 'static,
+{
+    let mut refreshes = RESOURCES_REFRESHES.lock().unwrap();
+    let state = refreshes.entry(remote.id.clone()).or_default();
+    if let Some((_, started_for, running)) = &state.running {
+        if started_for == remote {
+            return running.clone();
+        }
+    }
+
+    let refresh = NEXT_RESOURCES_REFRESH.fetch_add(1, Ordering::Relaxed);
+    let fetch = fetch();
+    let refreshed = remote.clone();
+    let task = tokio::spawn(async move {
+        // a panicking fetch must not leave the refresh marked as running for good
+        let result = std::panic::AssertUnwindSafe(fetch)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| Err(anyhow::format_err!("refreshing the resources panicked")))
+            .map(Arc::new)
+            .map_err(|err| remote_error::describe_error(&err));
+
+        let mut refreshes = RESOURCES_REFRESHES.lock().unwrap();
+        let current = refreshes
+            .get(&refreshed.id)
+            .and_then(|state| state.running.as_ref())
+            .is_some_and(|(running, ..)| *running == refresh);
+        if current {
+            match &result {
+                Ok(_) => {
+                    refreshes.remove(&refreshed.id);
+                }
+                Err(err) => {
+                    let state = refreshes.entry(refreshed.id.clone()).or_default();
+                    state.running = None;
+                    state.failed = Some((refreshed, err.clone()));
+                }
+            }
+        }
+        result
+    });
+    let running = async move {
+        task.await
+            .unwrap_or_else(|err| Err(format!("refreshing the resources failed - {err}")))
+    }
+    .boxed()
+    .shared();
+    state.running = Some((refresh, remote.clone(), running.clone()));
+    running
+}
+
+/// Fetch the resources of a remote and store them in the cache.
+async fn fetch_and_cache_resources(remote: Remote) -> Result<Vec<Resource>, Error> {
+    let resources = fetch_remote_resource(&remote).await?;
+    let now = proxmox_time::epoch_i64();
+
+    if let Some(existing_state) =
+        update_cached_resources(&remote.id, resources.clone(), now).await?
+    {
+        // Somebody else updated the cache while we performed the API request,
+        // return the more recent data instead of the data we just fetched.
+        return Ok(existing_state.resources);
+    }
+    Ok(resources)
+}
+
+/// Whether cached resources are younger than `max_age`, the same way the cache judges it.
+fn resources_are_fresh(cached: &CachedResources, max_age: u64) -> bool {
+    let age = proxmox_time::epoch_i64() - cached.timestamp;
+    max_age > 0 && age >= 0 && (age as u64) < max_age
+}
+
 /// Get resources for a given remote.
 ///
-/// If recent enough cached data is available, it is returned
-/// instead of calling out to the remote.
-async fn get_resources_for_remote(remote: &Remote, max_age: u64) -> Result<Vec<Resource>, Error> {
-    if let Some(cached_resources) = get_cached_resources(&remote.id, max_age).await? {
-        Ok(cached_resources.resources)
-    } else {
-        let resources = fetch_remote_resource(remote).await?;
-        let now = proxmox_time::epoch_i64();
-
-        if let Some(existing_state) =
-            update_cached_resources(&remote.id, resources.clone(), now).await?
-        {
-            // Somebody else updated the cache while we performed the API request,
-            // return the more recent data instead of the data we just fetched.
-            return Ok(existing_state.resources);
+/// If recent enough cached data is available, it is returned instead of calling out to the
+/// remote. Otherwise the resources are refreshed, but waited for at most [`RESOURCES_WAIT`]. A
+/// remote whose last refresh failed gets that error right away, also if its cached resources are
+/// recent, while the refresh is tried again. A remote that takes longer gets its cached resources
+/// until the refresh is done, except for a `max_age` of 0, which asks for current ones.
+async fn get_resources_for_remote(remote: &Remote, max_age: u64) -> Result<Vec<Resource>, String> {
+    // read once for both answers, as a read waits for writers of the cache
+    let cached = get_cached_resources(&remote.id, i64::MAX as u64)
+        .await
+        .map_err(|err| remote_error::describe_error(&err))?;
+    let failed = failed_resources_refresh(remote);
+    let cached = match cached {
+        Some(cached) if failed.is_none() && resources_are_fresh(&cached, max_age) => {
+            return Ok(cached.resources);
         }
-        Ok(resources)
+        cached => cached,
+    };
+
+    let refresh = refresh_resources(remote, || fetch_and_cache_resources(remote.clone()));
+    if let Some(err) = failed {
+        return Err(err);
+    }
+    match tokio::time::timeout(RESOURCES_WAIT, refresh).await {
+        Ok(result) => result.map(|resources| Vec::clone(&resources)),
+        Err(_) => {
+            if let Some(err) = failed_resources_refresh(remote) {
+                return Err(err);
+            }
+            match cached {
+                Some(cached) if max_age > 0 => Ok(cached.resources),
+                _ => Err(format!(
+                    "loading the resources of remote '{}' takes longer than {} seconds",
+                    remote.id,
+                    RESOURCES_WAIT.as_secs()
+                )),
+            }
+        }
     }
 }
 
@@ -1532,13 +1671,17 @@ async fn get_location_info(
             match crate::location_cache::get_location_info_for_remote(&remote, max_age).await {
                 Ok(Some(info)) => match &view {
                     Some(view) => {
-                        // any age will do to tell where the resources are, without asking the remote
-                        let resources = get_cached_resources(&remote_name, i64::MAX as u64)
+                        // any age will do to tell where the resources are
+                        let resources = match get_cached_resources(&remote_name, i64::MAX as u64)
                             .await
                             .ok()
                             .flatten()
-                            .map(|cached| cached.resources)
-                            .unwrap_or_default();
+                        {
+                            Some(cached) => cached.resources,
+                            None => get_resources_for_remote(&remote, i64::MAX as u64)
+                                .await
+                                .unwrap_or_default(),
+                        };
                         filter_location_info(view, &remote_name, info, &resources)
                             .map(|info| (remote_name, info))
                     }
@@ -1899,5 +2042,65 @@ view: storages
         assert!(filtered.node_locations.contains_key("n2"));
 
         assert!(super::filter_location_info(&view, "a", info, &[]).is_none());
+    }
+
+    #[tokio::test]
+    async fn resources_refresh_is_shared_and_remembers_failures() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::{failed_resources_refresh, refresh_resources};
+
+        static FETCHES: AtomicUsize = AtomicUsize::new(0);
+        let remote = Remote {
+            ty: RemoteType::Pve,
+            id: "refresh-test".to_string(),
+            nodes: Vec::new(),
+            authid: "root@pam".parse().unwrap(),
+            token: String::new(),
+            web_url: None,
+        };
+        let (gate, wait) = tokio::sync::oneshot::channel::<()>();
+
+        // a second request while the refresh runs waits for the same one
+        let first = refresh_resources(&remote, move || async move {
+            FETCHES.fetch_add(1, Ordering::SeqCst);
+            let _ = wait.await;
+            Err::<Vec<Resource>, _>(anyhow::format_err!("no answer"))
+        });
+        let second = refresh_resources(&remote, || async {
+            FETCHES.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        assert!(failed_resources_refresh(&remote).is_none());
+        gate.send(()).unwrap();
+        assert!(first.await.is_err());
+        assert!(second.await.is_err());
+        assert_eq!(FETCHES.load(Ordering::SeqCst), 1);
+        assert!(failed_resources_refresh(&remote).is_some());
+
+        // neither the failure nor a running refresh answer for an edited remote
+        let mut edited = remote.clone();
+        edited.authid = "admin@pdm".parse().unwrap();
+        assert!(failed_resources_refresh(&edited).is_none());
+        let (gate, wait) = tokio::sync::oneshot::channel::<()>();
+        let old = refresh_resources(&remote, move || async move {
+            let _ = wait.await;
+            Ok(Vec::new())
+        });
+        let new = refresh_resources(&edited, || async {
+            Err::<Vec<Resource>, _>(anyhow::format_err!("edited"))
+        });
+        assert!(new.await.is_err());
+        gate.send(()).unwrap();
+        assert!(old.await.is_ok());
+        assert!(failed_resources_refresh(&edited).is_some());
+
+        // a successful refresh clears the failure
+        assert!(
+            refresh_resources(&edited, || async { Ok(Vec::new()) })
+                .await
+                .is_ok()
+        );
+        assert!(failed_resources_refresh(&edited).is_none());
     }
 }
