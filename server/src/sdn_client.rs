@@ -390,16 +390,7 @@ impl<C> LockedSdnClients<C> {
     /// error afterwards.
     pub async fn apply_and_release(self) -> Result<(), anyhow::Error> {
         let apply_futures = self.clients.into_iter().map(|(client, ctx)| async move {
-            let result = client.apply().await;
-            (client, ctx, result)
-        });
-
-        let mut reload_futures = FuturesUnordered::new();
-        let mut failed_clients = Vec::new();
-        let mut errors = false;
-
-        for (client, ctx, result) in join_all(apply_futures).await {
-            let upid = match result {
+            let upid = match client.apply().await {
                 Ok(upid) => upid,
                 Err(error) => {
                     proxmox_log::error!(
@@ -407,8 +398,7 @@ impl<C> LockedSdnClients<C> {
                         ctx.remote_id(),
                         crate::remote_error::describe(&error)
                     );
-                    failed_clients.push((client, ctx));
-                    continue;
+                    return Err((client, ctx));
                 }
             };
 
@@ -418,18 +408,36 @@ impl<C> LockedSdnClients<C> {
             );
 
             let pve_client = Arc::clone(&client.client);
-            match client.release(false).await {
+            let release_failed = match client.release(false).await {
                 // Older PVE 9 versions may answer with an unexpected body, like for the rollback.
-                Ok(_) | Err(proxmox_client::Error::BadApi(_, _)) => {}
+                Ok(_) | Err(proxmox_client::Error::BadApi(_, _)) => false,
                 Err(error) => {
                     proxmox_log::error!(
                         "could not release the sdn lock on remote {}: {} - if it is still locked, unlock it via 'pvesh delete /cluster/sdn/lock --force 1'",
                         ctx.remote_id(),
                         crate::remote_error::describe(&error)
                     );
-                    errors = true;
+                    true
                 }
-            }
+            };
+            Ok((ctx, upid, pve_client, release_failed))
+        });
+
+        let mut reload_futures = FuturesUnordered::new();
+        let mut failed_clients = Vec::new();
+        let mut errors = false;
+
+        // Each apply future also releases its lock, so neither a slow apply nor a slow unlock
+        // can delay another remote's unlock.
+        for result in join_all(apply_futures).await {
+            let (ctx, upid, pve_client, release_failed) = match result {
+                Ok(applied) => applied,
+                Err(failed) => {
+                    failed_clients.push(failed);
+                    continue;
+                }
+            };
+            errors |= release_failed;
 
             let Ok(remote_upid) =
                 RemoteUpid::try_from((ctx.remote_id(), upid.to_string().as_str()))
@@ -501,6 +509,7 @@ mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum Apply {
         Succeeds,
+        Slow,
         Fails,
         /// The configuration is applied, but the response gets lost.
         Unanswered,
@@ -517,6 +526,9 @@ mod tests {
     impl PveClient for SdnClient {
         async fn sdn_apply(&self, params: ReloadSdn) -> Result<PveUpid, proxmox_client::Error> {
             self.requests.lock().unwrap().push("apply");
+            if self.apply == Apply::Slow {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
             if self.apply == Apply::Fails {
                 return Err(proxmox_client::Error::Api(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -591,6 +603,24 @@ mod tests {
             }),
         };
         (client, LockedSdnClientContext::new(remote.to_string(), ()))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn successful_apply_unlocks_before_other_applies_finish() {
+        let fast_requests = Requests::default();
+        let slow_requests = Requests::default();
+        let clients = LockedSdnClients {
+            clients: vec![
+                locked_client("remote-a", Apply::Slow, &slow_requests),
+                locked_client("remote-b", Apply::Succeeds, &fast_requests),
+            ],
+        };
+
+        let mut apply = std::pin::pin!(clients.apply_and_release());
+        assert!(futures::poll!(&mut apply).is_pending());
+        assert_eq!(*slow_requests.lock().unwrap(), ["apply"]);
+        assert_eq!(*fast_requests.lock().unwrap(), ["apply", "release"]);
+        apply.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
