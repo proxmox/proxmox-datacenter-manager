@@ -12,7 +12,7 @@ use pwt::widget::{Container, Panel, Row, SelectionView, SelectionViewRenderInfo}
 use proxmox_yew_comp::{AclContext, NotesView, XTermJs};
 
 use pdm_api_types::remotes::RemoteType;
-use pdm_api_types::{PRIV_SYS_AUDIT, PRIV_SYS_CONSOLE, PRIV_SYS_MODIFY};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_AUDIT, PRIV_SYS_CONSOLE, PRIV_SYS_MODIFY};
 
 use crate::ceph::CephView;
 use crate::configuration::subscription_panel::SubscriptionPanel;
@@ -351,44 +351,52 @@ impl Component for PdmMainMenu {
             admin_submenu,
         );
 
-        let mut sdn_submenu = Menu::new();
+        // The server refuses the guest list and SDN to users without Resource.Audit on any
+        // resource (the privilege on a single guest is enough), and lists no Ceph cluster to them.
+        let may_audit_resources = self
+            .acl_context
+            .any_privs_below(&["resource"], PRIV_RESOURCE_AUDIT);
 
-        register_view(
-            &mut sdn_submenu,
-            &mut content,
-            tr!("EVPN"),
-            "evpn",
-            Some("fa fa-sitemap"),
-            |_| EvpnPanel::new().into(),
-        );
+        if may_audit_resources {
+            let mut sdn_submenu = Menu::new();
 
-        register_submenu(
-            &mut menu,
-            &mut content,
-            tr!("SDN"),
-            "sdn",
-            Some("fa fa-sdn"),
-            |_| ZoneTree::new().into(),
-            sdn_submenu,
-        );
+            register_view(
+                &mut sdn_submenu,
+                &mut content,
+                tr!("EVPN"),
+                "evpn",
+                Some("fa fa-sitemap"),
+                |_| EvpnPanel::new().into(),
+            );
 
-        register_view(
-            &mut menu,
-            &mut content,
-            tr!("Ceph"),
-            "ceph",
-            Some("fa fa-ceph"),
-            |_| CephView::new().into(),
-        );
+            register_submenu(
+                &mut menu,
+                &mut content,
+                tr!("SDN"),
+                "sdn",
+                Some("fa fa-sdn"),
+                |_| ZoneTree::new().into(),
+                sdn_submenu,
+            );
 
-        register_view(
-            &mut menu,
-            &mut content,
-            tr!("Guests"),
-            "guests",
-            Some("fa fa-desktop"),
-            |_| GuestPanel::new().into(),
-        );
+            register_view(
+                &mut menu,
+                &mut content,
+                tr!("Ceph"),
+                "ceph",
+                Some("fa fa-ceph"),
+                |_| CephView::new().into(),
+            );
+
+            register_view(
+                &mut menu,
+                &mut content,
+                tr!("Guests"),
+                "guests",
+                Some("fa fa-desktop"),
+                |_| GuestPanel::new().into(),
+            );
+        }
 
         let mut remote_submenu = Menu::new();
 
