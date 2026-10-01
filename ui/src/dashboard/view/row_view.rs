@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use gloo_timers::callback::Timeout;
@@ -98,8 +97,6 @@ pub struct RowViewComp {
     dragging_target: Option<Position>, // index of item
     drag_timeout: Option<Timeout>,
 
-    next_row_indices: HashMap<usize, usize>, // for saving the max index for new widgets
-
     node_ref: NodeRef,
     edit_mode: bool,
     _editing_observer: Option<SharedStateObserver<Vec<EditingMessage>>>,
@@ -125,17 +122,27 @@ fn extract_row_layout(rows: &Vec<Vec<RowWidget>>) -> Vec<Vec<(Position, RowWidge
         .collect()
 }
 
+/// Returns a position for a new widget in `row` that no other widget uses.
+///
+/// Positions serve as the widgets' keys and stay with a widget when it is moved, so the current
+/// length of the row may already be in use.
+fn new_widget_position(layout: &[Vec<(Position, RowWidget)>], row: usize) -> Position {
+    let item = layout
+        .iter()
+        .flatten()
+        .filter(|(position, _)| position.row == row)
+        .map(|(position, _)| position.item + 1)
+        .max()
+        .unwrap_or(0);
+    Position { row, item }
+}
+
 impl Component for RowViewComp {
     type Message = Msg;
     type Properties = RowView;
 
     fn create(ctx: &Context<Self>) -> Self {
         let current_layout = extract_row_layout(&ctx.props().rows);
-
-        let mut next_row_indices = HashMap::new();
-        for (row_idx, row) in current_layout.iter().enumerate() {
-            next_row_indices.insert(row_idx, row.len());
-        }
 
         let _editing_observer = ctx
             .props()
@@ -149,7 +156,6 @@ impl Component for RowViewComp {
             dragging: None,
             dragging_target: None,
             drag_timeout: None,
-            next_row_indices,
             node_ref: NodeRef::default(),
             edit_mode: false,
             _editing_observer,
@@ -227,16 +233,11 @@ impl Component for RowViewComp {
                 self.current_layout[coords.row][coords.item].1.flex = Some(flex as f32);
             }
             Msg::AddWidget(coords, widget_type) => {
-                let next_idx = *self.next_row_indices.get(&coords.row).unwrap_or(&0);
-                self.next_row_indices
-                    .insert(coords.row, next_idx.saturating_add(1));
+                let position = new_widget_position(&self.current_layout, coords.row);
                 self.current_layout[coords.row].insert(
                     coords.item,
                     (
-                        Position {
-                            row: coords.row,
-                            item: next_idx,
-                        },
+                        position,
                         RowWidget {
                             flex: None,
                             title: None,
@@ -689,4 +690,45 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
                     ),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::views::{RowWidget, WidgetType};
+
+    use super::{Position, new_widget_position};
+
+    fn layout(rows: &[&[(usize, usize)]]) -> Vec<Vec<(Position, RowWidget)>> {
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&(row, item)| {
+                        let widget = RowWidget {
+                            flex: None,
+                            title: None,
+                            r#type: WidgetType::Sdn,
+                        };
+                        (Position { row, item }, widget)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn new_widget_position_is_unused() {
+        // a row of three moved above a row of one, then saved, which renumbers the positions
+        let saved = layout(&[&[(0, 0), (0, 1), (0, 2)], &[(1, 0)]]);
+        assert_eq!(new_widget_position(&saved, 0), Position { row: 0, item: 3 });
+
+        // the same move while still editing, where the widgets keep their positions
+        let moved = layout(&[&[(1, 0), (1, 1), (1, 2)], &[(0, 0)]]);
+        assert_eq!(new_widget_position(&moved, 0), Position { row: 0, item: 1 });
+        assert_eq!(new_widget_position(&moved, 1), Position { row: 1, item: 3 });
+
+        assert_eq!(
+            new_widget_position(&layout(&[&[]]), 0),
+            Position { row: 0, item: 0 }
+        );
+    }
 }
