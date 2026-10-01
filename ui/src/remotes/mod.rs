@@ -49,9 +49,16 @@ use pwt::{
     widget::{MiniScrollMode, TabBarItem, TabPanel},
 };
 
+use proxmox_yew_comp::AclContext;
+
+use pdm_api_types::{PRIV_RESOURCE_MODIFY, PRIV_SYS_AUDIT};
+
 #[function_component(RemotesPanel)]
 pub fn system_configuration() -> Html {
-    let panel = TabPanel::new()
+    let acl = use_context::<AclContext>();
+    let may = |check: fn(&AclContext) -> bool| acl.as_ref().is_some_and(check);
+
+    let mut panel = TabPanel::new()
         .state_id(StorageLocation::session("RemotesPanelState"))
         .class(pwt::css::FlexFit)
         .router(true)
@@ -69,28 +76,37 @@ pub fn system_configuration() -> Html {
                 .label(tr!("Tasks"))
                 .icon_class("fa fa-book"),
             |_| RemoteTaskList::new().into(),
-        )
-        .with_item_builder(
+        );
+
+    // the server refuses the update summary without the privilege on any resource
+    if may(|acl| acl.any_privs_below(&["resource"], PRIV_RESOURCE_MODIFY)) {
+        panel.add_item_builder(
             TabBarItem::new()
                 .key("updates")
                 .label(tr!("Updates"))
                 .icon_class("fa fa-refresh"),
             |_| UpdateTree::new().into(),
-        )
-        .with_item_builder(
-            TabBarItem::new()
-                .key("firewall")
-                .label(tr!("Firewall"))
-                .icon_class("fa fa-shield"),
-            |_| FirewallTree::new().into(),
-        )
-        .with_item_builder(
+        );
+    }
+
+    panel.add_item_builder(
+        TabBarItem::new()
+            .key("firewall")
+            .label(tr!("Firewall"))
+            .icon_class("fa fa-shield"),
+        |_| FirewallTree::new().into(),
+    );
+
+    // all lists of the automated installations need the privilege
+    if may(|acl| acl.check_privs(&["system", "auto-installation"], PRIV_SYS_AUDIT)) {
+        panel.add_item_builder(
             TabBarItem::new()
                 .key("auto-installer")
                 .label(tr!("Automated Installations"))
                 .icon_class("fa fa-cubes"),
             |_| AutoInstallerPanel::default().into(),
         );
+    }
 
     NavigationContainer::new().with_child(panel).into()
 }
