@@ -183,23 +183,25 @@ pub async fn get_tasks(
 /// Any tracked task will be polled with a short interval until the task
 /// has finished.
 ///
-/// This function returns the [`RemoteUpid`] of the tracked PVE task.
+/// This function returns the [`RemoteUpid`] of the PVE task even if tracking it fails.
 pub async fn track_running_pve_task(remote: String, upid: PveUpid) -> Result<RemoteUpid, Error> {
-    tokio::task::spawn_blocking(move || {
-        let remote_upid: RemoteUpid = (remote, upid.to_string()).try_into()?;
-        let cache = get_cache().write()?;
+    let remote_upid: RemoteUpid = (remote, upid.to_string()).try_into()?;
+    let task = TaskCacheItem {
+        upid: remote_upid.clone(),
+        starttime: upid.starttime,
+        status: None,
+        endtime: None,
+    };
 
-        let task = TaskCacheItem {
-            upid: remote_upid.clone(),
-            starttime: upid.starttime,
-            status: None,
-            endtime: None,
-        };
-        cache.add_tracked_task(task)?;
+    let result = tokio::task::spawn_blocking(move || get_cache().write()?.add_tracked_task(task))
+        .await
+        .map_err(Error::from)
+        .and_then(|result| result);
+    if let Err(err) = result {
+        log::error!("could not track PVE task {remote_upid}: {err:#}");
+    }
 
-        Ok(remote_upid)
-    })
-    .await?
+    Ok(remote_upid)
 }
 
 /// Insert a newly created PBS task into the list of tracked tasks.
