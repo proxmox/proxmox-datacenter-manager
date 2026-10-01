@@ -12,7 +12,7 @@ use pwt::widget::{Container, Panel, Row, SelectionView, SelectionViewRenderInfo}
 use proxmox_yew_comp::{AclContext, NotesView, XTermJs};
 
 use pdm_api_types::remotes::RemoteType;
-use pdm_api_types::{PRIV_SYS_AUDIT, PRIV_SYS_MODIFY};
+use pdm_api_types::{PRIV_SYS_AUDIT, PRIV_SYS_CONSOLE, PRIV_SYS_MODIFY};
 
 use crate::ceph::CephView;
 use crate::configuration::subscription_panel::SubscriptionPanel;
@@ -109,12 +109,14 @@ fn register_submenu(
     submenu: Menu,
 ) {
     view.add_builder(id, renderer);
-    menu.add_item(
-        MenuItem::new(text.into())
-            .key(id.to_string())
-            .icon_class(icon_class)
-            .submenu(submenu),
-    );
+    let mut item = MenuItem::new(text.into())
+        .key(id.to_string())
+        .icon_class(icon_class);
+    // an empty submenu would still show an expander
+    if !submenu.children.is_empty() {
+        item.set_submenu(submenu);
+    }
+    menu.add_item(item);
 }
 
 impl PdmMainMenu {}
@@ -264,14 +266,22 @@ impl Component for PdmMainMenu {
             |_| html! {<AccessControl/>},
         );
 
-        register_view(
-            &mut config_submenu,
-            &mut content,
-            tr!("Certificates"),
-            "certificates",
-            Some("fa fa-certificate"),
-            |_| html! {<CertificatesPanel/>},
-        );
+        // the ACME domains need System.Audit on /system, all else but viewing the certificate needs
+        // System.Modify on /system/certificates
+        if self.acl_context.check_privs(&["system"], PRIV_SYS_AUDIT)
+            || self
+                .acl_context
+                .check_privs(&["system", "certificates"], PRIV_SYS_MODIFY)
+        {
+            register_view(
+                &mut config_submenu,
+                &mut content,
+                tr!("Certificates"),
+                "certificates",
+                Some("fa fa-certificate"),
+                |_| html! {<CertificatesPanel/>},
+            );
+        }
 
         register_view(
             &mut config_submenu,
@@ -298,25 +308,29 @@ impl Component for PdmMainMenu {
             config_submenu,
         );
 
-        register_view(
-            &mut menu,
-            &mut content,
-            tr!("Subscription Registry"),
-            "subscription-registry",
-            Some("fa fa-id-card"),
-            |_| SubscriptionRegistryProps::new().into(),
-        );
+        if self.acl_context.check_privs(&["system"], PRIV_SYS_AUDIT) {
+            register_view(
+                &mut menu,
+                &mut content,
+                tr!("Subscription Registry"),
+                "subscription-registry",
+                Some("fa fa-id-card"),
+                |_| SubscriptionRegistryProps::new().into(),
+            );
+        }
 
         let mut admin_submenu = Menu::new();
 
-        register_view(
-            &mut admin_submenu,
-            &mut content,
-            tr!("Shell"),
-            "shell",
-            Some("fa fa-terminal"),
-            |_| XTermJs::new().into(),
-        );
+        if self.acl_context.check_privs(&["system"], PRIV_SYS_CONSOLE) {
+            register_view(
+                &mut admin_submenu,
+                &mut content,
+                tr!("Shell"),
+                "shell",
+                Some("fa fa-terminal"),
+                |_| XTermJs::new().into(),
+            );
+        }
 
         let username = ctx.props().username.clone();
         let audit_system_log = self
