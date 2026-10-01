@@ -132,6 +132,7 @@ pub enum Msg {
     ViewTemplateLoaded(Result<(ViewTemplate, Option<Value>), Error>),
     LoadingResult(LoadingResult),
     CreateWizard(Option<RemoteType>),
+    RemoteAdded,
     Reload(bool),       // force
     ConfigWindow(bool), // show
     UpdateConfig(RefreshConfig),
@@ -269,6 +270,22 @@ impl ViewComp {
         } else {
             RemoteAccess::Unknown
         }
+    }
+
+    fn add_wizard(&self, ctx: &yew::Context<Self>) -> Option<AddWizard> {
+        self.show_create_wizard.map(|remote_type| {
+            let link = ctx.link().clone();
+            AddWizard::new(remote_type)
+                .on_close(ctx.link().callback(|_| Msg::CreateWizard(None)))
+                .on_submit(move |data| {
+                    let link = link.clone();
+                    async move {
+                        crate::remotes::create_remote(data, remote_type).await?;
+                        link.send_message(Msg::RemoteAdded);
+                        Ok(())
+                    }
+                })
+        })
     }
 
     fn may_edit_layout(&self, ctx: &yew::Context<Self>) -> bool {
@@ -630,6 +647,21 @@ impl Component for ViewComp {
             Msg::CreateWizard(remote_type) => {
                 self.show_create_wizard = remote_type;
             }
+            // The remote list, which reloads the dashboard when the first remote appears, only
+            // notices the new remote with its next poll. Until the reload finished, a status
+            // without remotes would keep the empty state.
+            Msg::RemoteAdded => {
+                let status = &self.render_args.status;
+                let no_remotes = status
+                    .read()
+                    .data
+                    .as_ref()
+                    .is_some_and(|status| status.remotes + status.failed_remotes == 0);
+                if no_remotes {
+                    status.write().clear();
+                }
+                self.reload(ctx);
+            }
             Msg::Reload(force) => {
                 if force {
                     self.do_reload(ctx, FORCE_RELOAD_MAX_AGE_S, false);
@@ -852,11 +884,7 @@ impl Component for ViewComp {
                                 ),
                         )
                 }))
-                .with_optional_child(self.show_create_wizard.map(|remote_type| {
-                    AddWizard::new(remote_type)
-                        .on_close(link.callback(|_| Msg::CreateWizard(None)))
-                        .on_submit(move |ctx| crate::remotes::create_remote(ctx, remote_type))
-                }))
+                .with_optional_child(self.add_wizard(ctx))
                 .into();
         }
 
@@ -947,11 +975,7 @@ impl Component for ViewComp {
                     }
                 })
         }));
-        view.add_optional_child(self.show_create_wizard.map(|remote_type| {
-            AddWizard::new(remote_type)
-                .on_close(ctx.link().callback(|_| Msg::CreateWizard(None)))
-                .on_submit(move |ctx| crate::remotes::create_remote(ctx, remote_type))
-        }));
+        view.add_optional_child(self.add_wizard(ctx));
 
         view.add_optional_child(
             self.subscriptions_dialog
