@@ -34,10 +34,20 @@ pub struct DashboardStatusRow {
 
     on_settings_click: Callback<()>,
 
+    #[builder]
+    #[prop_or_default]
+    /// Load the Datacenter Manager subscription status and show a notice if it is not active.
+    subscription_notice: bool,
+
     #[builder(IntoPropValue, into_prop_value)]
     #[prop_or_default]
     /// If added, shows a edit/finish/cancel button
     editing_state: Option<SharedState<Vec<EditingMessage>>>,
+
+    #[builder(IntoPropValue, into_prop_value)]
+    #[prop_or_default]
+    /// Why the user may not edit the layout, shown on the disabled edit button.
+    layout_edit_blocked: Option<String>,
 }
 
 impl DashboardStatusRow {
@@ -88,8 +98,7 @@ impl PdmDashboardStatusRow {
     }
 
     fn load_subscription(&mut self, ctx: &yew::Context<Self>) {
-        // only load the subscription info here in custom views
-        if ctx.props().editing_state.is_none() {
+        if !ctx.props().subscription_notice {
             return;
         }
         // do not pile up requests when one takes longer than the reload interval
@@ -156,10 +165,9 @@ impl Component for PdmDashboardStatusRow {
 
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
-        let is_custom_view = props.editing_state.is_some();
         let is_loading = props.last_refresh.is_none()
             || self.loading
-            || (is_custom_view && !self.subscription_info.has_data());
+            || (props.subscription_notice && !self.subscription_info.has_data());
         let on_settings_click = props.on_settings_click.clone();
         Row::new()
             .gap(1)
@@ -185,7 +193,7 @@ impl Component for PdmDashboardStatusRow {
                 None => tr!("Now refreshing"),
             }))
             .with_flex_spacer()
-            .with_optional_child(if is_custom_view {
+            .with_optional_child(if props.subscription_notice {
                 create_subscription_notice(&self.subscription_info).map(|element| {
                     element.class("pwt-pointer").onclick({
                         let link = ctx.link().clone();
@@ -201,16 +209,24 @@ impl Component for PdmDashboardStatusRow {
             })
             .with_flex_spacer()
             .with_optional_child(props.editing_state.clone().and_then(|_| {
-                (!self.edit).then_some({
-                    Tooltip::new(ActionIcon::new("fa fa-pencil").tabindex(0).on_activate({
-                        ctx.link()
-                            .callback(move |_| Msg::Edit(EditingMessage::Start))
-                    }))
-                    .tip(tr!("Edit"))
+                let blocked = props.layout_edit_blocked.clone();
+                (!self.edit || blocked.is_some()).then_some({
+                    let tip = blocked.clone().unwrap_or_else(|| tr!("Edit"));
+                    Tooltip::new(
+                        ActionIcon::new("fa fa-pencil")
+                            .tabindex(0)
+                            .disabled(blocked.is_some())
+                            .aria_label(tr!("Edit"))
+                            .on_activate({
+                                ctx.link()
+                                    .callback(move |_| Msg::Edit(EditingMessage::Start))
+                            }),
+                    )
+                    .tip(tip)
                 })
             }))
             .with_optional_child(props.editing_state.clone().and_then(|_| {
-                self.edit.then_some({
+                (self.edit && props.layout_edit_blocked.is_none()).then_some({
                     Tooltip::new(
                         ActionIcon::new("fa fa-check")
                             .class(css::ColorScheme::Success)
@@ -224,7 +240,7 @@ impl Component for PdmDashboardStatusRow {
                 })
             }))
             .with_optional_child(props.editing_state.clone().and_then(|_| {
-                self.edit.then_some({
+                (self.edit && props.layout_edit_blocked.is_none()).then_some({
                     Tooltip::new(
                         ActionIcon::new("fa fa-times")
                             .class(css::ColorScheme::Error)

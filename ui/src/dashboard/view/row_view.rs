@@ -315,6 +315,22 @@ impl Component for RowViewComp {
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         let props = ctx.props();
+        if props.editing_state != old_props.editing_state {
+            self._editing_observer = props
+                .editing_state
+                .as_ref()
+                .map(|state| state.add_listener(ctx.link().callback(|_| Msg::HandleEditMessages)));
+            // editing is no longer allowed, drop changes that could not be saved anyway, also
+            // finished ones whose save is still pending
+            if props.editing_state.is_none() {
+                self.edit_mode = false;
+                self.new_layout = None;
+                self.dragging = None;
+                self.dragging_target = None;
+                self.drag_timeout = None;
+                self.current_layout = extract_row_layout(&props.rows);
+            }
+        }
         if props.rows != old_props.rows {
             let new_layout = extract_row_layout(&props.rows);
             if new_layout != self.current_layout {
@@ -339,12 +355,16 @@ impl Component for RowViewComp {
             .class(css::FlexWrap::Wrap);
 
         if layout.iter().flatten().count() == 0 && !self.edit_mode {
-            let icon = "<i class=\"fa fa-pencil\"></i>";
-            let message = tr!(
-                "The layout is empty. To add widgets, enable editing by clicking the {0} icon above.",
-                icon
-            );
-            let message = Html::from_html_unchecked(message.into());
+            let message = if props.editing_state.is_some() {
+                let icon = "<i class=\"fa fa-pencil\"></i>";
+                let message = tr!(
+                    "The layout is empty. To add widgets, enable editing by clicking the {0} icon above.",
+                    icon
+                );
+                Html::from_html_unchecked(message.into())
+            } else {
+                tr!("The layout is empty.").into()
+            };
             row.add_child(
                 Container::new()
                     .flex(1.0)

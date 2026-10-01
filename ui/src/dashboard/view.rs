@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use yew::virtual_dom::{VComp, VNode};
 
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{Status, http_get, http_put};
+use proxmox_yew_comp::{AclContext, Status, http_get, http_put};
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::StorageLocation;
@@ -41,7 +41,7 @@ use pdm_api_types::subscription::RemoteSubscriptions;
 use pdm_api_types::views::{
     RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout, ViewTemplate, WidgetType,
 };
-use pdm_api_types::{CachedLocationInfo, TaskStatistics};
+use pdm_api_types::{CachedLocationInfo, PRIV_RESOURCE_MODIFY, TaskStatistics};
 use pdm_client::types::TopEntities;
 use pdm_search::{Search, SearchTerm};
 
@@ -103,6 +103,7 @@ pub enum Msg {
     ForceSubscriptionUpdate,
     RemoteListUpdate(RemoteList),
     EditingState(Vec<EditingMessage>),
+    UpdateAcl(AclContext),
 }
 
 struct ViewComp {
@@ -122,6 +123,9 @@ struct ViewComp {
 
     remote_list: Option<RemoteList>,
     _remote_list_handle: Option<ContextHandle<RemoteList>>,
+
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 
     editing_state: SharedState<Vec<EditingMessage>>,
     _editing_observer: SharedStateObserver<Vec<EditingMessage>>,
@@ -384,6 +388,10 @@ impl Component for ViewComp {
             (None, None)
         };
 
+        let (acl_context, _acl_context_handle) = link
+            .context(link.callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+
         let async_pool = AsyncPool::new();
         async_pool.send_future(link.clone(), async move {
             Msg::ViewTemplateLoaded(load_template(view).await)
@@ -413,6 +421,9 @@ impl Component for ViewComp {
 
             remote_list,
             _remote_list_handle,
+
+            acl_context,
+            _acl_context_handle,
 
             render_args: WidgetRenderArgs {
                 status: SharedState::new(LoadResult::new()),
@@ -553,6 +564,9 @@ impl Component for ViewComp {
                 }
                 return false;
             }
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
+            }
         }
         true
     }
@@ -616,6 +630,15 @@ impl Component for ViewComp {
             _ => {}
         }
 
+        let editing_state = props
+            .view
+            .as_ref()
+            .is_some_and(|view| {
+                self.acl_context
+                    .check_privs(&["view", view], PRIV_RESOURCE_MODIFY)
+            })
+            .then(|| self.editing_state.clone());
+
         let mut view = Column::new().class(css::FlexFit).with_child(
             Container::new()
                 .padding(4)
@@ -630,7 +653,12 @@ impl Component for ViewComp {
                         ctx.link().callback(Msg::Reload),
                         ctx.link().callback(|_| Msg::ConfigWindow(true)),
                     )
-                    .editing_state(props.view.is_some().then_some(self.editing_state.clone())),
+                    .subscription_notice(props.view.is_some())
+                    .editing_state(props.view.is_some().then_some(self.editing_state.clone()))
+                    .layout_edit_blocked(
+                        (props.view.is_some() && editing_state.is_none())
+                            .then(|| tr!("Requires the {0} privilege", "Resource.Modify")),
+                    ),
                 ),
         );
 
@@ -650,7 +678,7 @@ impl Component for ViewComp {
                             )
                         }
                     })
-                    .editing_state(self.editing_state.clone())
+                    .editing_state(editing_state)
                     .on_update_layout(ctx.link().callback(Msg::LayoutUpdate)),
                 );
             }
