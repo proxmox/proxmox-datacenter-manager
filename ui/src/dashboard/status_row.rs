@@ -1,12 +1,11 @@
 use anyhow::Error;
 use gloo_timers::callback::Interval;
-use yew::html::IntoPropValue;
+use yew::html::{IntoEventCallback, IntoPropValue};
 use yew::{Component, Properties};
 use yew_router::AnyRoute;
 use yew_router::prelude::RouterScopeExt;
 
 use pwt::prelude::*;
-use pwt::state::SharedState;
 use pwt::{AsyncPool, css};
 use pwt::{
     css::AlignItems,
@@ -21,7 +20,7 @@ use proxmox_yew_comp::utils::render_epoch;
 use pdm_api_types::subscription::PdmSubscriptionInfo;
 
 use crate::LoadResult;
-use crate::dashboard::view::EditingMessage;
+use crate::dashboard::view::{EditingMessage, LayoutEditState};
 
 #[widget(comp=PdmDashboardStatusRow)]
 #[derive(Properties, PartialEq, Clone)]
@@ -41,13 +40,18 @@ pub struct DashboardStatusRow {
 
     #[builder(IntoPropValue, into_prop_value)]
     #[prop_or_default]
-    /// If added, shows a edit/finish/cancel button
-    editing_state: Option<SharedState<Vec<EditingMessage>>>,
+    /// If set, shows the edit/finish/cancel buttons of the layout editor for this state.
+    layout_edit: Option<LayoutEditState>,
 
     #[builder(IntoPropValue, into_prop_value)]
     #[prop_or_default]
     /// Why the user may not edit the layout, shown on the disabled edit button.
     layout_edit_blocked: Option<String>,
+
+    #[builder_cb(IntoEventCallback, into_event_callback, EditingMessage)]
+    #[prop_or_default]
+    /// Called when one of the layout editor buttons is clicked.
+    on_edit: Option<Callback<EditingMessage>>,
 }
 
 impl DashboardStatusRow {
@@ -77,7 +81,6 @@ pub enum Msg {
 pub struct PdmDashboardStatusRow {
     _interval: Interval,
     loading: bool,
-    edit: bool,
 
     async_pool: AsyncPool,
     subscription_info: LoadResult<PdmSubscriptionInfo, Error>,
@@ -121,7 +124,6 @@ impl Component for PdmDashboardStatusRow {
         let mut this = Self {
             _interval: Self::create_interval(ctx),
             loading: false,
-            edit: false,
             async_pool: AsyncPool::new(),
             subscription_info: LoadResult::new(),
             subscription_loading: false,
@@ -140,11 +142,10 @@ impl Component for PdmDashboardStatusRow {
                 true
             }
             Msg::Edit(editing) => {
-                self.edit = matches!(editing, EditingMessage::Start);
-                if let Some(state) = props.editing_state.as_ref() {
-                    state.write().push(editing);
+                if let Some(on_edit) = &props.on_edit {
+                    on_edit.emit(editing);
                 }
-                true
+                false
             }
             Msg::SubscriptionInfoLoaded(res) => {
                 self.subscription_loading = false;
@@ -208,14 +209,15 @@ impl Component for PdmDashboardStatusRow {
                 None
             })
             .with_flex_spacer()
-            .with_optional_child(props.editing_state.clone().and_then(|_| {
-                let blocked = props.layout_edit_blocked.clone();
-                (!self.edit || blocked.is_some()).then_some({
+            .with_optional_child(props.layout_edit.and_then(|state| {
+                (state != LayoutEditState::Editing).then_some({
+                    let blocked = props.layout_edit_blocked.clone();
                     let tip = blocked.clone().unwrap_or_else(|| tr!("Edit"));
                     Tooltip::new(
                         ActionIcon::new("fa fa-pencil")
                             .tabindex(0)
-                            .disabled(blocked.is_some())
+                            // a previous edit is still being loaded or saved
+                            .disabled(state != LayoutEditState::Idle || blocked.is_some())
                             .aria_label(tr!("Edit"))
                             .on_activate({
                                 ctx.link()
@@ -225,8 +227,8 @@ impl Component for PdmDashboardStatusRow {
                     .tip(tip)
                 })
             }))
-            .with_optional_child(props.editing_state.clone().and_then(|_| {
-                (self.edit && props.layout_edit_blocked.is_none()).then_some({
+            .with_optional_child(props.layout_edit.and_then(|state| {
+                (state == LayoutEditState::Editing).then_some({
                     Tooltip::new(
                         ActionIcon::new("fa fa-check")
                             .class(css::ColorScheme::Success)
@@ -239,8 +241,8 @@ impl Component for PdmDashboardStatusRow {
                     .tip(tr!("Finish Editing"))
                 })
             }))
-            .with_optional_child(props.editing_state.clone().and_then(|_| {
-                (self.edit && props.layout_edit_blocked.is_none()).then_some({
+            .with_optional_child(props.layout_edit.and_then(|state| {
+                (state == LayoutEditState::Editing).then_some({
                     Tooltip::new(
                         ActionIcon::new("fa fa-times")
                             .class(css::ColorScheme::Error)

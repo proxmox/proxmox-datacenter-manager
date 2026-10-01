@@ -7,12 +7,13 @@ use js_sys::Date;
 use serde_json::{Value, json};
 use yew::virtual_dom::{VComp, VNode};
 
+use proxmox_client::ApiResponseData;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{AclContext, Status, http_get, http_put};
+use proxmox_yew_comp::{AclContext, Status, http_get, http_get_full, http_put};
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::StorageLocation;
-use pwt::state::{PersistentState, SharedState, SharedStateObserver};
+use pwt::state::{PersistentState, SharedState};
 use pwt::widget::container::span;
 use pwt::widget::{Button, Fa, Panel, Row};
 use pwt::widget::{Column, Container, Progress, error_message, form::FormContext};
@@ -57,6 +58,29 @@ pub enum EditingMessage {
     Finish,
 }
 
+/// The state of the layout editor of a custom view.
+#[derive(Debug, Clone, PartialEq, Copy)]
+pub enum LayoutEditState {
+    Idle,
+    /// Loading the saved layout and its digest to start editing from.
+    Loading,
+    Editing,
+    /// Saving the edited layout and loading it again.
+    Saving,
+}
+
+impl LayoutEditState {
+    /// Returns the state after a click on an editor button, `None` if it does not apply now.
+    fn on_edit(self, message: EditingMessage) -> Option<Self> {
+        match (self, message) {
+            (Self::Idle, EditingMessage::Start) => Some(Self::Loading),
+            (Self::Editing, EditingMessage::Finish) => Some(Self::Saving),
+            (Self::Editing, EditingMessage::Cancel) => Some(Self::Idle),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Properties, PartialEq)]
 pub struct View {
     view: Option<AttrValue>,
@@ -91,23 +115,27 @@ pub enum LoadingResult {
 }
 
 pub enum Msg {
-    ViewTemplateLoaded(Result<ViewTemplate, Error>),
+    ViewTemplateLoaded(Result<(ViewTemplate, Option<Value>), Error>),
     LoadingResult(LoadingResult),
     CreateWizard(Option<RemoteType>),
     Reload(bool),       // force
     ConfigWindow(bool), // show
     UpdateConfig(RefreshConfig),
     ShowSubscriptionsDialog(bool),
+    Edit(EditingMessage),
     LayoutUpdate(ViewLayout),
-    UpdateResult(Result<(), Error>),
+    LayoutSaved(
+        Result<(), Error>,
+        Result<(ViewTemplate, Option<Value>), Error>,
+    ),
     ForceSubscriptionUpdate,
     RemoteListUpdate(RemoteList),
-    EditingState(Vec<EditingMessage>),
     UpdateAcl(AclContext),
 }
 
 struct ViewComp {
     template: LoadResult<ViewTemplate, Error>,
+    template_digest: Option<Value>,
 
     render_args: WidgetRenderArgs,
     refresh_config: PersistentState<RefreshConfig>,
@@ -127,8 +155,8 @@ struct ViewComp {
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
 
+    layout_edit: LayoutEditState,
     editing_state: SharedState<Vec<EditingMessage>>,
-    _editing_observer: SharedStateObserver<Vec<EditingMessage>>,
     update_result: LoadResult<(), Error>,
 }
 
@@ -202,11 +230,40 @@ fn render_widget(
 }
 
 impl ViewComp {
+    fn may_edit_layout(&self, ctx: &yew::Context<Self>) -> bool {
+        ctx.props().view.as_ref().is_some_and(|view| {
+            self.acl_context
+                .check_privs(&["view", view], PRIV_RESOURCE_MODIFY)
+        })
+    }
+
+    fn apply_template(
+        &mut self,
+        ctx: &yew::Context<Self>,
+        result: Result<(ViewTemplate, Option<Value>), Error>,
+    ) {
+        let template = result.map(|(template, digest)| {
+            self.template_digest = digest;
+            template
+        });
+        self.template.update(template);
+        self.reload(ctx);
+    }
+
     fn layout_shows_subscriptions(&self) -> bool {
         self.template
             .data
             .as_ref()
             .is_some_and(|data| required_api_calls(&data.layout).subscriptions)
+    }
+
+    fn resume_editing(&mut self, ctx: &yew::Context<Self>) {
+        if self.may_edit_layout(ctx) {
+            self.editing_state.write().push(EditingMessage::Start);
+            self.layout_edit = LayoutEditState::Editing;
+        } else {
+            self.layout_edit = LayoutEditState::Idle;
+        }
     }
 
     fn reload(&mut self, ctx: &yew::Context<Self>) {
@@ -397,14 +454,9 @@ impl Component for ViewComp {
             Msg::ViewTemplateLoaded(load_template(view).await)
         });
 
-        let editing_state = SharedState::new(Vec::new());
-        let _editing_observer =
-            editing_state.add_listener(link.callback(|state: SharedState<Vec<EditingMessage>>| {
-                Msg::EditingState(state.read().clone())
-            }));
-
         Self {
             template: LoadResult::new(),
+            template_digest: None,
             async_pool,
             load_guard: None,
 
@@ -415,8 +467,8 @@ impl Component for ViewComp {
             show_create_wizard: None,
             subscriptions_dialog: false,
 
-            editing_state,
-            _editing_observer,
+            layout_edit: LayoutEditState::Idle,
+            editing_state: SharedState::new(Vec::new()),
             update_result: LoadResult::new(),
 
             remote_list,
@@ -438,9 +490,16 @@ impl Component for ViewComp {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            Msg::ViewTemplateLoaded(view_template) => {
-                self.template.update(view_template);
-                self.reload(ctx);
+            Msg::ViewTemplateLoaded(result) => {
+                let loaded = result.is_ok();
+                self.apply_template(ctx, result);
+                if self.layout_edit == LayoutEditState::Loading {
+                    if loaded {
+                        self.resume_editing(ctx);
+                    } else {
+                        self.layout_edit = LayoutEditState::Idle;
+                    }
+                }
             }
             Msg::LoadingResult(loading_result) => match loading_result {
                 LoadingResult::Resources(status) => self.render_args.status.write().update(status),
@@ -494,31 +553,80 @@ impl Component for ViewComp {
             Msg::ShowSubscriptionsDialog(dialog) => {
                 self.subscriptions_dialog = dialog;
             }
-            Msg::LayoutUpdate(view_layout) => {
-                let link = ctx.link().clone();
-                if let Some(template) = &mut self.template.data {
-                    template.layout = view_layout;
-                    if let Some(view) = &ctx.props().view {
-                        let view = view.to_string();
-                        match serde_json::to_string(&template) {
-                            Ok(layout_str) => self.async_pool.spawn(async move {
-                                let params = json!({
-                                    "layout": layout_str,
-                                });
-
-                                let res =
-                                    http_put(format!("/config/views/{view}"), Some(params)).await;
-                                link.send_message(Msg::UpdateResult(res));
-                            }),
-                            Err(err) => self.template.update(Err(err.into())),
-                        };
+            Msg::Edit(message) => {
+                let Some(state) = self.layout_edit.on_edit(message) else {
+                    return false;
+                };
+                self.layout_edit = state;
+                match message {
+                    // start from the saved layout and its current digest, so that only changes
+                    // made while editing conflict
+                    EditingMessage::Start => {
+                        let view = ctx.props().view.clone();
+                        self.async_pool.send_future(ctx.link().clone(), {
+                            let view = view.clone();
+                            async move { Msg::ViewTemplateLoaded(load_template(view).await) }
+                        });
+                        // the layout editor can add a subscription widget to a view that did not
+                        // load it yet
+                        if !self.layout_shows_subscriptions()
+                            && !self.render_args.subscriptions.read().has_data()
+                        {
+                            self.async_pool.send_future(ctx.link().clone(), async move {
+                                let res = load_subscriptions(view.as_deref(), false).await;
+                                Msg::LoadingResult(LoadingResult::SubscriptionInfo(res))
+                            });
+                        }
                     }
+                    EditingMessage::Cancel => {
+                        // an error of a failed save does not apply to the saved layout
+                        self.update_result.clear();
+                        if !self.layout_shows_subscriptions() {
+                            self.render_args.subscriptions.write().clear();
+                        }
+                        self.editing_state.write().push(message);
+                    }
+                    EditingMessage::Finish => self.editing_state.write().push(message),
                 }
             }
-            Msg::UpdateResult(res) => {
-                self.update_result.update(res);
-                // force reload after layout changed to catch new panel types
-                ctx.link().send_message(Msg::Reload(true));
+            Msg::LayoutUpdate(view_layout) => {
+                let (Some(template), Some(view)) = (&self.template.data, &ctx.props().view) else {
+                    self.layout_edit = LayoutEditState::Idle;
+                    return true;
+                };
+                let mut template = template.clone();
+                template.layout = view_layout;
+                let view = view.clone();
+                let digest = self.template_digest.clone();
+                self.async_pool.send_future(ctx.link().clone(), async move {
+                    let result = save_template(&view, &template, digest).await;
+                    // load the result, saving changes the digest and a failure may be due to a
+                    // concurrent change
+                    let loaded = load_template(Some(view)).await;
+                    Msg::LayoutSaved(result, loaded)
+                });
+            }
+            Msg::LayoutSaved(result, loaded) => {
+                let saved = result.is_ok();
+                self.update_result.update(result);
+                if saved {
+                    self.apply_template(ctx, loaded);
+                    self.layout_edit = LayoutEditState::Idle;
+                } else {
+                    // Keep editing the layout that could not be saved. Taking the current digest
+                    // lets a second attempt succeed, while the shown template stays unchanged so
+                    // that it cannot replace the edited layout.
+                    if let Ok((_, digest)) = loaded {
+                        // the save was refused for a change made since editing started
+                        if digest != self.template_digest {
+                            self.update_result.update(Err(Error::msg(tr!(
+                                "The views were changed in the meantime. Finish editing again to save this layout anyway, replacing changes made to it since editing started."
+                            ))));
+                        }
+                        self.template_digest = digest;
+                    }
+                    self.resume_editing(ctx);
+                }
             }
             Msg::ForceSubscriptionUpdate => {
                 self.render_args.subscriptions.write().clear();
@@ -538,41 +646,24 @@ impl Component for ViewComp {
                     self.reload(ctx);
                 }
             }
-            Msg::EditingState(messages) => {
-                for message in messages {
-                    match message {
-                        // the layout editor can add a subscription widget to a view that did not
-                        // load it yet
-                        EditingMessage::Start => {
-                            if !self.layout_shows_subscriptions()
-                                && !self.render_args.subscriptions.read().has_data()
-                            {
-                                let view = ctx.props().view.clone();
-                                self.async_pool.send_future(ctx.link().clone(), async move {
-                                    let res = load_subscriptions(view.as_deref(), false).await;
-                                    Msg::LoadingResult(LoadingResult::SubscriptionInfo(res))
-                                });
-                            }
-                        }
-                        EditingMessage::Cancel => {
-                            if !self.layout_shows_subscriptions() {
-                                self.render_args.subscriptions.write().clear();
-                            }
-                        }
-                        EditingMessage::Finish => {}
-                    }
-                }
-                return false;
-            }
             Msg::UpdateAcl(acl_context) => {
                 self.acl_context = acl_context;
+                // the layout editor drops its changes itself once it loses the editing state
+                if self.layout_edit == LayoutEditState::Editing && !self.may_edit_layout(ctx) {
+                    self.layout_edit = LayoutEditState::Idle;
+                }
             }
         }
         true
     }
 
     fn changed(&mut self, ctx: &Context<Self>, _old_props: &Self::Properties) -> bool {
+        // this aborts a running save or load of the layout editor too
         self.async_pool = AsyncPool::new();
+        if self.layout_edit == LayoutEditState::Editing {
+            self.editing_state.write().push(EditingMessage::Cancel);
+        }
+        self.layout_edit = LayoutEditState::Idle;
         self.load_guard = None;
         self.render_args.subscriptions.write().clear();
         self.load_finished_time = None;
@@ -630,14 +721,7 @@ impl Component for ViewComp {
             _ => {}
         }
 
-        let editing_state = props
-            .view
-            .as_ref()
-            .is_some_and(|view| {
-                self.acl_context
-                    .check_privs(&["view", view], PRIV_RESOURCE_MODIFY)
-            })
-            .then(|| self.editing_state.clone());
+        let may_edit_layout = self.may_edit_layout(ctx);
 
         let mut view = Column::new().class(css::FlexFit).with_child(
             Container::new()
@@ -654,11 +738,12 @@ impl Component for ViewComp {
                         ctx.link().callback(|_| Msg::ConfigWindow(true)),
                     )
                     .subscription_notice(props.view.is_some())
-                    .editing_state(props.view.is_some().then_some(self.editing_state.clone()))
+                    .layout_edit(props.view.is_some().then_some(self.layout_edit))
                     .layout_edit_blocked(
-                        (props.view.is_some() && editing_state.is_none())
+                        (props.view.is_some() && !may_edit_layout)
                             .then(|| tr!("Requires the {0} privilege", "Resource.Modify")),
-                    ),
+                    )
+                    .on_edit(ctx.link().callback(Msg::Edit)),
                 ),
         );
 
@@ -678,7 +763,7 @@ impl Component for ViewComp {
                             )
                         }
                     })
-                    .editing_state(editing_state)
+                    .editing_state(may_edit_layout.then(|| self.editing_state.clone()))
                     .on_update_layout(ctx.link().callback(Msg::LayoutUpdate)),
                 );
             }
@@ -836,14 +921,29 @@ const DEFAULT_DASHBOARD: &str = "
     }
 ";
 
-async fn load_template(view: Option<AttrValue>) -> Result<ViewTemplate, Error> {
-    let view_str = match view {
+async fn save_template(
+    view: &str,
+    template: &ViewTemplate,
+    digest: Option<Value>,
+) -> Result<(), Error> {
+    let mut params = json!({
+        "layout": serde_json::to_string(template)?,
+    });
+    if let Some(digest) = digest {
+        params["digest"] = digest;
+    }
+    http_put(format!("/config/views/{view}"), Some(params)).await
+}
+
+async fn load_template(view: Option<AttrValue>) -> Result<(ViewTemplate, Option<Value>), Error> {
+    let (view_str, digest) = match view {
         Some(view) => {
             let view = percent_encode_component(view.as_str());
-            let config: ViewConfig = http_get(&format!("/config/views/{view}"), None).await?;
-            config.layout
+            let config: ApiResponseData<ViewConfig> =
+                http_get_full(&format!("/config/views/{view}"), None).await?;
+            (config.data.layout, config.attribs.get("digest").cloned())
         }
-        None => String::new(),
+        None => (String::new(), None),
     };
 
     let template: ViewTemplate = if view_str.is_empty() {
@@ -852,7 +952,7 @@ async fn load_template(view: Option<AttrValue>) -> Result<ViewTemplate, Error> {
         serde_json::from_str(&view_str)?
     };
 
-    Ok(template)
+    Ok((template, digest))
 }
 
 /// This adds the current view from the context to the given [`Search`] if any
@@ -885,4 +985,29 @@ fn create_unknown_widget_panel(widget_type: &str) -> Panel {
                         .with_child(span(tr!("Unknown Widget of type '{0}'", widget_type))),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EditingMessage, LayoutEditState};
+
+    #[test]
+    fn layout_edit_transitions() {
+        use EditingMessage::*;
+        use LayoutEditState::*;
+
+        assert_eq!(Idle.on_edit(Start), Some(Loading));
+        assert_eq!(Editing.on_edit(Finish), Some(Saving));
+        assert_eq!(Editing.on_edit(Cancel), Some(Idle));
+
+        // a new session cannot start before the previous one is loaded or saved, so a late
+        // result cannot replace or cancel it
+        for state in [Loading, Editing, Saving] {
+            assert_eq!(state.on_edit(Start), None);
+        }
+        for state in [Idle, Loading, Saving] {
+            assert_eq!(state.on_edit(Finish), None);
+            assert_eq!(state.on_edit(Cancel), None);
+        }
+    }
 }
