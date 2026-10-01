@@ -45,7 +45,7 @@ const FAILED_COLLECTION_RETRY_INTERVAL: u64 = 120;
 
 /// Control messages for the metric collection task.
 pub(super) enum ControlMsg {
-    TriggerMetricCollection(Option<String>, oneshot::Sender<()>),
+    TriggerMetricCollection(Vec<String>, oneshot::Sender<()>),
     /// Collect a remote's newest metrics for a view, unless it was attempted recently.
     CollectForView(String, oneshot::Sender<()>),
     /// Drop the collection state of a removed remote.
@@ -146,9 +146,23 @@ impl RemoteMetricCollectionTask {
 
     /// Handle a control message for force-triggered collection.
     async fn handle_control_message(&mut self, message: ControlMsg) {
-        let (remote, for_view, done_tx) = match message {
-            ControlMsg::TriggerMetricCollection(remote, done_tx) => (remote, false, done_tx),
-            ControlMsg::CollectForView(remote, done_tx) => (Some(remote), true, done_tx),
+        let (to_fetch, done_tx) = match message {
+            ControlMsg::TriggerMetricCollection(remotes, done_tx) => {
+                log::debug!(
+                    "starting metric collection for {remotes:?} - triggered by control message"
+                );
+                (remotes, done_tx)
+            }
+            ControlMsg::CollectForView(remote, done_tx) => {
+                if !self.view_collection_due(&remote) {
+                    let _ = done_tx.send(());
+                    return;
+                }
+                log::debug!(
+                    "starting metric collection for remote '{remote}' - triggered by a view"
+                );
+                (vec![remote], done_tx)
+            }
             ControlMsg::ForgetRemote(remote) => {
                 // The cleanup on each tick misses a remote that was added again in between.
                 self.state.retain(|name| *name != remote);
@@ -157,32 +171,7 @@ impl RemoteMetricCollectionTask {
         };
 
         if let Some(remotes) = Self::load_remote_config() {
-            match remote {
-                Some(remote) if for_view => {
-                    if self.view_collection_due(&remote) {
-                        log::debug!(
-                            "starting metric collection for remote '{remote}' - triggered by a view"
-                        );
-                        self.fetch_remotes(&remotes, &[remote]).await;
-                    }
-                }
-                Some(remote) => {
-                    log::debug!(
-                        "starting metric collection for remote '{remote}'- triggered by control message"
-                    );
-                    self.fetch_remotes(&remotes, &[remote]).await;
-                }
-                None => {
-                    log::debug!(
-                        "starting metric collection from all remotes - triggered by control message"
-                    );
-                    let to_fetch = remotes
-                        .iter()
-                        .map(|(name, _)| name.into())
-                        .collect::<Vec<String>>();
-                    self.fetch_remotes(&remotes, &to_fetch).await;
-                }
-            }
+            self.fetch_remotes(&remotes, &to_fetch).await;
 
             // We don't care about the result, if the caller does not wait for the result, it
             // might have dropped the receiver already.

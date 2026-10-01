@@ -40,7 +40,7 @@ const SUBDIRS: SubdirMap = &sorted!([
         description: "The user needs `Resource.Modify` on `/resource/{remote}`, or on `/resource` if no remote is passed.",
     },
 )]
-/// Trigger metric collection for a provided remote or for all remotes if no remote is passed.
+/// Trigger metric collection for a provided remote or for all authorized remotes if omitted.
 pub async fn trigger_metric_collection(
     remote: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
@@ -50,14 +50,26 @@ pub async fn trigger_metric_collection(
         .context("no authid available")?
         .parse()?;
     let user_info = CachedUserInfo::new()?;
-    match &remote {
+    let remotes = match remote {
         Some(remote) => {
-            user_info.check_privs(&auth_id, &["resource", remote], PRIV_RESOURCE_MODIFY, false)?
+            user_info.check_privs(
+                &auth_id,
+                &["resource", &remote],
+                PRIV_RESOURCE_MODIFY,
+                false,
+            )?;
+            vec![remote]
         }
-        None => user_info.check_privs(&auth_id, &["resource"], PRIV_RESOURCE_MODIFY, false)?,
-    }
+        None => {
+            user_info.check_privs(&auth_id, &["resource"], PRIV_RESOURCE_MODIFY, false)?;
+            super::RemoteIterator::new(pdm_config::remotes::instance())?
+                .all_privs(&user_info, &auth_id, PRIV_RESOURCE_MODIFY)
+                .into_names()
+                .collect()
+        }
+    };
 
-    crate::metric_collection::trigger_remote_metric_collection(remote, false).await?;
+    metric_collection::trigger_remote_metric_collection(remotes, false).await?;
 
     Ok(())
 }

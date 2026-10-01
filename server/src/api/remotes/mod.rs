@@ -358,7 +358,7 @@ pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Resu
         return Err(err);
     }
 
-    if let Err(e) = trigger_remote_metric_collection(Some(name.clone()), false).await {
+    if let Err(e) = trigger_remote_metric_collection(vec![name.clone()], false).await {
         log::error!("could not trigger metric collection after adding remote: {e}");
     }
 

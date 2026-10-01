@@ -84,10 +84,8 @@ pub fn start_task(app: PdmApplication) -> Result<(), Error> {
     Ok(())
 }
 
-/// Schedule metric collection as soon as possible.
+/// Schedule metric collection for the given remote IDs as soon as possible.
 ///
-/// If `remote` is `Some(String)`, then the remote with the given ID is
-/// collected. If remote is `None`, all remotes are scheduled for collection.
 /// If `wait` is `true`, this function waits for the completion of the requested
 /// metric collection run.
 ///
@@ -95,11 +93,15 @@ pub fn start_task(app: PdmApplication) -> Result<(), Error> {
 /// Returns an error if the mpsc channel has been closed already, or if it is
 /// full and `wait` is `false`.
 pub async fn trigger_remote_metric_collection(
-    remote: Option<String>,
+    remotes: Vec<String>,
     wait: bool,
 ) -> Result<(), Error> {
+    if remotes.is_empty() {
+        return Ok(());
+    }
+
     if let Some(sender) = CONTROL_MESSAGE_TX.get() {
-        let message = |done| ControlMsg::TriggerMetricCollection(remote, done);
+        let message = |done| ControlMsg::TriggerMetricCollection(remotes, done);
         send_trigger(sender, message, wait).await?;
     }
 
@@ -227,7 +229,10 @@ mod tests {
         let (sender, mut receiver) = mpsc::channel(2);
         let (done_sender, _done_receiver) = oneshot::channel();
         sender
-            .try_send(ControlMsg::TriggerMetricCollection(None, done_sender))
+            .try_send(ControlMsg::TriggerMetricCollection(
+                vec!["pve-1".into()],
+                done_sender,
+            ))
             .unwrap();
 
         // the handler takes what the other processes send, and queues it after earlier messages
@@ -236,7 +241,7 @@ mod tests {
         queue_forget_remote(&sender, command.get("args")).unwrap();
         assert!(matches!(
             receiver.try_recv(),
-            Ok(ControlMsg::TriggerMetricCollection(None, _))
+            Ok(ControlMsg::TriggerMetricCollection(remotes, _)) if remotes == ["pve-1"]
         ));
         assert!(matches!(
             receiver.try_recv(),
@@ -257,14 +262,17 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(1);
         let (done_sender, _done_receiver) = oneshot::channel();
         sender
-            .try_send(ControlMsg::TriggerMetricCollection(None, done_sender))
+            .try_send(ControlMsg::TriggerMetricCollection(
+                vec!["pve-b".into()],
+                done_sender,
+            ))
             .unwrap();
 
         let result = tokio::time::timeout(
             Duration::from_millis(100),
             send_trigger(
                 &sender,
-                |done| ControlMsg::TriggerMetricCollection(Some("pve-a".to_string()), done),
+                |done| ControlMsg::TriggerMetricCollection(vec!["pve-a".into()], done),
                 false,
             ),
         )
