@@ -174,7 +174,10 @@ impl Component for PdmMainMenu {
             tr!("Dashboard"),
             "dashboard",
             Some("fa fa-tachometer"),
-            move |_| View::new(None).into(),
+            {
+                let has_views = !props.view_list.is_empty();
+                move |_| View::new(None).has_views(has_views).into()
+            },
         );
 
         let mut views = Menu::new();

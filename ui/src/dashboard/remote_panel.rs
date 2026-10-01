@@ -74,7 +74,7 @@ impl Component for PdmRemotePanel {
         let (remote_icon, remote_text, failure) = match (status.failed_remotes, status.remotes) {
             (0, 0) => (
                 Fa::from(Status::Warning),
-                tr!("No remotes configured."),
+                tr!("No remotes available."),
                 false,
             ),
             (0, _) => (

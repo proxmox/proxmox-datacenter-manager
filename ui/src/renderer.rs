@@ -135,6 +135,17 @@ pub(crate) fn render_title_row(title: String, icon: &str) -> Row {
         .with_child(title)
 }
 
+/// The hint of an empty list of remotes: `add`, which tells to add one, or, as the list only has
+/// the remotes the user may see, whom to ask for a user who may not add remotes.
+pub(crate) fn no_remotes_hint(acl: &proxmox_yew_comp::AclContext, add: String) -> String {
+    match acl.check_privs(&["resource"], pdm_api_types::PRIV_RESOURCE_MODIFY) {
+        true => add,
+        false => tr!(
+            "Ask an administrator to add a remote or to grant you access to one, or log in as a user who may add remotes."
+        ),
+    }
+}
+
 /// A centered, large-icon empty state with a title and an explanatory hint.
 pub(crate) fn empty_state(icon: &str, title: String, hint: String) -> Html {
     Column::new()

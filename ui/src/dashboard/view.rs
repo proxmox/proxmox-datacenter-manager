@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use futures::join;
+use http::StatusCode;
 use js_sys::Date;
 use serde_json::{Value, json};
 use yew::virtual_dom::{VComp, VNode};
@@ -42,7 +43,9 @@ use pdm_api_types::subscription::RemoteSubscriptions;
 use pdm_api_types::views::{
     RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout, ViewTemplate, WidgetType,
 };
-use pdm_api_types::{CachedLocationInfo, PRIV_RESOURCE_MODIFY, TaskStatistics};
+use pdm_api_types::{
+    CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, TaskStatistics,
+};
 use pdm_client::types::TopEntities;
 use pdm_search::{Search, SearchTerm};
 
@@ -84,6 +87,9 @@ impl LayoutEditState {
 #[derive(Properties, PartialEq)]
 pub struct View {
     view: Option<AttrValue>,
+    /// Whether the user may open a view, which the empty state of the dashboard then points to.
+    #[prop_or_default]
+    has_views: bool,
 }
 
 impl From<View> for VNode {
@@ -95,7 +101,15 @@ impl From<View> for VNode {
 
 impl View {
     pub fn new(view: impl Into<Option<AttrValue>>) -> Self {
-        Self { view: view.into() }
+        Self {
+            view: view.into(),
+            has_views: false,
+        }
+    }
+
+    pub fn has_views(mut self, has_views: bool) -> Self {
+        self.has_views = has_views;
+        self
     }
 }
 
@@ -154,6 +168,11 @@ struct ViewComp {
 
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
+    /// Whether the privileges changed since the dashboard was created, so that they are the current
+    /// ones and not a copy that the browser kept.
+    acl_updated: bool,
+    /// Whether the status was refused for lack of privileges.
+    status_refused: bool,
 
     layout_edit: LayoutEditState,
     editing_state: SharedState<Vec<EditingMessage>>,
@@ -175,6 +194,7 @@ fn render_widget(
     item: &RowWidget,
     render_args: WidgetRenderArgs,
     refresh_config: RefreshConfig,
+    may_add_remotes: bool,
 ) -> Html {
     let WidgetRenderArgs {
         status,
@@ -190,11 +210,14 @@ fn render_widget(
         WidgetType::Guests { guest_type } => {
             create_guest_panel(guest_type.map(|g| g.into()), status)
         }
-        WidgetType::Remotes { show_wizard } => create_remote_panel(
-            status,
-            show_wizard.then_some(link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pve)))),
-            show_wizard.then_some(link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pbs)))),
-        ),
+        WidgetType::Remotes { show_wizard } => {
+            let show_wizard = *show_wizard && may_add_remotes;
+            create_remote_panel(
+                status,
+                show_wizard.then_some(link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pve)))),
+                show_wizard.then_some(link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pbs)))),
+            )
+        }
         WidgetType::PbsDatastores => create_pbs_datastores_panel(status),
         WidgetType::Subscription => create_subscription_panel(
             subscriptions.clone(),
@@ -230,6 +253,24 @@ fn render_widget(
 }
 
 impl ViewComp {
+    /// Whether the user may see any remote outside of a view.
+    fn may_audit_remotes(&self) -> bool {
+        self.acl_context
+            .any_privs_below(&["resource"], PRIV_RESOURCE_AUDIT)
+    }
+
+    fn remote_access(&self) -> RemoteAccess {
+        if self.status_refused {
+            RemoteAccess::No
+        } else if self.may_audit_remotes() {
+            RemoteAccess::Yes
+        } else if self.acl_updated {
+            RemoteAccess::No
+        } else {
+            RemoteAccess::Unknown
+        }
+    }
+
     fn may_edit_layout(&self, ctx: &yew::Context<Self>) -> bool {
         ctx.props().view.as_ref().is_some_and(|view| {
             self.acl_context
@@ -280,7 +321,13 @@ impl ViewComp {
         if let Some(data) = self.template.data.as_ref() {
             let link = ctx.link().clone();
             let (_, since) = get_task_options(self.refresh_config.task_last_hours);
-            let required = required_api_calls(&data.layout);
+            // without access to any remote, the default dashboard only shows its empty state
+            let required = if ctx.props().view.is_none() && self.remote_access() == RemoteAccess::No
+            {
+                RequiredApiCalls::default()
+            } else {
+                required_api_calls(&data.layout)
+            };
 
             self.loading = true;
             let view = ctx.props().view.clone();
@@ -421,6 +468,56 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
     api_calls
 }
 
+/// Whether the user may see any remote outside of a view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RemoteAccess {
+    Yes,
+    No,
+    /// The privileges say no, but they can be the outdated copy of an earlier session or of another
+    /// user, which the browser keeps until the current ones are loaded.
+    Unknown,
+}
+
+/// What the default dashboard shows.
+#[derive(Debug, PartialEq)]
+enum DefaultDashboard {
+    Loading,
+    /// The empty state, as there is no remote to show.
+    Empty,
+    Widgets,
+}
+
+/// Returns what the default dashboard shows for the access of the user and the loaded status.
+///
+/// With access, only a status that loaded without an error can tell that there is no remote:
+/// before it loads, nothing is known yet, and on an error, the widgets show it and keep refreshing,
+/// which the empty state does not. With unknown access, the empty state waits for the privileges,
+/// as they decide which one applies.
+fn default_dashboard(
+    access: RemoteAccess,
+    status: &LoadResult<ResourcesStatus, Error>,
+) -> DefaultDashboard {
+    let no_remotes = status.error.is_none()
+        && status
+            .data
+            .as_ref()
+            .is_some_and(|status| status.remotes + status.failed_remotes == 0);
+    match access {
+        RemoteAccess::No => DefaultDashboard::Empty,
+        RemoteAccess::Unknown if no_remotes || !status.has_data() => DefaultDashboard::Loading,
+        _ if no_remotes => DefaultDashboard::Empty,
+        _ => DefaultDashboard::Widgets,
+    }
+}
+
+/// Whether a request was refused for lack of privileges.
+fn is_forbidden(err: &Error) -> bool {
+    matches!(
+        err.downcast_ref::<proxmox_client::Error>(),
+        Some(proxmox_client::Error::Api(StatusCode::FORBIDDEN, _))
+    )
+}
+
 impl Component for ViewComp {
     type Message = Msg;
     type Properties = View;
@@ -435,7 +532,7 @@ impl Component for ViewComp {
         let refresh_config: PersistentState<RefreshConfig> =
             PersistentState::new(StorageLocation::local(refresh_config_id(&refresh_id)));
 
-        // only query the remotes if we're the default dashboard to show the warning
+        // the default dashboard reloads when the first remotes appear, to leave its empty state
         let (remote_list, _remote_list_handle) = if view.is_none() {
             let (list, handle) = link
                 .context(link.callback(Msg::RemoteListUpdate))
@@ -476,6 +573,8 @@ impl Component for ViewComp {
 
             acl_context,
             _acl_context_handle,
+            acl_updated: false,
+            status_refused: false,
 
             render_args: WidgetRenderArgs {
                 status: SharedState::new(LoadResult::new()),
@@ -502,7 +601,10 @@ impl Component for ViewComp {
                 }
             }
             Msg::LoadingResult(loading_result) => match loading_result {
-                LoadingResult::Resources(status) => self.render_args.status.write().update(status),
+                LoadingResult::Resources(status) => {
+                    self.status_refused = matches!(&status, Err(err) if is_forbidden(err));
+                    self.render_args.status.write().update(status);
+                }
                 LoadingResult::TopEntities(top_entities) => {
                     self.render_args.top_entities.write().update(top_entities)
                 }
@@ -647,7 +749,21 @@ impl Component for ViewComp {
                 }
             }
             Msg::UpdateAcl(acl_context) => {
+                let access = self.remote_access();
                 self.acl_context = acl_context;
+                self.acl_updated = true;
+                // current privileges overrule an earlier refusal
+                if self.may_audit_remotes() {
+                    self.status_refused = false;
+                }
+                // the default dashboard loads nothing while it knows of no access
+                if ctx.props().view.is_none()
+                    && access == RemoteAccess::No
+                    && self.remote_access() == RemoteAccess::Yes
+                {
+                    self.load_finished_time = None;
+                    self.reload(ctx);
+                }
                 // the layout editor drops its changes itself once it loses the editing state
                 if self.layout_edit == LayoutEditState::Editing && !self.may_edit_layout(ctx) {
                     self.layout_edit = LayoutEditState::Idle;
@@ -657,7 +773,11 @@ impl Component for ViewComp {
         true
     }
 
-    fn changed(&mut self, ctx: &Context<Self>, _old_props: &Self::Properties) -> bool {
+    fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
+        // the list of views only changes the empty state
+        if ctx.props().view == old_props.view {
+            return true;
+        }
         // this aborts a running save or load of the layout editor too
         self.async_pool = AsyncPool::new();
         if self.layout_edit == LayoutEditState::Editing {
@@ -667,6 +787,7 @@ impl Component for ViewComp {
         self.load_guard = None;
         self.render_args.subscriptions.write().clear();
         self.load_finished_time = None;
+        self.status_refused = false;
         let view = ctx.props().view.clone();
         self.async_pool.send_future(ctx.link().clone(), async move {
             Msg::ViewTemplateLoaded(load_template(view).await)
@@ -681,44 +802,62 @@ impl Component for ViewComp {
             return Progress::new().into();
         }
 
-        match self.remote_list.as_ref() {
-            Some(list) if list.is_empty() => {
-                return Column::new()
-                    .class(css::FlexFit)
-                    .class(css::AlignItems::Center)
-                    .class(css::JustifyContent::Center)
-                    .gap(2)
-                    .with_child(Container::new().with_child(empty_state(
-                        "server",
-                        tr!("No remotes configured yet"),
-                        tr!("Add a remote to see data here."),
-                    )))
-                    .with_child(
-                        Row::new()
-                            .gap(2)
-                            .with_child(
-                                Button::new(tr!("Add PVE Remote"))
-                                    .class(css::ColorScheme::Primary)
-                                    .on_activate(
-                                        link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pve))),
-                                    ),
-                            )
-                            .with_child(
-                                Button::new(tr!("Add PBS Remote"))
-                                    .class(css::ColorScheme::Primary)
-                                    .on_activate(
-                                        link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pbs))),
-                                    ),
-                            ),
-                    )
-                    .with_optional_child(self.show_create_wizard.map(|remote_type| {
-                        AddWizard::new(remote_type)
-                            .on_close(link.callback(|_| Msg::CreateWizard(None)))
-                            .on_submit(move |ctx| crate::remotes::create_remote(ctx, remote_type))
-                    }))
-                    .into();
-            }
-            _ => {}
+        let may_add_remotes = self
+            .acl_context
+            .check_privs(&["resource"], PRIV_RESOURCE_MODIFY);
+
+        let state = match props.view {
+            Some(_) => DefaultDashboard::Widgets,
+            None => default_dashboard(self.remote_access(), &self.render_args.status.read()),
+        };
+        if state == DefaultDashboard::Loading {
+            return Progress::new().into();
+        }
+        if state == DefaultDashboard::Empty {
+            let hint = if !may_add_remotes && props.has_views {
+                tr!(
+                    "Open one of your views in the menu under Views to see its data. To see data here, ask an administrator to add a remote or to grant you access to one."
+                )
+            } else {
+                crate::renderer::no_remotes_hint(
+                    &self.acl_context,
+                    tr!("Add a remote to see data here."),
+                )
+            };
+            return Column::new()
+                .class(css::FlexFit)
+                .class(css::AlignItems::Center)
+                .class(css::JustifyContent::Center)
+                .gap(2)
+                .with_child(Container::new().with_child(empty_state(
+                    "server",
+                    tr!("No remotes available"),
+                    hint,
+                )))
+                .with_optional_child(may_add_remotes.then(|| {
+                    Row::new()
+                        .gap(2)
+                        .with_child(
+                            Button::new(tr!("Add PVE Remote"))
+                                .class(css::ColorScheme::Primary)
+                                .on_activate(
+                                    link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pve))),
+                                ),
+                        )
+                        .with_child(
+                            Button::new(tr!("Add PBS Remote"))
+                                .class(css::ColorScheme::Primary)
+                                .on_activate(
+                                    link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pbs))),
+                                ),
+                        )
+                }))
+                .with_optional_child(self.show_create_wizard.map(|remote_type| {
+                    AddWizard::new(remote_type)
+                        .on_close(link.callback(|_| Msg::CreateWizard(None)))
+                        .on_submit(move |ctx| crate::remotes::create_remote(ctx, remote_type))
+                }))
+                .into();
         }
 
         let may_edit_layout = self.may_edit_layout(ctx);
@@ -760,6 +899,7 @@ impl Component for ViewComp {
                                 widget,
                                 args.clone(),
                                 refresh_config.clone(),
+                                may_add_remotes,
                             )
                         }
                     })
@@ -989,7 +1129,62 @@ fn create_unknown_widget_panel(widget_type: &str) -> Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{EditingMessage, LayoutEditState};
+    use anyhow::Error;
+
+    use pdm_api_types::resource::ResourcesStatus;
+
+    use super::{
+        DefaultDashboard, EditingMessage, LayoutEditState, RemoteAccess, default_dashboard,
+        is_forbidden,
+    };
+    use crate::LoadResult;
+
+    #[test]
+    fn default_dashboard_state() {
+        use DefaultDashboard::*;
+        use RemoteAccess::*;
+
+        let status = |remotes, failed_remotes| ResourcesStatus {
+            remotes,
+            failed_remotes,
+            ..Default::default()
+        };
+        let state = |access, result: Option<Result<ResourcesStatus, Error>>| {
+            let mut status = LoadResult::new();
+            if let Some(result) = result {
+                status.update(result);
+            }
+            default_dashboard(access, &status)
+        };
+
+        // nothing loaded yet
+        assert_eq!(state(Yes, None), Widgets);
+        assert_eq!(state(No, None), Empty);
+        assert_eq!(state(Unknown, None), Loading);
+
+        // no remote to show
+        assert_eq!(state(Yes, Some(Ok(status(0, 0)))), Empty);
+        assert_eq!(state(Unknown, Some(Ok(status(0, 0)))), Loading);
+
+        // remotes, including failed ones, or a load error
+        for access in [Yes, Unknown] {
+            assert_eq!(state(access, Some(Ok(status(1, 0)))), Widgets);
+            assert_eq!(state(access, Some(Ok(status(0, 1)))), Widgets);
+            assert_eq!(state(access, Some(Err(Error::msg("failed")))), Widgets);
+        }
+        assert_eq!(state(No, Some(Ok(status(1, 0)))), Empty);
+    }
+
+    #[test]
+    fn refusal_for_lack_of_privileges() {
+        let api_error =
+            |status| Error::from(proxmox_client::Error::Api(status, "no access".to_string()));
+        assert!(is_forbidden(&api_error(http::StatusCode::FORBIDDEN)));
+        assert!(!is_forbidden(&api_error(
+            http::StatusCode::INTERNAL_SERVER_ERROR
+        )));
+        assert!(!is_forbidden(&Error::msg("connection refused")));
+    }
 
     #[test]
     fn layout_edit_transitions() {
