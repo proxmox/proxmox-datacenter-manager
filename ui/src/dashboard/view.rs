@@ -145,6 +145,7 @@ pub enum Msg {
     LayoutSaved(
         Result<(), Error>,
         Result<(ViewTemplate, Option<Value>), Error>,
+        ViewTemplate,
     ),
     ForceSubscriptionUpdate,
     ReloadMigrations,
@@ -805,14 +806,20 @@ impl Component for ViewComp {
                     // load the result, saving changes the digest and a failure may be due to a
                     // concurrent change
                     let loaded = load_template(Some(view)).await;
-                    Msg::LayoutSaved(result, loaded)
+                    Msg::LayoutSaved(result, loaded, template)
                 });
             }
-            Msg::LayoutSaved(result, loaded) => {
+            Msg::LayoutSaved(result, loaded, submitted) => {
                 let saved = result.is_ok();
                 self.update_result.update(result);
                 if saved {
-                    self.apply_template(ctx, loaded);
+                    match loaded {
+                        Ok(loaded) => self.apply_template(ctx, Ok(loaded)),
+                        Err(err) => {
+                            self.apply_template(ctx, Ok((submitted, None)));
+                            self.template.error = Some(err);
+                        }
+                    }
                     self.layout_edit = LayoutEditState::Idle;
                 } else {
                     // Keep editing the layout that could not be saved. Taking the current digest
