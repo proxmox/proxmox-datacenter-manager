@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use proxmox_yew_comp::{
-    Status, TaskViewer,
+    AclContext, Status, TaskViewer,
     common_api_types::TaskStatusClass,
     http_get,
     utils::{format_duration_human, render_epoch},
@@ -26,7 +26,7 @@ use pwt::{
 use pwt::{state::Store, tr, widget::Dialog};
 
 use pbs_api_types::TaskListItem;
-use pdm_api_types::{RemoteUpid, TaskFilters, TaskStateType};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid, TaskFilters, TaskStateType};
 
 use crate::dashboard::view::ViewContext;
 use crate::tasks::{TaskWorkerType, format_optional_remote_upid};
@@ -65,6 +65,7 @@ impl From<FilteredTasks> for VNode {
 pub enum Msg {
     LoadFinished(Result<Vec<TaskListItem>, Error>),
     ShowTask(Option<(RemoteUpid, Option<i64>)>),
+    UpdateAcl(AclContext),
 }
 
 pub struct PdmFilteredTasks {
@@ -72,6 +73,8 @@ pub struct PdmFilteredTasks {
     task_info: Option<(RemoteUpid, Option<i64>)>,
     loading: bool,
     last_error: Option<Error>,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
     _async_pool: AsyncPool,
 }
 
@@ -136,6 +139,9 @@ impl Component for PdmFilteredTasks {
             .context::<ViewContext>(Callback::from(|_| {}))
             .and_then(|(context, _)| context.name);
         let link = ctx.link().clone();
+        let (acl_context, _acl_context_handle) = link
+            .context(link.callback(Msg::UpdateAcl))
+            .expect("acl context not present");
         let _async_pool = AsyncPool::new();
         _async_pool.send_future(link, async move {
             let res = Self::load(since, status, grouping, view).await;
@@ -146,6 +152,8 @@ impl Component for PdmFilteredTasks {
             task_info: None,
             loading: true,
             last_error: None,
+            acl_context,
+            _acl_context_handle,
             _async_pool,
         }
     }
@@ -171,6 +179,9 @@ impl Component for PdmFilteredTasks {
             }
             Msg::ShowTask(task) => {
                 self.task_info = task;
+            }
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
             }
         }
         true
@@ -213,8 +224,11 @@ impl Component for PdmFilteredTasks {
                 .on_close(props.on_close.clone())
                 .with_child(
                     Mask::new(
-                        DataTable::new(filtered_tasks_columns(ctx), self.task_store.clone())
-                            .class(FlexFit),
+                        DataTable::new(
+                            filtered_tasks_columns(ctx, self.acl_context.clone()),
+                            self.task_store.clone(),
+                        )
+                        .class(FlexFit),
                     )
                     .class(FlexFit)
                     .visible(self.loading),
@@ -226,6 +240,7 @@ impl Component for PdmFilteredTasks {
 
 fn filtered_tasks_columns(
     ctx: &Context<PdmFilteredTasks>,
+    acl_context: AclContext,
 ) -> Rc<Vec<DataTableHeader<TaskListItem>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Remote"))
@@ -285,15 +300,24 @@ fn filtered_tasks_columns(
             .render({
                 let link = ctx.link().clone();
                 move |item: &TaskListItem| {
-                    let upid = item.upid.clone();
+                    let Ok(upid) = item.upid.parse::<RemoteUpid>() else {
+                        return Html::default();
+                    };
+                    let may_audit =
+                        acl_context.check_privs(&["resource", upid.remote()], PRIV_RESOURCE_AUDIT);
+                    let tip = if may_audit {
+                        tr!("Open Task")
+                    } else {
+                        tr!("Requires {0} on the remote", "Resource.Audit")
+                    };
                     let endtime = item.endtime;
                     let link = link.clone();
-                    let icon = ActionIcon::new("fa fa-chevron-right").on_activate(move |_| {
-                        if let Ok(upid) = upid.parse::<RemoteUpid>() {
-                            link.send_message(Msg::ShowTask(Some((upid, endtime))));
-                        }
-                    });
-                    Tooltip::new(icon).tip(tr!("Open Task")).into()
+                    let icon = ActionIcon::new("fa fa-chevron-right")
+                        .disabled(!may_audit)
+                        .on_activate(move |_| {
+                            link.send_message(Msg::ShowTask(Some((upid.clone(), endtime))));
+                        });
+                    Tooltip::new(icon).tip(tip).into()
                 }
             })
             .into(),
