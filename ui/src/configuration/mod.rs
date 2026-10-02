@@ -9,7 +9,7 @@ use proxmox_yew_comp::configuration::{DnsPanel, NetworkView};
 use proxmox_yew_comp::tfa::TfaView;
 use proxmox_yew_comp::{AclContext, AclEdit, AclView, AuthView, TokenPanel, UserPanel};
 
-use pdm_api_types::PRIV_SYS_AUDIT;
+use pdm_api_types::{PRIV_ACCESS_MODIFY, PRIV_SYS_AUDIT};
 
 mod permission_path_selector;
 mod webauthn;
@@ -61,6 +61,8 @@ pub fn system_configuration() -> Html {
 pub fn access_control() -> Html {
     let acl_edit = AclEdit::new(tr!("Path"), PermissionPathSelector::new()).default_role("Auditor");
     let user_management_revision = use_mut_ref(|| 0usize);
+    let may_modify_users = use_context::<AclContext>()
+        .is_some_and(|acl| acl.check_privs(&["access", "users"], PRIV_ACCESS_MODIFY));
 
     let panel = TabPanel::new()
         .state_id(StorageLocation::session("AccessControlState"))
@@ -81,7 +83,11 @@ pub fn access_control() -> Html {
                 Container::new()
                     .class("pwt-content-spacer")
                     .class(pwt::css::FlexFit)
-                    .with_child(UserPanel::new().product_realm(AttrValue::from("pdm")))
+                    .with_child(
+                        UserPanel::new()
+                            .product_realm(AttrValue::from("pdm"))
+                            .readonly(!may_modify_users),
+                    )
                     // forces a reload when the tab becomes visible again
                     .key(format!(
                         "user-management-{}",
