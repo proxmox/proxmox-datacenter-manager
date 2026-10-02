@@ -47,7 +47,6 @@ enum Msg {
     RebootOrShutdown(NodePowerCommand),
     ShowPowerCommandNotice(Option<NodePowerCommand>),
     ShowSystemReport(bool),
-    ShowPackageVersions(bool),
     RrdLoadFinished(Result<Vec<PdmNodeDatapoint>, proxmox_client::Error>),
     UpdateAcl(AclContext),
 }
@@ -81,7 +80,6 @@ struct PdmNodeStatus {
     abort_guard: Option<AsyncAbortGuard>,
     power_command_notice: Option<NodePowerCommand>,
     show_system_report: bool,
-    show_package_versions: bool,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
 
@@ -186,9 +184,20 @@ impl PdmNodeStatus {
             .on_done(ctx.link().callback(|_| Msg::ShowSystemReport(false)))
             .into()
     }
+}
 
-    fn create_package_version_dialog(&self, ctx: &yew::Context<Self>) -> Html {
-        // TODO: factor out to dedicated helper/component in proxmox-yew-comp
+#[function_component]
+pub(super) fn PackageVersionsButton() -> Html {
+    let show = use_state(|| false);
+    let button: Html = Button::new(tr!("Package Versions"))
+        .class(pwt::css::ColorScheme::Neutral)
+        .icon_class("fa fa-gift")
+        .onclick({
+            let show = show.clone();
+            move |_| show.set(true)
+        })
+        .into();
+    let dialog = (*show).then(|| {
         proxmox_yew_comp::DataViewWindow::new(tr!("Package Versions"))
             .width(600)
             .height(600)
@@ -251,9 +260,9 @@ impl PdmNodeStatus {
                     )
                     .into()
             })
-            .on_done(ctx.link().callback(|_| Msg::ShowPackageVersions(false)))
-            .into()
-    }
+            .on_done(move |_| show.set(false))
+    });
+    html! { <>{button}{dialog.map(Html::from)}</> }
 }
 
 impl Component for PdmNodeStatus {
@@ -299,7 +308,6 @@ impl Component for PdmNodeStatus {
             abort_guard: None,
             power_command_notice: None,
             show_system_report: false,
-            show_package_versions: false,
             acl_context,
             _acl_context_handle,
         }
@@ -325,10 +333,6 @@ impl Component for PdmNodeStatus {
             }
             Msg::ShowSystemReport(show_system_report) => {
                 self.show_system_report = show_system_report;
-                true
-            }
-            Msg::ShowPackageVersions(show_package_versions) => {
-                self.show_package_versions = show_package_versions;
                 true
             }
             Msg::ReloadRrd => {
@@ -465,14 +469,7 @@ impl Component for PdmNodeStatus {
                     .with_child(
                         Row::new()
                             .gap(1)
-                            .with_child(
-                                Button::new(tr!("Package Versions"))
-                                    .class(pwt::css::ColorScheme::Neutral)
-                                    .icon_class("fa fa-gift")
-                                    .onclick(
-                                        ctx.link().callback(|_| Msg::ShowPackageVersions(true)),
-                                    ),
-                            )
+                            .with_child(html! { <PackageVersionsButton/> })
                             .with_child(
                                 Button::new(tr!("System Report"))
                                     .class(pwt::css::ColorScheme::Neutral)
@@ -626,10 +623,6 @@ impl Component for PdmNodeStatus {
             .with_optional_child(
                 self.show_system_report
                     .then_some(self.create_system_report_dialog(ctx)),
-            )
-            .with_optional_child(
-                self.show_package_versions
-                    .then_some(self.create_package_version_dialog(ctx)),
             )
             .with_optional_child(self.power_command_notice.map(|command| {
                 let (title, message) = match command {

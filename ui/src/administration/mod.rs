@@ -6,7 +6,7 @@ use pwt::props::StorageLocation;
 use yew::virtual_dom::{VComp, VNode};
 
 use pwt::state::NavigationContainer;
-use pwt::widget::{Container, MiniScrollMode, TabBarItem, TabPanel};
+use pwt::widget::{Column, Container, MiniScrollMode, Row, TabBarItem, TabPanel};
 
 use pwt_macros::builder;
 
@@ -17,6 +17,8 @@ use pwt_macros::builder;
 //pub use services::Services;
 
 mod node_status;
+
+use node_status::PackageVersionsButton;
 
 use proxmox_yew_comp::{
     AccessLog, AclContext, AptHistory, AptPackageManager, AptRepositories, ExistingProduct, Syslog,
@@ -109,10 +111,10 @@ impl Component for PdmServerAdministration {
         )
         */
 
-        if self
+        let may_audit_status = self
             .acl_context
-            .check_privs(&["system", "status"], PRIV_SYS_AUDIT)
-        {
+            .check_privs(&["system", "status"], PRIV_SYS_AUDIT);
+        if may_audit_status {
             panel.add_item_builder(
                 TabBarItem::new()
                     .key("status")
@@ -132,9 +134,14 @@ impl Component for PdmServerAdministration {
                     .label(tr!("Updates"))
                     .icon_class("fa fa-refresh"),
                 move |_| {
-                    Container::new()
+                    Column::new()
                         .class("pwt-content-spacer")
                         .class(pwt::css::FlexFit)
+                        .gap(2)
+                        .with_optional_child(
+                            (!may_audit_status)
+                                .then(|| Row::new().with_child(html! { <PackageVersionsButton/> })),
+                        )
                         .with_child(
                             AptPackageManager::new()
                                 .enable_upgrade(enable_upgrade)
