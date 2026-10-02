@@ -22,7 +22,7 @@ use pdm_api_types::resource::AsResourceView;
 use pdm_api_types::views::LeaderboardType;
 use pdm_client::types::{Resource, TopEntity};
 
-use crate::LoadResult;
+use crate::{LoadResult, RemoteList};
 use crate::{
     dashboard::{create_title_with_icon, loading_column},
     get_deep_url, navigate_to,
@@ -58,6 +58,7 @@ impl From<TopEntities> for VNode {
 pub enum Msg {
     ShowTooltip(PointerEvent, Resource),
     HideTooltip,
+    RemoteListChanged,
 }
 
 struct TooltipInfo {
@@ -71,17 +72,23 @@ struct TopEntitiesComp {
     tooltip_info: Option<TooltipInfo>,
     tooltip_ref: NodeRef,
     tooltip_anchor: NodeRef,
+    _remote_list_handle: ContextHandle<RemoteList>,
 }
 
 impl Component for TopEntitiesComp {
     type Message = Msg;
     type Properties = TopEntities;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
+    fn create(ctx: &yew::Context<Self>) -> Self {
+        let (_, _remote_list_handle) = ctx
+            .link()
+            .context(ctx.link().callback(|_: RemoteList| Msg::RemoteListChanged))
+            .expect("no remote list context");
         Self {
             tooltip_info: None,
             tooltip_ref: NodeRef::default(),
             tooltip_anchor: NodeRef::default(),
+            _remote_list_handle,
         }
     }
 
@@ -119,6 +126,7 @@ impl Component for TopEntitiesComp {
             Msg::HideTooltip => {
                 self.tooltip_info = None;
             }
+            Msg::RemoteListChanged => {}
         }
 
         true
@@ -175,17 +183,15 @@ impl Component for TopEntitiesComp {
                     .with_child(Container::from_tag("span").with_child("-"))
                     .with_child(render_resource_name(resource, false))
                     .with_flex_spacer()
-                    // FIXME: add link
-                    .with_child(ActionIcon::new("fa fa-external-link").on_activate({
-                        let link = ctx.link().clone();
-                        let remote = remote.clone();
-                        let id = resource.id();
-                        move |_| {
-                            if let Some(url) = get_deep_url(&link, &remote, node.as_deref(), &id) {
-                                let _ = web_sys::window().unwrap().open_with_url(&url.href());
-                            }
-                        }
-                    }))
+                    .with_optional_child(
+                        get_deep_url(ctx.link(), remote, node.as_deref(), &resource.id()).map(
+                            |url| {
+                                ActionIcon::new("fa fa-external-link").on_activate(move |_| {
+                                    let _ = web_sys::window().unwrap().open_with_url(&url.href());
+                                })
+                            },
+                        ),
+                    )
                     .style("white-space", "nowrap"),
             );
 
