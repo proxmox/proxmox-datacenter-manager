@@ -30,6 +30,7 @@ impl SubscriptionPanel {
 
 pub enum Msg {
     Checking,
+    CheckFinished(Result<(), anyhow::Error>),
     LoadFinished(Value),
 }
 
@@ -63,7 +64,6 @@ impl LoadableComponent for ProxmoxSubscriptionPanel {
             Msg::LoadFinished(value) => {
                 self.data = Some(Rc::new(value));
                 self.loaded = true;
-                self.checking = false;
             }
             Msg::Checking => {
                 self.checking = true;
@@ -71,12 +71,17 @@ impl LoadableComponent for ProxmoxSubscriptionPanel {
                 link.spawn({
                     let link = link.clone();
                     async move {
-                        match http_post(SUBSCRIPTION_URL, None).await {
-                            Ok(()) => link.send_reload(),
-                            Err(err) => link.show_error(tr!("Error"), err.to_string(), true),
-                        }
+                        let result = http_post(SUBSCRIPTION_URL, None).await;
+                        link.send_message(Msg::CheckFinished(result));
                     }
                 });
+            }
+            Msg::CheckFinished(result) => {
+                self.checking = false;
+                match result {
+                    Ok(()) => ctx.link().send_reload(),
+                    Err(err) => ctx.link().show_error(tr!("Error"), err.to_string(), true),
+                }
             }
         }
         true
