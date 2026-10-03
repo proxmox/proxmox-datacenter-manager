@@ -128,7 +128,10 @@ fn main_do() -> Result<(), Error> {
 
     let cli_parser = proxmox_router::cli::CommandLine::new(cmd_def)
         .with_async(|future| proxmox_async::runtime::main(future));
-    let invocation = cli_parser.parse(&mut rpcenv, std::env::args())?;
+    // The parser and the command handlers print their errors themselves.
+    let Ok(invocation) = cli_parser.parse(&mut rpcenv, std::env::args()) else {
+        std::process::exit(1);
+    };
 
     env.connect_args = rpcenv
         .take_global_option()
@@ -147,7 +150,9 @@ fn main_do() -> Result<(), Error> {
         bail!("failed to initialize environment");
     }
 
-    invocation.call(&mut rpcenv)?;
+    if invocation.call(&mut rpcenv).is_err() {
+        std::process::exit(1);
+    }
 
     if let Err(err) = self::env().remember_current_server() {
         eprintln!("error setting current server: {err:?}");
