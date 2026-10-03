@@ -129,6 +129,15 @@ pub struct PveTreeComp {
     filter: String,
     _nav_handle: ContextHandle<NavigationContext>,
     view_selection: Selection,
+    pending_key: Option<Key>,
+}
+
+fn route_key(remote: &str, path: &str) -> Key {
+    if path == "_" || path == "datacenter" || path.is_empty() {
+        Key::from("__root__")
+    } else {
+        Key::from(format!("remote/{remote}/{}", path.replace('+', "/")))
+    }
 }
 
 pwt::impl_deref_mut_property!(PveTreeComp, state, LoadableComponentState<ViewState>);
@@ -215,21 +224,27 @@ impl PveTreeComp {
             .next()
             .map(|c| c.key())
             .unwrap_or(Key::from("__root__"));
-        let select_key = self
-            .view_selection
-            .selected_key()
-            .unwrap_or(first_id.clone());
+        self.store.write().update_root_tree(tree);
+        self.store.write().set_view_root(true);
         if !self.loaded {
-            if let Some(node) = tree.lookup_node(&select_key) {
+            self.loaded = true;
+            let select_key = self
+                .pending_key
+                .take()
+                .or_else(|| self.view_selection.selected_key())
+                .unwrap_or_else(|| first_id.clone());
+            let record = self
+                .store
+                .read()
+                .lookup_node(&select_key)
+                .map(|node| node.record().clone());
+            if let Some(record) = record {
                 self.view_selection.select(select_key);
-                ctx.props().on_select.emit(node.record().clone());
+                ctx.props().on_select.emit(record);
             } else {
                 self.view_selection.select(first_id);
             }
         }
-        self.store.write().update_root_tree(tree);
-        self.store.write().set_view_root(true);
-        self.loaded = true;
     }
 }
 
@@ -265,8 +280,7 @@ impl LoadableComponent for PveTreeComp {
             }))
             .unwrap();
 
-        let path = _nav_ctx.path();
-        ctx.link().send_message(Msg::RouteChanged(path));
+        let pending_key = Some(route_key(&ctx.props().remote, &_nav_ctx.path()));
 
         let mut state = LoadableComponentState::new();
         state.set_task_base_url(get_base_url(&ctx.props().remote));
@@ -284,6 +298,7 @@ impl LoadableComponent for PveTreeComp {
             filter: String::new(),
             _nav_handle,
             view_selection,
+            pending_key,
         }
     }
 
@@ -350,13 +365,19 @@ impl LoadableComponent for PveTreeComp {
                     }
                 });
             }
+            Msg::KeySelected(None) if !self.loaded => return false,
             Msg::KeySelected(key) => {
                 let key = key.unwrap_or_else(|| Key::from("__root__"));
-                let store = self.store.read();
-                let root = store.root().unwrap();
+                if !self.loaded {
+                    self.pending_key = Some(key.clone());
+                }
+                let record = self
+                    .store
+                    .read()
+                    .lookup_node(&key)
+                    .map(|node| node.record().clone());
 
-                if let Some(node) = root.find_node_by_key(&key) {
-                    let record = node.record().clone();
+                if let Some(record) = record {
                     if let Some(nav) = ctx.link().nav_context() {
                         let new_path = record.get_path();
                         let current_path = nav.path();
@@ -369,16 +390,12 @@ impl LoadableComponent for PveTreeComp {
                 }
             }
             Msg::RouteChanged(path) => {
-                let key = if path == "_" || path == "datacenter" || path == "" {
-                    Key::from("__root__")
+                let key = route_key(&ctx.props().remote, &path);
+                if self.loaded {
+                    self.view_selection.select(key);
                 } else {
-                    Key::from(format!(
-                        "remote/{}/{}",
-                        ctx.props().remote,
-                        path.replace("+", "/")
-                    ))
-                };
-                self.view_selection.select(key);
+                    self.pending_key = Some(key);
+                }
             }
             Msg::Filter(text) => {
                 self.filter = text;
@@ -747,4 +764,28 @@ fn columns(
             })
             .into(),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Key, route_key};
+
+    #[test]
+    fn route_key_maps_root_and_resources() {
+        for root in ["", "_", "datacenter"] {
+            assert_eq!(route_key("pdmtest", root), Key::from("__root__"), "{root}");
+        }
+        assert_eq!(
+            route_key("pdmtest", "guest+200"),
+            Key::from("remote/pdmtest/guest/200")
+        );
+        assert_eq!(
+            route_key("pdmtest", "node+pdmtest1"),
+            Key::from("remote/pdmtest/node/pdmtest1")
+        );
+        assert_eq!(
+            route_key("pdmtest", "storage+pdmtest1+local"),
+            Key::from("remote/pdmtest/storage/pdmtest1/local")
+        );
+    }
 }

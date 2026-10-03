@@ -74,12 +74,29 @@ pub enum Msg {
     RouteChanged(String),
 }
 
+fn route_key(path: &str) -> Key {
+    if path == "_" || path.is_empty() {
+        Key::from("__root__")
+    } else {
+        Key::from(path)
+    }
+}
+
+fn route_matches_current(current: &str, route: &str) -> bool {
+    if route.is_empty() {
+        current.is_empty() || current == "_"
+    } else {
+        current == route
+    }
+}
+
 #[doc(hidden)]
 pub struct PbsTreeComp {
     columns: Rc<Vec<DataTableHeader<PbsTreeNode>>>,
     filter: String,
     store: TreeStore<PbsTreeNode>,
     view_selection: Selection,
+    pending_key: Option<Key>,
     loaded: bool,
     _nav_handle: ContextHandle<NavigationContext>,
 }
@@ -101,19 +118,26 @@ impl PbsTreeComp {
             (PbsTreeNode::Datastore(a), PbsTreeNode::Datastore(b)) => a.name.cmp(&b.name),
         });
 
+        self.store.write().update_root_tree(tree);
         if !self.loaded {
+            self.loaded = true;
             let select_key = self
-                .view_selection
-                .selected_key()
-                .unwrap_or(Key::from("__root__"));
-            if let Some(node) = tree.lookup_node(&select_key) {
+                .pending_key
+                .take()
+                .or_else(|| self.view_selection.selected_key())
+                .unwrap_or_else(|| Key::from("__root__"));
+            let record = self
+                .store
+                .read()
+                .lookup_node(&select_key)
+                .map(|node| node.record().clone());
+            if let Some(record) = record {
                 self.view_selection.select(select_key);
-                ctx.props().on_select.emit(node.record().clone());
+                ctx.props().on_select.emit(record);
+            } else {
+                self.view_selection.select(Key::from("__root__"));
             }
         }
-
-        self.store.write().update_root_tree(tree);
-        self.loaded = true;
     }
 }
 
@@ -144,8 +168,7 @@ impl Component for PbsTreeComp {
             }))
             .unwrap();
 
-        let path = _nav_ctx.path();
-        ctx.link().send_message(Msg::RouteChanged(path));
+        let pending_key = Some(route_key(&_nav_ctx.path()));
         Self {
             columns: columns(
                 ctx.link().clone(),
@@ -156,6 +179,7 @@ impl Component for PbsTreeComp {
             filter: String::new(),
             store,
             view_selection,
+            pending_key,
             loaded: false,
             _nav_handle,
         }
@@ -180,29 +204,39 @@ impl Component for PbsTreeComp {
                 }
                 changed
             }
+            Msg::KeySelected(None) if !self.loaded => return false,
             Msg::KeySelected(key) => {
                 let key = key.unwrap_or_else(|| Key::from("__root__"));
-                let store = self.store.read();
-                let root = store.root().unwrap();
+                if !self.loaded {
+                    self.pending_key = Some(key.clone());
+                }
+                let record = self
+                    .store
+                    .read()
+                    .lookup_node(&key)
+                    .map(|node| node.record().clone());
 
-                if let Some(node) = root.find_node_by_key(&key) {
-                    let record = node.record().clone();
+                if let Some(record) = record {
                     let route = match &record {
                         PbsTreeNode::Root => String::new(),
                         PbsTreeNode::Datastore(datastore) => datastore.name.to_string(),
                     };
-                    ctx.link().push_relative_route(&route);
+                    if let Some(nav) = ctx.link().nav_context() {
+                        if !route_matches_current(&nav.path(), &route) {
+                            ctx.link().push_relative_route(&route);
+                        }
+                    }
                     ctx.props().on_select.emit(record);
                 }
                 true
             }
             Msg::RouteChanged(path) => {
-                let key = if path == "_" || path.is_empty() {
-                    Key::from("__root__")
+                let key = route_key(&path);
+                if self.loaded {
+                    self.view_selection.select(key);
                 } else {
-                    Key::from(path)
-                };
-                self.view_selection.select(key);
+                    self.pending_key = Some(key);
+                }
                 true
             }
         }
@@ -322,4 +356,25 @@ fn columns(
         .into();
 
     Rc::new(vec![tree_column, link_column])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Key, route_key, route_matches_current};
+
+    #[test]
+    fn route_key_maps_root_and_datastores() {
+        assert_eq!(route_key(""), Key::from("__root__"));
+        assert_eq!(route_key("_"), Key::from("__root__"));
+        assert_eq!(route_key("pdmtest-store"), Key::from("pdmtest-store"));
+    }
+
+    #[test]
+    fn route_matches_current_handles_empty_root_segment() {
+        assert!(route_matches_current("", ""));
+        assert!(route_matches_current("_", ""));
+        assert!(!route_matches_current("pdmtest-store", ""));
+        assert!(route_matches_current("pdmtest-store", "pdmtest-store"));
+        assert!(!route_matches_current("_", "pdmtest-store"));
+    }
 }
