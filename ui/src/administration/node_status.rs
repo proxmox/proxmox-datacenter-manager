@@ -94,6 +94,14 @@ impl PdmNodeStatus {
         Msg::RrdLoadFinished(res)
     }
 
+    fn schedule_rrd_reload(&mut self, ctx: &yew::Context<Self>) {
+        let link = ctx.link().clone();
+        self._timeout = Some(gloo_timers::callback::Timeout::new(
+            ctx.props().rrd_interval,
+            move || link.send_message(Msg::ReloadRrd),
+        ));
+    }
+
     fn change_power_state(&mut self, ctx: &yew::Context<Self>, command: NodePowerCommand) {
         let link = ctx.link().clone();
         self.abort_guard.replace(AsyncAbortGuard::spawn(async move {
@@ -387,16 +395,13 @@ impl Component for PdmNodeStatus {
 
                     self.time_data = Rc::new(time_vec);
 
-                    let link = ctx.link().clone();
-                    self._timeout = Some(gloo_timers::callback::Timeout::new(
-                        ctx.props().rrd_interval,
-                        move || link.send_message(Msg::ReloadRrd),
-                    ));
-
+                    self.schedule_rrd_reload(ctx);
                     true
                 }
                 Err(err) => {
                     self.error = Some(err.into());
+                    // keep trying, the error may be temporary
+                    self.schedule_rrd_reload(ctx);
                     true
                 }
             },
