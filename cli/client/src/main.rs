@@ -150,7 +150,19 @@ fn main_do() -> Result<(), Error> {
         bail!("failed to initialize environment");
     }
 
-    if invocation.call(&mut rpcenv).is_err() {
+    if let Err(err) = invocation.call(&mut rpcenv) {
+        // the server answers with 401 without a valid ticket
+        let unauthorized = err.chain().any(|err| {
+            matches!(
+                err.downcast_ref(),
+                Some(proxmox_client::Error::Unauthorized)
+            )
+        });
+        if unauthorized {
+            eprintln!(
+                "not logged in or the login expired, run 'proxmox-datacenter-manager-client login' first"
+            );
+        }
         std::process::exit(1);
     }
 
