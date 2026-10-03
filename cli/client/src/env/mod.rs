@@ -43,6 +43,8 @@ const USERID_CACHE_PATH: &str = xdg_path!("userid");
 const FINGERPRINT_CACHE_PATH: &str = xdg_path!("fingerprints");
 const CURRENT_SERVER_CACHE_PATH: &str = xdg_path!("current-server");
 
+const DEFAULT_PORT: u16 = 8443;
+
 /// Check whether we want "fancy" output.
 pub fn use_emoji() -> bool {
     static USE_EMOJI: OnceLock<bool> = OnceLock::new();
@@ -58,8 +60,9 @@ pub fn emoji(which: &str) -> &str {
     if use_emoji() { which } else { "" }
 }
 
+/// The server of the last successful command.
 #[derive(Deserialize, Serialize)]
-struct CurrentServer {
+pub struct CurrentServer {
     host: String,
     user: Userid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,8 +90,8 @@ impl Env {
             .connect_args
             .host
             .as_deref()
-            .ok_or_else(|| format_err!("no host specified"))?;
-        let port = self.connect_args.port.unwrap_or(8443);
+            .ok_or_else(|| format_err!("no host specified, use '--host' or PDM_HOST"))?;
+        let port = self.connect_args.port.unwrap_or(DEFAULT_PORT);
 
         if host.contains(':') {
             Ok(format!("https://[{host}]:{port}/"))
@@ -112,18 +115,12 @@ impl Env {
         Ok(this)
     }
 
-    /// Recall from `~/.cache/current-server`, unless parameters have been set.
+    /// Recall the server of the last successful command from `~/.cache/current-server`. Its host,
+    /// user and port are used unless the options or the environment set any of them.
     ///
-    /// Returns the fingerprint used with the recalled server, which is not set right away, as it
-    /// only applies if no other source sets one.
-    pub fn recall_current_server(&mut self) -> Result<Option<Fingerprint>, Error> {
-        if self.connect_args.host.is_some()
-            || self.connect_args.user.is_some()
-            || self.connect_args.port.is_some()
-        {
-            return Ok(None);
-        }
-
+    /// Its fingerprint is not set right away, as it only applies to its host and port, and only if
+    /// no other source sets one, see [`Self::use_remembered_fingerprint`].
+    pub fn recall_current_server(&mut self) -> Result<Option<CurrentServer>, Error> {
         let Some(file) = XDG.find_cache_file(CURRENT_SERVER_CACHE_PATH) else {
             return Ok(None);
         };
@@ -134,11 +131,26 @@ impl Env {
             Err(err) => return Err(err.into()),
         };
 
-        let data: CurrentServer = serde_json::from_slice(&data)?;
-        self.connect_args.host = Some(data.host);
-        self.connect_args.user = Some(data.user);
-        self.connect_args.port = data.port;
-        Ok(data.fingerprint)
+        let server: CurrentServer = serde_json::from_slice(&data)?;
+        let args = &mut self.connect_args;
+        if args.host.is_none() && args.user.is_none() && args.port.is_none() {
+            args.host = Some(server.host.clone());
+            args.user = Some(server.user.clone());
+            args.port = server.port;
+        }
+        Ok(Some(server))
+    }
+
+    /// Use the fingerprint remembered with a server if no other one is set and the host and port
+    /// are the remembered ones, whatever chose them.
+    pub fn use_remembered_fingerprint(&mut self, server: CurrentServer) {
+        let args = &mut self.connect_args;
+        if args.fingerprint.is_none()
+            && args.host.as_deref() == Some(server.host.as_str())
+            && args.port.unwrap_or(DEFAULT_PORT) == server.port.unwrap_or(DEFAULT_PORT)
+        {
+            args.fingerprint = server.fingerprint;
+        }
     }
 
     pub fn remember_current_server(&self) -> Result<(), Error> {

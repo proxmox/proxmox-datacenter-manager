@@ -136,13 +136,15 @@ fn main_do() -> Result<(), Error> {
     env.connect_args = rpcenv
         .take_global_option()
         .ok_or_else(|| format_err!("missing connect args"))?;
-    let recalled_fingerprint = env.recall_current_server().unwrap_or_else(|err| {
+    // the environment, like the options, chooses a server over the remembered one
+    env.connect_args.fill_from_env()?;
+    let remembered = env.recall_current_server().unwrap_or_else(|err| {
         eprintln!("error reading current server from cache: {err}");
         None
     });
-    env.connect_args.finalize()?;
-    if env.connect_args.fingerprint.is_none() {
-        env.connect_args.fingerprint = recalled_fingerprint;
+    env.connect_args.fill_from_config()?;
+    if let Some(server) = remembered {
+        env.use_remembered_fingerprint(server);
     }
     env.format_args = rpcenv.take_global_option().unwrap_or_default();
 
@@ -177,7 +179,7 @@ fn main_do() -> Result<(), Error> {
 /// Log into a server.
 async fn login() -> Result<(), Error> {
     if env().connect_args.host.is_none() {
-        bail!("no server chosen, please use the '--host' parameters");
+        bail!("no server chosen, use '--host' or PDM_HOST");
     }
 
     let client = client()?;

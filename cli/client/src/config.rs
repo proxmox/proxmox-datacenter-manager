@@ -136,7 +136,7 @@ pub struct PdmConnectArgs {
 
     /// Certificate fingerprint to expect. Takes precedence over interactively trusted fingerprints.
     /// If not given, the PDM_HOST_FINGERPRINT environment variable, the fingerprint of the host's
-    /// config entry, or the one used with the remembered server apply, in this order.
+    /// config entry, or the one remembered with the same host and port apply, in this order.
     pub fingerprint: Option<Fingerprint>,
 
     /// File to read the password from.
@@ -147,14 +147,6 @@ pub struct PdmConnectArgs {
 }
 
 impl PdmConnectArgs {
-    /// Starting from the parsed CLI options, this completes, if possible,  the connection
-    /// parameters based on environment and configuration.
-    pub fn finalize(&mut self) -> Result<(), Error> {
-        self.fill_from_env()?;
-        self.fill_from_config()?;
-        Ok(())
-    }
-
     /// Normalize the current variables: if the server includes a username, move it to the user
     /// option.
     fn normalize(&mut self) -> Result<(), Error> {
@@ -179,7 +171,7 @@ impl PdmConnectArgs {
     }
 
     /// Fill unset parts from the environment.
-    fn fill_from_env(&mut self) -> Result<(), Error> {
+    pub fn fill_from_env(&mut self) -> Result<(), Error> {
         self.normalize()?;
 
         if self.port.is_none() {
@@ -224,7 +216,7 @@ impl PdmConnectArgs {
     }
 
     /// Load the current configuration and try to fill in the connection parameters with it.
-    fn fill_from_config(&mut self) -> Result<(), Error> {
+    pub fn fill_from_config(&mut self) -> Result<(), Error> {
         // Make sure user and host are separated first.
         self.normalize()?;
 
