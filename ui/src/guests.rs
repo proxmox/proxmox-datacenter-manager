@@ -872,7 +872,7 @@ fn flat_columns(
             })
             .into(),
         DataTableColumn::new(tr!("Remote"))
-            .width("minmax(80px, 1fr)")
+            .width("minmax(80px, 140px)")
             .get_property(|entry: &GuestEntry| entry.remote.as_str())
             // override the get_property sorter to group by remote, then VMID
             .sorter(|a: &GuestEntry, b: &GuestEntry| {
@@ -881,7 +881,7 @@ fn flat_columns(
             .sort_order(true)
             .into(),
         DataTableColumn::new(tr!("Node"))
-            .width("minmax(80px, 1fr)")
+            .width("minmax(80px, 140px)")
             .get_property(|entry: &GuestEntry| entry.node())
             .into(),
         DataTableColumn::new(tr!("Tags"))
@@ -889,17 +889,17 @@ fn flat_columns(
             .render(|entry: &GuestEntry| render_guest_tags(entry.tags()).into())
             .into(),
         DataTableColumn::new(tr!("CPU Usage"))
-            .width("90px")
+            .width("110px")
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.cpu().total_cmp(&b.cpu()))
             .render(|entry: &GuestEntry| cpu_html(entry))
             .into(),
         DataTableColumn::new(tr!("Memory Usage"))
-            .width("150px")
+            .width("minmax(150px, 185px)")
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.mem().cmp(&b.mem()))
             .render(|entry: &GuestEntry| mem_html(entry))
             .into(),
         DataTableColumn::new(tr!("Uptime"))
-            .width("100px")
+            .width("minmax(100px, 125px)")
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.uptime().cmp(&b.uptime()))
             .render(|entry: &GuestEntry| uptime_html(entry))
             .into(),
@@ -941,7 +941,7 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("Node"))
-            .width("minmax(80px, 1fr)")
+            .width("minmax(80px, 140px)")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => html! { {entry.node()} },
                 _ => html! {},
@@ -955,7 +955,7 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("CPU Usage"))
-            .width("90px")
+            .width("110px")
             .sorter(|a: &GuestTreeNode, b: &GuestTreeNode| match (a, b) {
                 (GuestTreeNode::Guest(a), GuestTreeNode::Guest(b)) => a.cpu().total_cmp(&b.cpu()),
                 _ => std::cmp::Ordering::Equal,
@@ -966,7 +966,7 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("Memory Usage"))
-            .width("150px")
+            .width("minmax(150px, 185px)")
             .sorter(|a: &GuestTreeNode, b: &GuestTreeNode| match (a, b) {
                 (GuestTreeNode::Guest(a), GuestTreeNode::Guest(b)) => a.mem().cmp(&b.mem()),
                 _ => std::cmp::Ordering::Equal,
@@ -977,7 +977,7 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("Uptime"))
-            .width("100px")
+            .width("minmax(100px, 125px)")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => uptime_html(entry),
                 _ => html! {},
