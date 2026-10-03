@@ -13,7 +13,7 @@ use proxmox_yew_comp::{
 };
 use pwt::AsyncAbortGuard;
 use pwt::css::JustifyContent;
-use pwt::widget::{Button, Column, Container, Row};
+use pwt::widget::{Button, Column, Container, MessageBox, Row};
 use pwt::{AsyncPool, prelude::*};
 
 use pdm_api_types::rrddata::PdmNodeDatapoint;
@@ -41,11 +41,11 @@ impl From<NodeStatus> for VNode {
 }
 
 enum Msg {
-    Reload,
     ReloadRrd,
     UpdateRrdTimeframe(RRDTimeframe),
     Error(Error),
     RebootOrShutdown(NodePowerCommand),
+    ShowPowerCommandNotice(Option<NodePowerCommand>),
     ShowSystemReport(bool),
     ShowPackageVersions(bool),
     RrdLoadFinished(Result<Vec<PdmNodeDatapoint>, proxmox_client::Error>),
@@ -78,6 +78,7 @@ struct PdmNodeStatus {
     rrd_time_frame: RRDTimeframe,
     error: Option<Error>,
     abort_guard: Option<AsyncAbortGuard>,
+    power_command_notice: Option<NodePowerCommand>,
     show_system_report: bool,
     show_package_versions: bool,
 
@@ -108,7 +109,7 @@ impl PdmNodeStatus {
             let data = Some(serde_json::json!({"command": command}));
 
             let res = match http_post("/nodes/localhost/status", data).await {
-                Ok(()) => Msg::Reload,
+                Ok(()) => Msg::ShowPowerCommandNotice(Some(command)),
                 Err(e) => Msg::Error(e),
             };
 
@@ -274,6 +275,7 @@ impl Component for PdmNodeStatus {
             rrd_time_frame: RRDTimeframe::load(),
             error: None,
             abort_guard: None,
+            power_command_notice: None,
             show_system_report: false,
             show_package_versions: false,
         }
@@ -289,7 +291,10 @@ impl Component for PdmNodeStatus {
                 self.error = Some(e);
                 true
             }
-            Msg::Reload => true,
+            Msg::ShowPowerCommandNotice(command) => {
+                self.power_command_notice = command;
+                true
+            }
             Msg::ShowSystemReport(show_system_report) => {
                 self.show_system_report = show_system_report;
                 true
@@ -583,6 +588,21 @@ impl Component for PdmNodeStatus {
                 self.show_package_versions
                     .then_some(self.create_package_version_dialog(ctx)),
             )
+            .with_optional_child(self.power_command_notice.map(|command| {
+                let (title, message) = match command {
+                    NodePowerCommand::Reboot => (
+                        tr!("Reboot"),
+                        tr!("The node is rebooting. The web interface is unavailable until it is back up."),
+                    ),
+                    NodePowerCommand::Shutdown => (
+                        tr!("Shutdown"),
+                        tr!("The node is shutting down. The web interface is unavailable until the node is started again."),
+                    ),
+                };
+                MessageBox::new(title, message)
+                    .icon_class("fa fa-info-circle")
+                    .on_close(ctx.link().callback(|_| Msg::ShowPowerCommandNotice(None)))
+            }))
             .into()
     }
 }
