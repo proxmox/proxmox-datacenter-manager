@@ -16,18 +16,26 @@ use pwt::widget::InputPanel;
 use pwt::widget::form::{Checkbox, Field, FormContext, Hidden};
 
 use proxmox_yew_comp::utils::render_boolean;
-use proxmox_yew_comp::{ApiLoadCallback, ObjectGrid, ObjectGridRow, http_get_full};
+use proxmox_yew_comp::{AclContext, ApiLoadCallback, ObjectGrid, ObjectGridRow, http_get_full};
+
+use pdm_api_types::PRIV_SYS_MODIFY;
 
 const WEBAUTHN_CONFIG_URL: &str = "/config/access/tfa/webauthn";
 
 #[function_component(WebauthnPanel)]
 pub fn webauthn_panel() -> Html {
+    let can_modify = use_context::<AclContext>()
+        .is_some_and(|acl| acl.check_privs(&["system"], PRIV_SYS_MODIFY));
+    let rows = use_memo(can_modify, |&editable| grid_rows(editable));
+
     ObjectGrid::new()
+        // the grid takes its rows only when it is created
+        .key(if can_modify { "editable" } else { "read-only" })
         .class(pwt::css::FlexFit)
-        .editable(true)
+        .editable(can_modify)
         .loader(load_tfa_config())
         .on_submit(store_tfa_config)
-        .rows(ROWS.with(Rc::clone))
+        .rows(rows)
         .into()
 }
 
@@ -49,19 +57,21 @@ async fn store_tfa_config(form: FormContext) -> Result<(), Error> {
     proxmox_yew_comp::http_put(WEBAUTHN_CONFIG_URL, Some(data)).await
 }
 
-thread_local! {
-    static ROWS: Rc<Vec<ObjectGridRow>> = Rc::new(vec![
-        ObjectGridRow::new("rp", tr!("Relying Party"))
-            .editor(webauthn_config_editor)
-            .placeholder(tr!("Not configured")),
-        ObjectGridRow::new("origin", tr!("Origin"))
-            .editor(webauthn_config_editor)
-            .placeholder(tr!("Not configured")),
-        ObjectGridRow::new("id", tr!("ID"))
-            .editor(webauthn_config_editor)
-            .placeholder(tr!("Not configured")),
-        ObjectGridRow::new("allow-subdomains", tr!("Allow Subdomains"))
-            .editor(webauthn_config_editor)
+/// The rows of the grid, with an editor only if the user may change the config.
+fn grid_rows(editable: bool) -> Vec<ObjectGridRow> {
+    let row = |name: &str, header: String| {
+        let row = ObjectGridRow::new(name, header);
+        if editable {
+            row.editor(webauthn_config_editor)
+        } else {
+            row
+        }
+    };
+    vec![
+        row("rp", tr!("Relying Party")).placeholder(tr!("Not configured")),
+        row("origin", tr!("Origin")).placeholder(tr!("Not configured")),
+        row("id", tr!("ID")).placeholder(tr!("Not configured")),
+        row("allow-subdomains", tr!("Allow Subdomains"))
             .required(true)
             .renderer(|_name, value, record| {
                 if record["rp"].is_null() {
@@ -71,7 +81,7 @@ thread_local! {
                     render_boolean(value.as_bool().unwrap_or(true)).into()
                 }
             }),
-    ]);
+    ]
 }
 
 fn webauthn_config_editor(
