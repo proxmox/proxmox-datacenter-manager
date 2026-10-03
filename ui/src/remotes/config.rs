@@ -379,7 +379,7 @@ fn remote_list_columns() -> Rc<Vec<DataTableHeader<Remote>>> {
             .sorter(|a: &Remote, b: &Remote| a.ty.cmp(&b.ty))
             .into(),
         DataTableColumn::new(tr!("AuthId"))
-            .width("200px")
+            .width("minmax(200px, 1fr)")
             .render(|item: &Remote| {
                 html! {
                     &item.authid
@@ -388,7 +388,7 @@ fn remote_list_columns() -> Rc<Vec<DataTableHeader<Remote>>> {
             .sorter(|a: &Remote, b: &Remote| a.authid.cmp(&b.authid))
             .into(),
         DataTableColumn::new(tr!("Nodes"))
-            .flex(1)
+            .flex(2)
             .render(|item: &Remote| {
                 if item.nodes.is_empty() {
                     html! {tr!("None")}
