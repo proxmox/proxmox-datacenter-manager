@@ -12,8 +12,9 @@ use yew::virtual_dom::VNode;
 
 use pwt::prelude::*;
 use pwt::widget::InputPanel;
-use pwt::widget::form::{Field, FormContext};
+use pwt::widget::form::{Checkbox, Field, FormContext};
 
+use proxmox_yew_comp::utils::render_boolean;
 use proxmox_yew_comp::{ObjectGrid, ObjectGridRow};
 
 #[function_component(WebauthnPanel)]
@@ -43,6 +44,17 @@ thread_local! {
         ObjectGridRow::new("id", tr!("ID"))
             .editor(webauthn_config_editor)
             .placeholder(tr!("Not configured")),
+        ObjectGridRow::new("allow-subdomains", tr!("Allow Subdomains"))
+            .editor(webauthn_config_editor)
+            .required(true)
+            .renderer(|_name, value, record| {
+                if record["rp"].is_null() {
+                    tr!("Not configured").into()
+                } else {
+                    // allowed unless explicitly disabled
+                    render_boolean(value.as_bool().unwrap_or(true)).into()
+                }
+            }),
     ]);
 }
 
@@ -119,6 +131,10 @@ impl Component for PdmWebauthnConfigEditor {
             )
             .with_field(tr!("Origin"), Field::new().name("origin").required(true))
             .with_field(tr!("ID"), Field::new().name("id").required(true))
+            .with_field(
+                tr!("Allow Subdomains"),
+                Checkbox::new().name("allow-subdomains").default(true),
+            )
             .with_custom_child(
                 Row::new().with_flex_spacer().with_child(
                     Button::new(tr!("Auto-fill"))
