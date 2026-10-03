@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use anyhow::Error;
+use proxmox_client::ApiResponseData;
 use pwt::css::ColorScheme;
 use pwt::widget::Button;
 use pwt::widget::Row;
@@ -12,25 +13,40 @@ use yew::virtual_dom::VNode;
 
 use pwt::prelude::*;
 use pwt::widget::InputPanel;
-use pwt::widget::form::{Checkbox, Field, FormContext};
+use pwt::widget::form::{Checkbox, Field, FormContext, Hidden};
 
 use proxmox_yew_comp::utils::render_boolean;
-use proxmox_yew_comp::{ObjectGrid, ObjectGridRow};
+use proxmox_yew_comp::{ApiLoadCallback, ObjectGrid, ObjectGridRow, http_get_full};
+
+const WEBAUTHN_CONFIG_URL: &str = "/config/access/tfa/webauthn";
 
 #[function_component(WebauthnPanel)]
 pub fn webauthn_panel() -> Html {
     ObjectGrid::new()
         .class(pwt::css::FlexFit)
         .editable(true)
-        .loader("/config/access/tfa/webauthn")
+        .loader(load_tfa_config())
         .on_submit(store_tfa_config)
         .rows(ROWS.with(Rc::clone))
         .into()
 }
 
+/// Loads the config with its digest as a property, which the editor submits as a hidden field, as
+/// the object grid does not pass on the digest by itself.
+fn load_tfa_config() -> ApiLoadCallback<Value> {
+    ApiLoadCallback::new(|| async {
+        let mut config: ApiResponseData<Value> = http_get_full(WEBAUTHN_CONFIG_URL, None).await?;
+        if let Some(digest) = config.attribs.get("digest") {
+            config.data["digest"] = digest.clone();
+        }
+        Ok(config)
+    })
+    .url(WEBAUTHN_CONFIG_URL)
+}
+
 async fn store_tfa_config(form: FormContext) -> Result<(), Error> {
     let data = form.get_submit_data();
-    proxmox_yew_comp::http_put("/config/access/tfa/webauthn", Some(data)).await
+    proxmox_yew_comp::http_put(WEBAUTHN_CONFIG_URL, Some(data)).await
 }
 
 thread_local! {
@@ -151,6 +167,7 @@ impl Component for PdmWebauthnConfigEditor {
             .class(pwt::css::FlexFit)
             .form_context(self.form_ctx.clone())
             .with_child(panel)
+            .with_child(Hidden::new().name("digest").submit_empty(false))
             .into()
     }
 }
