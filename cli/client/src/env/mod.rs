@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -155,7 +156,7 @@ impl Env {
             fingerprint: self.connect_args.fingerprint.clone(),
         })?;
 
-        let path = XDG.place_cache_file(CURRENT_SERVER_CACHE_PATH)?;
+        let path = place_cache_file(CURRENT_SERVER_CACHE_PATH)?;
         std::fs::write(path, data.as_bytes())?;
         Ok(())
     }
@@ -187,8 +188,7 @@ impl Env {
     }
 
     pub fn remember_userid(userid: &str) {
-        match XDG
-            .place_cache_file(USERID_CACHE_PATH)
+        match place_cache_file(USERID_CACHE_PATH)
             .and_then(|path| std::fs::write(path, userid.as_bytes()))
         {
             Ok(()) => (),
@@ -357,9 +357,30 @@ impl Env {
     }
 }
 
+/// Get the path of a cache file and create its directories.
+///
+/// The cache directory of the client is accessible only by the user, as file names contain server
+/// addresses and user names.
+fn place_cache_file(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let dir = XDG.get_cache_home().join(xdg_path!(""));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    // An existing directory may have been created with a laxer mode. Leave one owned by another
+    // user as it is, changing its mode would fail.
+    let metadata = std::fs::metadata(&dir)?;
+    if metadata.permissions().mode() & 0o777 != 0o700
+        && metadata.uid() == nix::unistd::Uid::current().as_raw()
+    {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    XDG.place_cache_file(path)
+}
+
 /// Replace a cache file with one only the user can access, independent of the umask.
 fn replace_private_cache_file(path: impl AsRef<Path>, data: &[u8]) -> Result<(), Error> {
-    let path = XDG.place_cache_file(path)?;
+    let path = place_cache_file(path)?;
     let options = CreateOptions::new().perm(Mode::from_bits_truncate(0o600));
     replace_file(path, data, options, false)
 }
