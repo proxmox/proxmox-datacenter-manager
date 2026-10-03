@@ -4,12 +4,14 @@ use std::rc::Rc;
 
 use anyhow::{Error, bail};
 
-use pdm_api_types::VIEW_ID_SCHEMA;
+use pdm_api_types::{PRIV_RESOURCE_MODIFY, VIEW_ID_SCHEMA};
 use yew::virtual_dom::{Key, VComp, VNode};
 
 use proxmox_yew_comp::form::delete_empty_values;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{EditWindow, SchemaValidation, http_delete, http_get, http_post, http_put};
+use proxmox_yew_comp::{
+    AclContext, EditWindow, SchemaValidation, http_delete, http_get, http_post, http_put,
+};
 use proxmox_yew_comp::{
     LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
     LoadableComponentScopeExt, LoadableComponentState,
@@ -17,9 +19,9 @@ use proxmox_yew_comp::{
 
 use pwt::prelude::*;
 use pwt::state::{Selection, Store};
-use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
+use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader, DataTableMouseEvent};
 use pwt::widget::form::{Checkbox, DisplayField, Field, FormContext};
-use pwt::widget::{Button, ConfirmDialog, InputPanel, Toolbar};
+use pwt::widget::{Button, ConfirmDialog, InputPanel, Toolbar, Tooltip};
 
 use pdm_api_types::views::{ViewConfig, ViewLayout, ViewTemplate};
 
@@ -95,6 +97,7 @@ pub enum Msg {
     LoadFinished(Vec<ViewConfig>),
     Remove(Key),
     Reload,
+    UpdateAcl(AclContext),
 }
 
 #[derive(PartialEq)]
@@ -110,6 +113,8 @@ pub struct ViewGridComp {
     store: Store<ViewConfig>,
     columns: Rc<Vec<DataTableHeader<ViewConfig>>>,
     selection: Selection,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 pwt::impl_deref_mut_property!(ViewGridComp, state, LoadableComponentState<ViewState>);
@@ -208,11 +213,17 @@ impl LoadableComponent for ViewGridComp {
             let link = ctx.link().clone();
             move |_| link.send_redraw()
         });
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
         Self {
             state: LoadableComponentState::new(),
             store: Store::with_extract_key(|config: &ViewConfig| config.id.as_str().into()),
             columns: Self::columns(),
             selection,
+            acl_context,
+            _acl_context_handle,
         }
     }
 
@@ -253,6 +264,7 @@ impl LoadableComponent for ViewGridComp {
                     context.update_views();
                 }
             }
+            Msg::UpdateAcl(acl_context) => self.acl_context = acl_context,
         }
         true
     }
@@ -260,22 +272,43 @@ impl LoadableComponent for ViewGridComp {
     fn toolbar(&self, ctx: &proxmox_yew_comp::LoadableComponentContext<Self>) -> Option<Html> {
         let selection = self.selection.selected_key();
         let link = ctx.link();
+        // adding and removing views is checked on /view itself
+        let can_modify = self
+            .acl_context
+            .check_privs(&["view"], PRIV_RESOURCE_MODIFY);
+        let can_edit = selection
+            .as_ref()
+            .is_some_and(|key| may_edit_view(&self.acl_context, key));
+        let missing_privilege = || tr!("Requires the {0} privilege", "Resource.Modify");
+        let blocked = |allowed: bool| (selection.is_some() && !allowed).then(missing_privilege);
         Some(
             Toolbar::new()
                 .border_bottom(true)
                 .with_child(
-                    Button::new(tr!("Add"))
-                        .on_activate(link.change_view_callback(|_| Some(ViewState::Create))),
+                    Tooltip::new(
+                        Button::new(tr!("Add"))
+                            .disabled(!can_modify)
+                            .on_activate(link.change_view_callback(|_| Some(ViewState::Create))),
+                    )
+                    .tip((!can_modify).then(missing_privilege)),
                 )
                 .with_child(
-                    Button::new(tr!("Edit"))
-                        .disabled(selection.is_none())
-                        .on_activate(link.change_view_callback(move |_| Some(ViewState::Edit))),
+                    Tooltip::new(
+                        Button::new(tr!("Edit"))
+                            .disabled(!can_edit)
+                            .on_activate(link.change_view_callback(move |_| Some(ViewState::Edit))),
+                    )
+                    .tip(blocked(can_edit)),
                 )
                 .with_child(
-                    Button::new(tr!("Remove"))
-                        .disabled(selection.is_none())
-                        .on_activate(link.change_view_callback(move |_| Some(ViewState::Remove))),
+                    Tooltip::new(
+                        Button::new(tr!("Remove"))
+                            .disabled(selection.is_none() || !can_modify)
+                            .on_activate(
+                                link.change_view_callback(move |_| Some(ViewState::Remove)),
+                            ),
+                    )
+                    .tip(blocked(can_modify)),
                 )
                 .into(),
         )
@@ -296,8 +329,13 @@ impl LoadableComponent for ViewGridComp {
 
     fn main_view(&self, ctx: &proxmox_yew_comp::LoadableComponentContext<Self>) -> Html {
         let link = ctx.link().clone();
+        let acl_context = self.acl_context.clone();
         DataTable::new(self.columns.clone(), self.store.clone())
-            .on_row_dblclick(move |_: &mut _| link.change_view(Some(ViewState::Edit)))
+            .on_row_dblclick(move |event: &mut DataTableMouseEvent| {
+                if may_edit_view(&acl_context, &event.record_key) {
+                    link.change_view(Some(ViewState::Edit));
+                }
+            })
             .selection(self.selection.clone())
             .into()
     }
@@ -329,6 +367,12 @@ impl LoadableComponent for ViewGridComp {
             }),
         }
     }
+}
+
+/// The editor changes the filters of the view, which also needs the privilege on /view itself.
+fn may_edit_view(acl_context: &AclContext, id: &str) -> bool {
+    acl_context.check_privs(&["view"], PRIV_RESOURCE_MODIFY)
+        && acl_context.check_privs(&["view", id], PRIV_RESOURCE_MODIFY)
 }
 
 enum InputPanelMode {
