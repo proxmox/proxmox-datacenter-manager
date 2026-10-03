@@ -280,8 +280,11 @@ impl LoadableComponent for PveRemoteComp {
                 .class("pwt-flex-direction-row")
                 .with_child(
                     Panel::new()
-                        // with the navigation, both panels fit into a window of 1280 px
+                        // with the navigation, both panels fit into a window of 1280 px; capped
+                        // like the datastore list of PBS remotes, so that wide windows widen the
+                        // details
                         .min_width(400)
+                        .max_width(900)
                         .style("flex", "1 1 0")
                         .class(FlexFit)
                         .border(true)
