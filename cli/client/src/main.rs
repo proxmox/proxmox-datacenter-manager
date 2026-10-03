@@ -79,6 +79,13 @@ pub fn client() -> Result<PdmClient<Client>, Error> {
 
 fn main() {
     //pbs_tools::setup_libc_malloc_opts(); // TODO: move from PBS to proxmox-sys and uncomment
+
+    // Rust ignores SIGPIPE, so printing into a closed pipe (`| head`) panics. End quietly instead,
+    // like other command line tools.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     proxmox_log::Logger::from_env("PDM_LOG", proxmox_log::LevelFilter::INFO)
         .stderr()
         .init()
