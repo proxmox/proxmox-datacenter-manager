@@ -1,13 +1,16 @@
 //! Task commands and helpers for commands waiting for a task.
 
 use std::fmt;
+use std::time::Duration;
 
 use anyhow::{Error, bail};
 use serde::Serialize;
 
+use proxmox_client::Client;
 use proxmox_router::cli::{OutputFormat, format_and_print_result};
 
 use pdm_api_types::TaskStateType;
+use pdm_client::PdmClient;
 
 use crate::env;
 
@@ -43,4 +46,19 @@ pub fn check_result(exitstatus: &str) -> Result<(), Error> {
         TaskStateType::Error => bail!("task failed - {exitstatus}"),
         TaskStateType::Unknown => bail!("task ended with an unknown status"),
     }
+}
+
+/// Wait for a PDM-local worker task while renewing the ticket, print its UPID and result, and
+/// fail unless it finished OK or with warnings.
+pub async fn wait_for_local(client: &PdmClient<Client>, upid: &str) -> Result<(), Error> {
+    print_upid(&upid);
+    let status = loop {
+        crate::renew_ticket(client).await?;
+        let status = client.local_task_status(upid).await?;
+        if status["status"].as_str() != Some("running") {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    report_result(&status, status["exitstatus"].as_str().unwrap_or("unknown"))
 }

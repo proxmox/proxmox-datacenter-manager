@@ -7,6 +7,7 @@ use once_cell::sync::Lazy;
 use proxmox_auth_api::types::Userid;
 use proxmox_client::{Client, TlsOptions};
 use proxmox_login::Login;
+use proxmox_login::ticket::Validity;
 use proxmox_router::cli::{CliCommand, CliCommandMap, CliEnvironment, GlobalOptions};
 use proxmox_schema::api;
 
@@ -76,6 +77,21 @@ pub fn client() -> Result<PdmClient<Client>, Error> {
     }
 
     Ok(PdmClient(client))
+}
+
+/// Renew the login ticket if it expires soon and store the new one, for commands that keep sending
+/// requests for longer than a ticket is valid.
+pub async fn renew_ticket(client: &PdmClient<Client>) -> Result<(), Error> {
+    if !matches!(client.ticket_validity(), Ok(Validity::Refresh)) {
+        return Ok(());
+    }
+
+    client.refresh_ticket().await?;
+    if let Some(ticket) = client.serialize_ticket()? {
+        let userid = env().query_userid(client.api_url())?;
+        env().store_ticket(client.api_url(), &userid, &ticket)?;
+    }
+    Ok(())
 }
 
 fn main() {

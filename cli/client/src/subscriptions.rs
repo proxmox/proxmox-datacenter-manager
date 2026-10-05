@@ -478,18 +478,7 @@ async fn apply_pending(digest: Option<String>) -> Result<(), Error> {
         }
         Some(upid) => upid,
     };
-    println!("Started worker task: {upid}");
-    let status = client.wait_for_local_task(&upid).await?;
-    let exit = status
-        .get("exitstatus")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    if exit == "OK" {
-        println!("Task finished: OK");
-        Ok(())
-    } else {
-        anyhow::bail!("worker task ended with: {exit}");
-    }
+    crate::tasks::wait_for_local(&client, &upid).await
 }
 
 #[api(
