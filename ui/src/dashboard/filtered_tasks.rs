@@ -4,7 +4,6 @@ use anyhow::Error;
 use proxmox_yew_comp::{
     AclContext, Status, TaskViewer,
     common_api_types::TaskStatusClass,
-    http_get,
     utils::{format_duration_human, render_epoch},
 };
 use pwt_macros::builder;
@@ -25,8 +24,7 @@ use pwt::{
 };
 use pwt::{state::Store, tr, widget::Dialog};
 
-use pbs_api_types::TaskListItem;
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid, TaskFilters, TaskStateType};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid, TaskFilters, TaskListItem, TaskStateType};
 
 use crate::dashboard::view::ViewContext;
 use crate::tasks::{TaskWorkerType, format_optional_remote_upid};
@@ -85,7 +83,6 @@ impl PdmFilteredTasks {
         grouping: TaskWorkerType,
         view: Option<AttrValue>,
     ) -> Result<Vec<TaskListItem>, Error> {
-        // TODO replace with pdm client call
         let status = match status {
             TaskStatusClass::Ok => TaskStateType::OK,
             TaskStatusClass::Warning => TaskStateType::Warning,
@@ -94,34 +91,21 @@ impl PdmFilteredTasks {
         let mut filters = TaskFilters {
             since: Some(since),
             limit: 0,
-            userfilter: None,
-            until: None,
-            typefilter: None,
-            statusfilter: Some(vec![status.clone()]),
-
-            start: 0,
-            errors: false,
-            running: false,
+            statusfilter: Some(vec![status]),
+            ..Default::default()
         };
 
-        match &grouping {
-            TaskWorkerType::Remote(_) => {}
+        let remote = match &grouping {
+            TaskWorkerType::Remote(remote) => Some(remote.as_str()),
             worker_type => {
                 filters.typefilter = Some(worker_type.to_filter().to_string());
+                None
             }
-        }
+        };
 
-        let mut params = serde_json::to_value(filters)?;
-
-        if let TaskWorkerType::Remote(remote) = grouping {
-            params["remote"] = serde_json::Value::String(remote);
-        }
-
-        if let Some(view) = view {
-            params["view"] = view.to_string().into();
-        }
-
-        http_get("/remotes/tasks/list", Some(params)).await
+        Ok(crate::pdm_client()
+            .list_remote_tasks(&filters, remote, view.as_deref())
+            .await?)
     }
 }
 

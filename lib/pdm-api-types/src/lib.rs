@@ -275,7 +275,7 @@ impl TaskStateType {
         node: { schema: NODE_SCHEMA },
     },
 )]
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 /// Task properties.
 pub struct TaskListItem {
     pub upid: String,
