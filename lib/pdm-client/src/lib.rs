@@ -70,6 +70,8 @@ pub mod types {
 
     pub use pve_api_types::PveUpid;
 
+    pub use pve_api_types::TaskLogLine;
+
     pub use pdm_api_types::sdn::{
         CreateVnetParams, CreateZoneParams, ListController, ListVnet, ListZone, SDN_ID_SCHEMA,
     };
@@ -1175,19 +1177,30 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.get(&query).await?.expect_json()?.data)
     }
 
-    pub async fn pve_stop_task(&self, remote: &str, upid: &str) -> Result<(), Error> {
-        let path = format!("/api2/extjs/pve/remotes/{remote}/tasks/{upid}");
-        #[allow(clippy::unit_arg)]
-        Ok(self.0.delete(&path).await?.expect_json()?.data)
+    pub async fn pve_stop_task(&self, upid: &RemoteUpid) -> Result<(), Error> {
+        let path = remote_task_url(RemoteType::Pve, upid, "");
+        self.0.delete(&path).await?.nodata()
+    }
+
+    /// Read a task log, skipping the first `start` lines. A `limit` of 0 reads up to the end.
+    pub async fn pve_task_log(
+        &self,
+        upid: &RemoteUpid,
+        start: Option<u64>,
+        limit: Option<u64>,
+    ) -> Result<Vec<TaskLogLine>, Error> {
+        let path = ApiPathBuilder::new(remote_task_url(RemoteType::Pve, upid, "/log"))
+            .maybe_arg("start", &start)
+            .maybe_arg("limit", &limit)
+            .build();
+        Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
     pub async fn pve_task_status(
         &self,
         upid: &RemoteUpid,
     ) -> Result<pve_api_types::TaskStatus, Error> {
-        let remote = upid.remote();
-        let upid = upid.to_string();
-        let path = format!("/api2/extjs/pve/remotes/{remote}/tasks/{upid}/status");
+        let path = remote_task_url(RemoteType::Pve, upid, "/status");
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
@@ -1195,9 +1208,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         &self,
         upid: &RemoteUpid,
     ) -> Result<pve_api_types::TaskStatus, Error> {
-        let remote = upid.remote();
-        let upid = upid.to_string();
-        let path = format!("/api2/extjs/pve/remotes/{remote}/tasks/{upid}/status?wait=1");
+        let path = remote_task_url(RemoteType::Pve, upid, "/status?wait=1");
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
@@ -1374,9 +1385,27 @@ impl<T: HttpApiClient> PdmClient<T> {
         &self,
         upid: &RemoteUpid,
     ) -> Result<pdm_api_types::pbs::TaskStatus, Error> {
-        let remote = upid.remote();
-        let upid = upid.to_string();
-        let path = format!("/api2/extjs/pbs/remotes/{remote}/tasks/{upid}/status");
+        let path = remote_task_url(RemoteType::Pbs, upid, "/status");
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    pub async fn pbs_stop_task(&self, upid: &RemoteUpid) -> Result<(), Error> {
+        let path = remote_task_url(RemoteType::Pbs, upid, "");
+        self.0.delete(&path).await?.nodata()
+    }
+
+    /// Read a task log, starting at line number `start`, counting from 1. A `limit` of 0 reads up
+    /// to the end.
+    pub async fn pbs_task_log(
+        &self,
+        upid: &RemoteUpid,
+        start: Option<u64>,
+        limit: Option<u64>,
+    ) -> Result<Vec<TaskLogLine>, Error> {
+        let path = ApiPathBuilder::new(remote_task_url(RemoteType::Pbs, upid, "/log"))
+            .maybe_arg("start", &start)
+            .maybe_arg("limit", &limit)
+            .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
@@ -2292,6 +2321,12 @@ impl<T: HttpApiClient> PdmClient<T> {
     }
 }
 
+/// Build the endpoint path for a single remote task action (`""`, `"/log"`, `"/status"`, ...).
+fn remote_task_url(remote_type: RemoteType, upid: &RemoteUpid, suffix: &str) -> String {
+    let remote = upid.remote();
+    format!("/api2/extjs/{remote_type}/remotes/{remote}/tasks/{upid}{suffix}")
+}
+
 /// Build the query for the remote task list and statistics.
 fn remote_task_query(
     path: &str,
@@ -2668,7 +2703,31 @@ impl From<String> for ConfigDigest {
 
 #[cfg(test)]
 mod tests {
-    use pdm_api_types::{TaskFilters, TaskStateType};
+    use pdm_api_types::remotes::RemoteType;
+    use pdm_api_types::{RemoteUpid, TaskFilters, TaskStateType};
+
+    #[test]
+    fn remote_task_url() {
+        let pve: RemoteUpid = "pve:site-a!UPID:n1:00001234:00005678:67B4A9D1:qmstart:100:root@pam:"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            super::remote_task_url(RemoteType::Pve, &pve, ""),
+            "/api2/extjs/pve/remotes/site-a/tasks/pve:site-a!UPID:n1:00001234:00005678:67B4A9D1:qmstart:100:root@pam:",
+        );
+        assert_eq!(
+            super::remote_task_url(RemoteType::Pve, &pve, "/status?wait=1"),
+            "/api2/extjs/pve/remotes/site-a/tasks/pve:site-a!UPID:n1:00001234:00005678:67B4A9D1:qmstart:100:root@pam:/status?wait=1",
+        );
+        let pbs: RemoteUpid =
+            "pbs:backup-1!UPID:pbs1:00001234:00005678:00000001:67B4A9D1:garbage_collection:store:root@pam:"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            super::remote_task_url(RemoteType::Pbs, &pbs, "/log"),
+            "/api2/extjs/pbs/remotes/backup-1/tasks/pbs:backup-1!UPID:pbs1:00001234:00005678:00000001:67B4A9D1:garbage_collection:store:root@pam:/log",
+        );
+    }
 
     #[test]
     fn remote_task_query() {
