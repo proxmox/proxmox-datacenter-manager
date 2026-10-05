@@ -46,7 +46,7 @@ use pdm_api_types::views::{
     RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout, ViewTemplate, WidgetType,
 };
 use pdm_api_types::{
-    CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, TaskStatistics,
+    CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, TaskFilters, TaskStatistics,
 };
 use pdm_client::types::TopEntities;
 use pdm_search::{Search, SearchTerm};
@@ -413,12 +413,15 @@ impl ViewComp {
 
                 let tasks_future = async {
                     if required.task_statistics {
-                        let mut params = json!({
-                            "since": since,
-                            "limit": 0,
-                        });
-                        add_view_filter(&mut params);
-                        let res = http_get("/remotes/tasks/statistics", Some(params)).await;
+                        let filters = TaskFilters {
+                            since: Some(since),
+                            limit: 0,
+                            ..Default::default()
+                        };
+                        let res = pdm_client()
+                            .remote_task_statistics(&filters, None, view.as_deref())
+                            .await
+                            .map_err(Error::from);
                         link.send_message(Msg::LoadingResult(LoadingResult::TaskStatistics(res)));
                     }
                 };
