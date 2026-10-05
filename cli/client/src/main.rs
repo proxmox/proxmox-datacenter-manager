@@ -27,6 +27,7 @@ pub mod pve;
 pub mod remotes;
 pub mod resources;
 pub mod subscriptions;
+pub mod tasks;
 pub mod time;
 pub mod user;
 

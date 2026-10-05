@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use anyhow::{Error, bail, format_err};
+use anyhow::{Error, format_err};
 
 use proxmox_client::Client;
 use proxmox_router::cli::{
@@ -14,13 +14,11 @@ use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 use proxmox_schema::{ApiType, ArraySchema, ReturnType, Schema, api};
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
-use pdm_api_types::{
-    CIDR_FORMAT, NODE_SCHEMA, RemoteUpid, SNAPSHOT_NAME_SCHEMA, TaskStateType, VMID_SCHEMA,
-};
+use pdm_api_types::{CIDR_FORMAT, NODE_SCHEMA, RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA};
 use pdm_client::PdmClient;
 use pve_api_types::StartQemuMigrationType;
 
-use crate::{client, env};
+use crate::{client, env, tasks};
 
 pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
@@ -214,30 +212,9 @@ fn task_cli() -> CommandLineInterface {
 
 /// Wait for a task on a PVE remote and fail unless it finished OK or with warnings.
 async fn wait_for_task(client: &PdmClient<Client>, upid: RemoteUpid) -> Result<(), Error> {
-    let output_format = env().format_args.output_format;
-    if output_format == OutputFormat::Text {
-        println!("upid: {upid}");
-    } else {
-        // keep stdout parseable, but show the UPID in case the wait is interrupted
-        eprintln!("upid: {upid}");
-    }
-
+    tasks::print_upid(&upid);
     let status = client.pve_wait_for_task(&upid).await?;
-    let exitstatus = status.exitstatus.as_deref().unwrap_or_default();
-    if output_format != OutputFormat::Text {
-        format_and_print_result(&status, &output_format.to_string());
-    }
-
-    match TaskStateType::new_from_str(exitstatus) {
-        TaskStateType::OK | TaskStateType::Warning => {
-            if output_format == OutputFormat::Text {
-                println!("Task finished: {exitstatus}");
-            }
-            Ok(())
-        }
-        TaskStateType::Error => bail!("task failed - {exitstatus}"),
-        TaskStateType::Unknown => bail!("task ended with an unknown status"),
-    }
+    tasks::report_result(&status, status.exitstatus.as_deref().unwrap_or_default())
 }
 
 #[api(
