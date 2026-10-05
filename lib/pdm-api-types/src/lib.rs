@@ -252,6 +252,8 @@ pub enum TaskStateType {
     Unknown,
 }
 
+serde_plain::derive_display_from_serialize!(TaskStateType);
+
 impl TaskStateType {
     /// Construct a new instance from a `&str`.
     pub fn new_from_str(status: &str) -> Self {
