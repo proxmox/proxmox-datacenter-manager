@@ -169,6 +169,7 @@ fn main_do() -> Result<(), Error> {
         .insert("remote", remotes::cli())
         .insert("resources", resources::cli())
         .insert("subscriptions", subscriptions::cli())
+        .insert("task", tasks::cli())
         .insert("user", user::cli())
         .insert_help()
         .build();
