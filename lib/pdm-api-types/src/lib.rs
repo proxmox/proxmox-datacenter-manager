@@ -601,6 +601,23 @@ pub struct TaskFilters {
     pub statusfilter: Option<Vec<TaskStateType>>,
 }
 
+/// Uses the defaults of the API parameters.
+impl Default for TaskFilters {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            limit: limit_default(),
+            errors: false,
+            running: false,
+            userfilter: None,
+            since: None,
+            until: None,
+            typefilter: None,
+            statusfilter: None,
+        }
+    }
+}
+
 pub const TASKLOG_START_PARAM_SCHEMA: Schema =
     proxmox_schema::IntegerSchema::new("Start at this line when reading the tasklog")
         .minimum(0)
