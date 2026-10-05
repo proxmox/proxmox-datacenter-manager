@@ -18,7 +18,7 @@ use pdm_api_types::rrddata::{
     QemuDataPoint,
 };
 use pdm_api_types::sdn::{ListVnet, ListZone};
-use pdm_api_types::{BasicRealmInfo, CertificateInfo};
+use pdm_api_types::{BasicRealmInfo, CertificateInfo, TaskFilters, TaskListItem, TaskStatistics};
 use pve_api_types::StartQemuMigrationType;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -455,6 +455,33 @@ impl<T: HttpApiClient> PdmClient<T> {
     ) -> Result<Vec<pdm_api_types::RemoteMetricCollectionStatus>, Error> {
         let path = "/api2/extjs/remotes/metric-collection/status";
         Ok(self.0.get(path).await?.expect_json()?.data)
+    }
+
+    /// List the tasks of all remotes, or of a single remote, from the remote task cache.
+    pub async fn list_remote_tasks(
+        &self,
+        filters: &TaskFilters,
+        remote: Option<&str>,
+        view: Option<&str>,
+    ) -> Result<Vec<TaskListItem>, Error> {
+        let path = remote_task_query("/api2/extjs/remotes/tasks/list", filters, remote, view);
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// Count the tasks of all remotes, or of a single remote, by task type and by remote.
+    pub async fn remote_task_statistics(
+        &self,
+        filters: &TaskFilters,
+        remote: Option<&str>,
+        view: Option<&str>,
+    ) -> Result<TaskStatistics, Error> {
+        let path = remote_task_query(
+            "/api2/extjs/remotes/tasks/statistics",
+            filters,
+            remote,
+            view,
+        );
+        Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
     /// Get PDM node RRD data.
@@ -2265,6 +2292,32 @@ impl<T: HttpApiClient> PdmClient<T> {
     }
 }
 
+/// Build the query for the remote task list and statistics.
+fn remote_task_query(
+    path: &str,
+    filters: &TaskFilters,
+    remote: Option<&str>,
+    view: Option<&str>,
+) -> String {
+    let mut builder = ApiPathBuilder::new(path)
+        .arg("start", filters.start)
+        .arg("limit", filters.limit)
+        .arg("errors", filters.errors)
+        .arg("running", filters.running)
+        .maybe_arg("userfilter", &filters.userfilter)
+        .maybe_arg("since", &filters.since)
+        .maybe_arg("until", &filters.until)
+        .maybe_arg("typefilter", &filters.typefilter)
+        .maybe_arg("remote", &remote)
+        .maybe_arg("view", &view);
+
+    for state in filters.statusfilter.iter().flatten() {
+        builder = builder.arg("statusfilter", state);
+    }
+
+    builder.build()
+}
+
 /// Builder for migration parameters.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2610,5 +2663,31 @@ impl From<ConfigDigest> for Value {
 impl From<String> for ConfigDigest {
     fn from(value: String) -> Self {
         Self(value.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::{TaskFilters, TaskStateType};
+
+    #[test]
+    fn remote_task_query() {
+        let filters = TaskFilters {
+            start: 0,
+            limit: 0,
+            errors: false,
+            running: true,
+            userfilter: Some("root@pam".into()),
+            since: Some(1700000000),
+            until: None,
+            typefilter: None,
+            statusfilter: Some(vec![TaskStateType::Warning, TaskStateType::Error]),
+        };
+
+        assert_eq!(
+            super::remote_task_query("/tasks", &filters, Some("pve-1"), None),
+            "/tasks?start=0&limit=0&errors=false&running=true&userfilter=root%40pam\
+                &since=1700000000&remote=pve%2D1&statusfilter=warning&statusfilter=error",
+        );
     }
 }
