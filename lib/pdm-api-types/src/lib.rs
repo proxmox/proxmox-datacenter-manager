@@ -673,9 +673,64 @@ pub struct CachedLocationInfo {
     pub node_locations: HashMap<String, Location>,
 }
 
+fn has_rfc3339_prefix(line: &[u8]) -> bool {
+    matches!(
+        (line.get(..25), line.get(25..27)),
+        (Some(time), Some(b": "))
+            if std::str::from_utf8(time)
+                .is_ok_and(|time| proxmox_time::parse_rfc3339(time).is_ok())
+    )
+}
+
+/// Strip a leading RFC 3339 time stamp and `": "` separator, as written by Proxmox Backup Server
+/// for task log lines.
+pub fn strip_rfc3339_prefix(line: &str) -> &str {
+    match has_rfc3339_prefix(line.as_bytes()) {
+        true => &line[27..],
+        false => line,
+    }
+}
+
+/// Strip a leading RFC 3339 time stamp and `b": "` separator from a raw task log line.
+pub fn strip_rfc3339_prefix_bytes(line: &[u8]) -> &[u8] {
+    match has_rfc3339_prefix(line) {
+        true => &line[27..],
+        false => line,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn strip_rfc3339_prefixes() {
+        for (input, expected) in [
+            (
+                "2026-11-16T05:35:22+01:00: starting apt-get update",
+                "starting apt-get update",
+            ),
+            (
+                "Hit:1 http://deb.debian.org trixie",
+                "Hit:1 http://deb.debian.org trixie",
+            ),
+            (
+                "not a time stamp at all..: x",
+                "not a time stamp at all..: x",
+            ),
+            ("äöüäöüäöüäöüäöü: multibyte", "äöüäöüäöüäöüäöü: multibyte"),
+        ] {
+            assert_eq!(super::strip_rfc3339_prefix(input), expected);
+            assert_eq!(
+                super::strip_rfc3339_prefix_bytes(input.as_bytes()),
+                expected.as_bytes()
+            );
+        }
+        assert_eq!(
+            super::strip_rfc3339_prefix_bytes(b"\xff\xfe\xfd\xfc: invalid utf8"),
+            b"\xff\xfe\xfd\xfc: invalid utf8"
+        );
+    }
 
     use super::*;
 
