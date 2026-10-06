@@ -5,7 +5,6 @@ use anyhow::Error;
 use pbs_api_types::DATASTORE_SCHEMA;
 use proxmox_router::cli::{
     CliCommand, CliCommandMap, CommandLineInterface, OutputFormat, format_and_print_result,
-    format_and_print_result_full,
 };
 use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 use proxmox_schema::{ApiType, ArraySchema, ReturnType, Schema, api};
@@ -64,16 +63,7 @@ fn node_cli() -> CommandLineInterface {
 }
 
 fn task_cli() -> CommandLineInterface {
-    CliCommandMap::new()
-        .insert(
-            "list",
-            CliCommand::new(&API_METHOD_LIST_TASKS).arg_param(&["remote"]),
-        )
-        .insert(
-            "status",
-            CliCommand::new(&API_METHOD_TASK_STATUS).arg_param(&["remote", "upid"]),
-        )
-        .into()
+    tasks::remote_cli(CliCommand::new(&API_METHOD_LIST_TASKS).arg_param(&["remote"]))
 }
 
 #[api(
@@ -237,28 +227,4 @@ async fn list_tasks(remote: String) -> Result<(), Error> {
 
     let data = client()?.pbs_list_tasks(&remote).await?;
     tasks::print_task_list(data, &ReturnType::new(false, &TASK_LIST_SCHEMA))
-}
-
-#[api(
-    input: {
-        properties: {
-            remote: { schema: REMOTE_ID_SCHEMA },
-            upid: {
-                description: "The task UPID, optionally with the remote name prefix",
-            },
-        }
-    }
-)]
-/// Query the status of a task.
-async fn task_status(remote: String, upid: String) -> Result<(), Error> {
-    let upid = crate::upid::parse_for_remote(Some(&remote), &upid)?;
-    let data = client()?.pbs_task_status(&upid).await?;
-
-    format_and_print_result_full(
-        &mut serde_json::to_value(data)?,
-        &ReturnType::new(false, &pdm_api_types::pbs::TaskStatus::API_SCHEMA),
-        &env().format_args.output_format.to_string(),
-        &Default::default(),
-    );
-    Ok(())
 }

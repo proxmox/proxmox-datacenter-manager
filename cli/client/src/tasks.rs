@@ -12,19 +12,44 @@ use proxmox_router::cli::{
     CliCommand, CliCommandMap, ColumnConfig, CommandLineInterface, OutputFormat,
     default_table_format_options, format_and_print_result, format_and_print_result_full,
 };
-use proxmox_schema::{ReturnType, api};
+use proxmox_schema::{ApiType, ReturnType, Schema, StringSchema, api};
 
-use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
+use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use pdm_api_types::{
-    NODE_TASKS_LIST_TASKS_RETURN_TYPE, TaskFilters, TaskStateType, VIEW_ID_SCHEMA,
+    NODE_TASKS_LIST_TASKS_RETURN_TYPE, RemoteUpid, TaskFilters, TaskStateType, VIEW_ID_SCHEMA,
 };
 use pdm_client::PdmClient;
 
+use crate::upid::parse_for_remote;
 use crate::{client, env, time::render_epoch};
+
+/// UPID argument of the commands for the tasks of a single remote.
+const UPID_ARG_SCHEMA: Schema =
+    StringSchema::new("The task UPID, optionally with the remote name prefix").schema();
+
+/// UPID argument of the commands for the tasks of all remotes.
+const REMOTE_UPID_ARG_SCHEMA: Schema =
+    StringSchema::new("The task UPID with the remote name prefix, as 'task list' shows it.")
+        .schema();
 
 pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
         .insert("list", CliCommand::new(&API_METHOD_LIST_TASKS))
+        .insert(
+            "status",
+            CliCommand::new(&API_METHOD_TASK_STATUS).arg_param(&["upid"]),
+        )
+        .into()
+}
+
+/// The task commands of a remote type, which take the remote before the UPID.
+pub fn remote_cli(list: CliCommand) -> CommandLineInterface {
+    CliCommandMap::new()
+        .insert("list", list)
+        .insert(
+            "status",
+            CliCommand::new(&API_METHOD_REMOTE_TASK_STATUS).arg_param(&["remote", "upid"]),
+        )
         .into()
 }
 
@@ -93,6 +118,53 @@ fn render_task_status(value: &Value, record: &Value) -> Result<String, Error> {
         None => "unknown",
     };
     Ok(status.to_string())
+}
+
+#[api(
+    input: {
+        properties: {
+            upid: { schema: REMOTE_UPID_ARG_SCHEMA },
+        }
+    }
+)]
+/// Query the status of a remote task.
+async fn task_status(upid: String) -> Result<(), Error> {
+    print_status(&parse_for_remote(None, &upid)?).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            upid: { schema: UPID_ARG_SCHEMA },
+        }
+    }
+)]
+/// Query the status of a task.
+async fn remote_task_status(remote: String, upid: String) -> Result<(), Error> {
+    print_status(&parse_for_remote(Some(&remote), &upid)?).await
+}
+
+async fn print_status(upid: &RemoteUpid) -> Result<(), Error> {
+    let client = client()?;
+    let (mut status, schema) = match upid.remote_type() {
+        RemoteType::Pve => (
+            serde_json::to_value(client.pve_task_status(upid).await?)?,
+            &pve_api_types::TaskStatus::API_SCHEMA,
+        ),
+        RemoteType::Pbs => (
+            serde_json::to_value(client.pbs_task_status(upid).await?)?,
+            &pdm_api_types::pbs::TaskStatus::API_SCHEMA,
+        ),
+    };
+
+    format_and_print_result_full(
+        &mut status,
+        &ReturnType::new(false, schema),
+        &env().format_args.output_format.to_string(),
+        &Default::default(),
+    );
+    Ok(())
 }
 
 /// Show the UPID of a task the command is going to wait for.

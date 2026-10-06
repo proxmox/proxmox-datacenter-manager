@@ -198,16 +198,7 @@ fn lxc_snapshot_cli() -> CommandLineInterface {
 }
 
 fn task_cli() -> CommandLineInterface {
-    CliCommandMap::new()
-        .insert(
-            "list",
-            CliCommand::new(&API_METHOD_LIST_TASKS).arg_param(&["remote"]),
-        )
-        .insert(
-            "status",
-            CliCommand::new(&API_METHOD_TASK_STATUS).arg_param(&["remote", "upid"]),
-        )
-        .into()
+    tasks::remote_cli(CliCommand::new(&API_METHOD_LIST_TASKS).arg_param(&["remote"]))
 }
 
 /// Wait for a task on a PVE remote and fail unless it finished OK or with warnings.
@@ -1163,30 +1154,6 @@ async fn list_tasks(remote: String, node: Option<String>) -> Result<(), Error> {
 
     let data = client()?.pve_list_tasks(&remote, node.as_deref()).await?;
     tasks::print_task_list(data, &ReturnType::new(false, &TASK_LIST_SCHEMA))
-}
-
-#[api(
-    input: {
-        properties: {
-            remote: { schema: REMOTE_ID_SCHEMA },
-            upid: {
-                description: "The task UPID, optionally with the remote name prefix",
-            },
-        }
-    }
-)]
-/// Query the status of a task.
-async fn task_status(remote: String, upid: String) -> Result<(), Error> {
-    let upid = crate::upid::parse_for_remote(Some(&remote), &upid)?;
-    let data = client()?.pve_task_status(&upid).await?;
-
-    format_and_print_result_full(
-        &mut serde_json::to_value(data)?,
-        &ReturnType::new(false, &pve_api_types::TaskStatus::API_SCHEMA),
-        &env().format_args.output_format.to_string(),
-        &Default::default(),
-    );
-    Ok(())
 }
 
 #[api(
