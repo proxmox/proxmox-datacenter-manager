@@ -12,7 +12,7 @@ use proxmox_schema::{ApiType, ArraySchema, ReturnType, Schema, api};
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 
-use crate::{client, env};
+use crate::{client, env, tasks};
 
 pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
@@ -236,14 +236,7 @@ async fn list_tasks(remote: String) -> Result<(), Error> {
         ArraySchema::new("task list", &pbs_api_types::TaskListItem::API_SCHEMA).schema();
 
     let data = client()?.pbs_list_tasks(&remote).await?;
-
-    format_and_print_result_full(
-        &mut serde_json::to_value(data)?,
-        &ReturnType::new(false, &TASK_LIST_SCHEMA),
-        &env().format_args.output_format.to_string(),
-        &proxmox_router::cli::default_table_format_options(),
-    );
-    Ok(())
+    tasks::print_task_list(data, &ReturnType::new(false, &TASK_LIST_SCHEMA))
 }
 
 #[api(
