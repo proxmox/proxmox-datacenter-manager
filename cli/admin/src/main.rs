@@ -18,6 +18,7 @@ mod acme;
 mod cert;
 mod remotes;
 mod support_status;
+mod tasks;
 
 async fn run() -> Result<(), Error> {
     let api_user = pdm_config::api_user().context("could not get api user")?;
@@ -49,6 +50,7 @@ async fn run() -> Result<(), Error> {
             CliCommand::new(&API_METHOD_GENERATE_SYSTEM_REPORT),
         )
         .insert("support-status", support_status::cli())
+        .insert("task", tasks::cli())
         .insert("versions", CliCommand::new(&API_METHOD_GET_VERSIONS));
 
     let args: Vec<String> = std::env::args().collect();
