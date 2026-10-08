@@ -30,6 +30,7 @@ pub mod resources;
 pub mod subscriptions;
 pub mod tasks;
 pub mod time;
+pub mod updates;
 pub mod user;
 
 use config::PdmConnectArgs;
@@ -170,6 +171,7 @@ fn main_do() -> Result<(), Error> {
         .insert("resources", resources::cli())
         .insert("subscriptions", subscriptions::cli())
         .insert("task", tasks::cli())
+        .insert("updates", updates::cli())
         .insert("user", user::cli())
         .insert_help()
         .build();
