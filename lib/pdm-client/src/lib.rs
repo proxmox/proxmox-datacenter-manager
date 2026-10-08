@@ -1395,11 +1395,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         max_age: Option<u64>,
         view: Option<&str>,
     ) -> Result<Vec<RemoteResources>, Error> {
-        let path = ApiPathBuilder::new("/api2/extjs/resources/list")
-            .maybe_arg("max-age", &max_age)
-            .maybe_arg("view", &view)
-            .build();
-        Ok(self.0.get(&path).await?.expect_json()?.data)
+        self.list_resources(max_age, None, view, None).await
     }
 
     pub async fn resources_by_type(
@@ -1409,9 +1405,22 @@ impl<T: HttpApiClient> PdmClient<T> {
         view: Option<&str>,
         search: Option<&str>,
     ) -> Result<Vec<RemoteResources>, Error> {
+        self.list_resources(max_age, Some(resource_type), view, search)
+            .await
+    }
+
+    /// List the resources of all remotes, optionally limited to a resource type, a view, or the
+    /// resources matching the search terms.
+    pub async fn list_resources(
+        &self,
+        max_age: Option<u64>,
+        resource_type: Option<ResourceType>,
+        view: Option<&str>,
+        search: Option<&str>,
+    ) -> Result<Vec<RemoteResources>, Error> {
         let path = ApiPathBuilder::new("/api2/extjs/resources/list")
             .maybe_arg("max-age", &max_age)
-            .arg("resource-type", resource_type)
+            .maybe_arg("resource-type", &resource_type)
             .maybe_arg("view", &view)
             .maybe_arg("search", &search)
             .build();
