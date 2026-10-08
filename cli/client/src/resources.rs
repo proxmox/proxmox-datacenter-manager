@@ -10,7 +10,8 @@ use proxmox_router::cli::{
 };
 use proxmox_schema::api;
 
-use pdm_api_types::resource::{self, Resource};
+use pdm_api_types::VIEW_ID_SCHEMA;
+use pdm_api_types::resource::{self, Resource, ResourceType};
 
 use crate::{client, env};
 
@@ -35,12 +36,34 @@ pub fn cli() -> CommandLineInterface {
                 description: "Maximum age of cached remote resources.",
                 optional: true,
             },
+            "resource-type": {
+                type: ResourceType,
+                optional: true,
+            },
+            view: {
+                schema: VIEW_ID_SCHEMA,
+                optional: true,
+            },
+            search: {
+                type: String,
+                description: "Search terms separated by spaces. A term is a value matched \
+                    against names and IDs, or 'category:value'. Terms prefixed with '+' must all \
+                    match.",
+                optional: true,
+            },
         }
     }
 )]
 /// List the resources of all remotes.
-async fn get_resources(max_age: Option<u64>) -> Result<(), Error> {
-    let mut resources = client()?.resources(max_age, None).await?;
+async fn get_resources(
+    max_age: Option<u64>,
+    resource_type: Option<ResourceType>,
+    view: Option<String>,
+    search: Option<String>,
+) -> Result<(), Error> {
+    let mut resources = client()?
+        .list_resources(max_age, resource_type, view.as_deref(), search.as_deref())
+        .await?;
     let output_format = env().format_args.output_format;
     if output_format == OutputFormat::Text {
         if resources.is_empty() {
