@@ -267,6 +267,36 @@ impl<'a> ResourceView<'a> {
         }
     }
 
+    /// Returns the tags of a guest. Returns an empty list for non-guest resources.
+    pub fn tags(&self) -> &'a [String] {
+        match self {
+            ResourceView::PveQemu(qemu) => &qemu.tags,
+            ResourceView::PveLxc(lxc) => &lxc.tags,
+            _ => &[],
+        }
+    }
+
+    /// Returns the pool of a guest. Returns `None` if the guest is in no pool or for non-guest
+    /// resources.
+    pub fn pool(&self) -> Option<&'a str> {
+        let pool = match self {
+            ResourceView::PveQemu(qemu) => &qemu.pool,
+            ResourceView::PveLxc(lxc) => &lxc.pool,
+            _ => return None,
+        };
+        (!pool.is_empty()).then_some(pool.as_str())
+    }
+
+    /// Returns the config lock of a guest. Returns `None` if the guest is not locked or for
+    /// non-guest resources.
+    pub fn lock(&self) -> Option<&'a str> {
+        match self {
+            ResourceView::PveQemu(qemu) => qemu.lock.as_deref(),
+            ResourceView::PveLxc(lxc) => lxc.lock.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Returns the resource type, e.g. Node, Qemu, etc.
     pub fn resource_type(&self) -> ResourceType {
         match self {
@@ -353,6 +383,26 @@ impl<'a> ResourceView<'a> {
                 }
                 _ => false,
             },
+            SearchCategory::Node => self
+                .node()
+                .is_some_and(|node| category.matches(node, value)),
+            SearchCategory::Tag => self.tags().iter().any(|tag| category.matches(tag, value)),
+            SearchCategory::Pool => self
+                .pool()
+                .is_some_and(|pool| category.matches(pool, value)),
+            SearchCategory::Lock => self
+                .lock()
+                .is_some_and(|lock| category.matches(lock, value)),
+            SearchCategory::HaState => match self {
+                ResourceView::PveQemu(PveQemuResource { ha_state, .. })
+                | ResourceView::PveLxc(PveLxcResource { ha_state, .. }) => ha_state
+                    .as_deref()
+                    .is_some_and(|state| category.matches(state, value)),
+                ResourceView::PveNode(PveNodeResource { ha_state, .. }) => ha_state
+                    .as_ref()
+                    .is_some_and(|state| category.matches(&state.to_string(), value)),
+                _ => false,
+            },
         }
     }
 }
@@ -369,6 +419,11 @@ pub enum SearchCategory {
     Remote,
     RemoteType,
     Property,
+    Node,
+    Tag,
+    Pool,
+    Lock,
+    HaState,
 }
 
 impl std::str::FromStr for SearchCategory {
@@ -385,6 +440,11 @@ impl std::str::FromStr for SearchCategory {
             "remote" => SearchCategory::Remote,
             "remote-type" => SearchCategory::RemoteType,
             "property" => SearchCategory::Property,
+            "node" => SearchCategory::Node,
+            "tag" => SearchCategory::Tag,
+            "pool" => SearchCategory::Pool,
+            "lock" => SearchCategory::Lock,
+            "ha" => SearchCategory::HaState,
             _ => bail!("invalid category"),
         };
         Ok(category)
@@ -396,12 +456,19 @@ impl SearchCategory {
     /// matches the value of a search term.
     pub fn matches(&self, value: &str, search_term: &str) -> bool {
         match self {
-            SearchCategory::Type | SearchCategory::Status | SearchCategory::NetworkType => value
+            SearchCategory::Type
+            | SearchCategory::Status
+            | SearchCategory::NetworkType
+            | SearchCategory::Lock
+            | SearchCategory::HaState => value
                 .to_lowercase()
                 .starts_with(&search_term.to_lowercase()),
-            SearchCategory::Name | SearchCategory::Id | SearchCategory::Remote => {
-                value.to_lowercase().contains(&search_term.to_lowercase())
-            }
+            SearchCategory::Name
+            | SearchCategory::Id
+            | SearchCategory::Remote
+            | SearchCategory::Node
+            | SearchCategory::Tag
+            | SearchCategory::Pool => value.to_lowercase().contains(&search_term.to_lowercase()),
             SearchCategory::Template => match (parse_boolean(value), parse_boolean(search_term)) {
                 (Ok(a), Ok(b)) => a == b,
                 _ => false,
@@ -1181,4 +1248,105 @@ pub struct TopEntities {
 pub enum GuestType {
     Qemu,
     Lxc,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_guest(
+        pool: &str,
+        tags: &[&str],
+        lock: Option<&str>,
+        ha_state: Option<&str>,
+    ) -> Resource {
+        Resource::PveQemu(PveQemuResource {
+            cpu: 0.0,
+            maxcpu: 1.0,
+            disk: 0,
+            maxdisk: 0,
+            ha_state: ha_state.map(String::from),
+            id: "remote/remote/guest/100".into(),
+            lock: lock.map(String::from),
+            maxmem: 0,
+            mem: 0,
+            name: "vm".into(),
+            node: "node1".into(),
+            pool: pool.into(),
+            status: "running".into(),
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            template: false,
+            uptime: 0,
+            vmid: 100,
+        })
+    }
+
+    fn matches(resource: &Resource, term: &str) -> bool {
+        let (category, value) = term.split_once(':').unwrap();
+        let category = category.parse().unwrap();
+        resource
+            .as_resource_view()
+            .matches_search("remote", RemoteType::Pve, category, value)
+    }
+
+    #[test]
+    fn search_guest_categories() {
+        let guest = make_guest(
+            "dev/team",
+            &["prod", "web"],
+            Some("backup"),
+            Some("started"),
+        );
+        for (term, expected) in [
+            ("node:node1", true),
+            ("node:NODE", true),
+            ("node:node2", false),
+            ("tag:prod", true),
+            ("tag:PRO", true),
+            ("tag:eb", true),
+            ("tag:db", false),
+            ("pool:team", true),
+            ("pool:dev/team", true),
+            ("pool:qa", false),
+            ("lock:back", true),
+            ("lock:ackup", false),
+            ("ha:start", true),
+            ("ha:error", false),
+        ] {
+            assert_eq!(matches(&guest, term), expected, "{term}");
+        }
+
+        let guest = make_guest("", &[], None, None);
+        for term in ["tag:a", "pool:a", "lock:a", "ha:a"] {
+            assert!(!matches(&guest, term), "{term}");
+        }
+    }
+
+    #[test]
+    fn search_node_categories() {
+        let node = Resource::PveNode(PveNodeResource {
+            cgroup_mode: 2,
+            cpu: 0.0,
+            maxcpu: 1.0,
+            id: "remote/remote/node/node1".into(),
+            maxmem: 0,
+            mem: 0,
+            node: "node1".into(),
+            uptime: 0,
+            status: "online".into(),
+            level: String::new(),
+            ha_state: Some(PveNodeHaState::Maintenance),
+        });
+        assert!(matches(&node, "node:node1"));
+        assert!(matches(&node, "ha:maint"));
+        assert!(!matches(&node, "pool:node1"));
+
+        // resources of a Proxmox Backup Server have no node
+        let datastore = Resource::PbsDatastore(PbsDatastoreResource {
+            id: "remote/remote/datastore/store".into(),
+            name: "store".into(),
+            ..Default::default()
+        });
+        assert!(!matches(&datastore, "node:localhost"));
+    }
 }
