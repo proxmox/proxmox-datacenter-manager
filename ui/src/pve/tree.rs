@@ -26,6 +26,7 @@ use pdm_api_types::{
     RemoteUpid,
     resource::{AsResourceView, PveNodeResource, PveResource},
 };
+use pdm_search::SearchTerm;
 
 use crate::{
     get_deep_url,
@@ -399,27 +400,27 @@ impl LoadableComponent for PveTreeComp {
             }
             Msg::Filter(text) => {
                 self.filter = text;
-                if self.filter.is_empty() {
+                // all terms must match, like in the guest list
+                let terms: Vec<SearchTerm> = self
+                    .filter
+                    .split_whitespace()
+                    .map(SearchTerm::from)
+                    .collect();
+                if terms.is_empty() {
                     self.store.set_filter(None);
                 } else {
-                    let text = self.filter.to_lowercase();
+                    let remote = remote.clone();
                     self.store.set_filter(move |node: &PveTreeNode| match node {
-                        PveTreeNode::Resource(PveResource::Lxc(r)) => {
-                            r.vmid.to_string().to_lowercase().contains(&text)
-                                || r.name.to_lowercase().contains(&text)
-                                || "lxc".contains(&text)
-                                || r.tags.iter().any(|tag| tag.contains(&text))
-                        }
-                        PveTreeNode::Resource(PveResource::Qemu(r)) => {
-                            r.vmid.to_string().to_lowercase().contains(&text)
-                                || r.name.to_lowercase().contains(&text)
-                                || "qemu".contains(&text)
-                                || r.tags.iter().any(|tag| tag.contains(&text))
-                        }
-                        PveTreeNode::Resource(PveResource::Storage(r)) => {
-                            r.storage.to_string().to_lowercase().contains(&text)
-                                || "storage".contains(&text)
-                        }
+                        PveTreeNode::Resource(
+                            resource @ (PveResource::Lxc(_)
+                            | PveResource::Qemu(_)
+                            | PveResource::Storage(_)),
+                        ) => utils::resource_matches_filter(
+                            &resource.as_resource_view(),
+                            &remote,
+                            false,
+                            &terms,
+                        ),
                         // always show tree root node to ensure tree does not look odd.
                         // For now also always show all nodes (should we filter those without any
                         // matches for the node or for it's sub elements?
