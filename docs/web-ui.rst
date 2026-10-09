@@ -58,6 +58,49 @@ The Proxmox Datacenter Manager graphical interface can be roughly split into thr
 * **Main Panel**: The biggest part of the interface is taken up by the main panel. Its content will
   change depending on the menu selected in the sidebar. To start, the dashboard will be shown.
 
+.. _resource_search:
+
+Search
+------
+
+The search bar in the header finds remotes and resources across all remotes. The search field of
+the "Resources" widget on dashboards and views uses the same syntax.
+
+A search consists of terms separated by spaces. A plain term matches the name or ID of a resource
+or remote. A term of the form ``category:value`` matches one property instead:
+
+* ``type``: the resource type, ``remote``, ``node``, ``qemu``, ``lxc``, ``storage``, ``network``
+  or ``datastore``
+* ``name`` and ``id``: the name or ID
+* ``status``: the status, for example ``running``, ``stopped`` or ``online``
+* ``remote``: the name of the remote
+* ``remote-type``: ``pve`` or ``pbs``
+* ``node``: the Proxmox VE node a resource is on, or the name of a node itself. Resources of a
+  Proxmox Backup Server have no node.
+* ``tag``: a tag of a guest
+* ``pool``: the pool of a guest
+* ``template``: whether a guest is a template, ``1`` or ``0``
+* ``lock``: the config lock of a guest, for example ``backup`` or ``migrate``
+* ``ha``: the HA state of a guest, for example ``started`` or ``error``, or of a Proxmox VE node,
+  for example ``maintenance``
+* ``network-type``: the type of an SDN entity, ``zone`` or ``fabric``
+* ``property``: a property of a datastore, ``removable``, ``high-usage`` or ``s3``
+* ``view``: only show the resources of the view with exactly this ID, see below
+
+Categories match values in three ways:
+
+* **Prefix**: ``type``, ``network-type``, ``status``, ``lock``, and ``ha``
+* **Exact**: ``template``, ``remote-type``, and ``property``
+* **Substring**: ``name``, ``id``, ``remote``, ``node``, ``tag``, ``pool``, and plain terms
+
+Matching is case-insensitive for both category names and values, except for the ID of a view.
+
+Terms prefixed with ``+`` must all match. Of the other terms, at least one must match. For example,
+``+tag:prod +status:running`` finds the running guests with the ``prod`` tag, while
+``tag:prod status:running`` finds the guests that have the tag or are running. A ``view`` term is an
+exception: it always limits the results to that view, with or without the ``+`` prefix, and a
+search can only select one view.
+
 Sidebar
 -------
 

@@ -35,22 +35,25 @@ Filtering
 ---------
 
 The "Filter" box narrows the list as you type. A bare word matches as a
-substring against every visible column, such as the name, ID, status, type,
-node, remote, or tags.
+substring of the name, ID, status, type, node, remote, or tags of a guest.
 
-A term can also be qualified with a ``field:value`` prefix to restrict it to a
-single column. The supported qualifiers are:
+A term of the form ``category:value`` matches a single property instead, with
+the categories of the :ref:`search in the header <resource_search>`. The most
+useful ones for guests are:
 
 * ``tag:`` -- a guest tag
 * ``remote:`` -- the remote name
 * ``node:`` -- the node name
+* ``pool:`` -- the pool of the guest
 * ``status:`` -- the run status, such as ``running`` or ``stopped``
 * ``type:`` -- the guest type, ``qemu`` or ``lxc``
+* ``lock:`` -- the config lock, such as ``backup`` or ``migrate``
+* ``ha:`` -- the HA state, such as ``started`` or ``error``
 
-Multiple terms are combined with a logical AND and separated by spaces, so
+Multiple terms are separated by spaces and must all match, so
 ``tag:prod status:running`` matches only running guests that carry the ``prod``
-tag. Matching is case-insensitive. This is the same qualifier syntax as the
-global search field in the header.
+tag. Unlike in the search in the header, the terms need no ``+`` prefix for
+this. Matching is case-insensitive.
 
 Guest Actions
 -------------
