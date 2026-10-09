@@ -3,7 +3,9 @@ use std::convert::Infallible;
 use anyhow::{Error, bail};
 use serde::{Deserialize, Serialize};
 
-use proxmox_schema::{ApiStringFormat, ApiType, EnumEntry, OneOfSchema, Schema, StringSchema, api};
+use proxmox_schema::{
+    ApiStringFormat, ApiType, EnumEntry, OneOfSchema, Schema, StringSchema, api, parse_boolean,
+};
 
 use super::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use super::{MemoryStatus, StorageStatus};
@@ -319,6 +321,102 @@ impl<'a> ResourceView<'a> {
             }
         }
         properties.join(",")
+    }
+
+    /// Returns whether the resource on the remote `remote` of type `remote_type` matches the value
+    /// of a search term of the given category.
+    pub fn matches_search(
+        &self,
+        remote: &str,
+        remote_type: RemoteType,
+        category: SearchCategory,
+        value: &str,
+    ) -> bool {
+        match category {
+            SearchCategory::Type => category.matches(self.resource_type().as_str(), value),
+            SearchCategory::Name => category.matches(self.name(), value),
+            SearchCategory::Id => category.matches(&self.id(), value),
+            SearchCategory::Status => category.matches(self.status(), value),
+            SearchCategory::Property => category.matches(&self.properties(), value),
+            SearchCategory::Template => match self {
+                ResourceView::PveQemu(PveQemuResource { template, .. })
+                | ResourceView::PveLxc(PveLxcResource { template, .. }) => {
+                    category.matches(&template.to_string(), value)
+                }
+                _ => false,
+            },
+            SearchCategory::Remote => category.matches(remote, value),
+            SearchCategory::RemoteType => category.matches(&remote_type.to_string(), value),
+            SearchCategory::NetworkType => match self {
+                ResourceView::PveNetwork(network) => {
+                    category.matches(network.network_type().as_str(), value)
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+/// A category of the resource search, for search terms in the form `category:value`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchCategory {
+    Type,
+    NetworkType,
+    Name,
+    Id,
+    Status,
+    Template,
+    Remote,
+    RemoteType,
+    Property,
+}
+
+impl std::str::FromStr for SearchCategory {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let category = match s {
+            "type" => SearchCategory::Type,
+            "network-type" => SearchCategory::NetworkType,
+            "name" => SearchCategory::Name,
+            "id" => SearchCategory::Id,
+            "status" => SearchCategory::Status,
+            "template" => SearchCategory::Template,
+            "remote" => SearchCategory::Remote,
+            "remote-type" => SearchCategory::RemoteType,
+            "property" => SearchCategory::Property,
+            _ => bail!("invalid category"),
+        };
+        Ok(category)
+    }
+}
+
+impl SearchCategory {
+    /// Returns whether `value`, the property of a resource or remote this category refers to,
+    /// matches the value of a search term.
+    pub fn matches(&self, value: &str, search_term: &str) -> bool {
+        match self {
+            SearchCategory::Type | SearchCategory::Status | SearchCategory::NetworkType => value
+                .to_lowercase()
+                .starts_with(&search_term.to_lowercase()),
+            SearchCategory::Name | SearchCategory::Id | SearchCategory::Remote => {
+                value.to_lowercase().contains(&search_term.to_lowercase())
+            }
+            SearchCategory::Template => match (parse_boolean(value), parse_boolean(search_term)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            },
+            SearchCategory::RemoteType => {
+                match (value.parse::<RemoteType>(), search_term.parse()) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                }
+            }
+            SearchCategory::Property => value
+                .to_lowercase()
+                .split(",")
+                .any(|property| property == search_term.to_lowercase()),
+        }
     }
 }
 

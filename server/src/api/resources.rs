@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Error, bail};
+use anyhow::{Context, Error};
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, join_all};
 
@@ -17,7 +17,8 @@ use pdm_api_types::resource::{
     AsResourceView, FailedRemote, NetworkFabricResource, NetworkZoneResource,
     PBS_DATASTORE_HIGH_USAGE_THRESHOLD, PbsDatastoreResource, PbsNodeResource, PveLxcResource,
     PveNetworkResource, PveNodeResource, PveQemuResource, PveStorageResource, RemoteInfo,
-    RemoteResources, RemoteStatus, Resource, ResourceType, ResourcesStatus, SdnStatus, TopEntities,
+    RemoteResources, RemoteStatus, Resource, ResourceType, ResourcesStatus, SdnStatus,
+    SearchCategory, TopEntities,
 };
 use pdm_api_types::subscription::{
     NodeSubscriptionInfo, RemoteSubscriptionState, RemoteSubscriptions, SubscriptionLevel,
@@ -29,7 +30,7 @@ use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
 use proxmox_rrd_api_types::RrdTimeframe;
-use proxmox_schema::{api, parse_boolean};
+use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 use proxmox_subscription::SubscriptionStatus;
 use pve_api_types::{ClusterResource, ClusterResourceNetworkType, ClusterResourceType};
@@ -62,64 +63,8 @@ const SUBDIRS: SubdirMap = &sorted!([
     ),
 ]);
 
-enum MatchCategory {
-    Type,
-    NetworkType,
-    Name,
-    Id,
-    Status,
-    Template,
-    Remote,
-    RemoteType,
-    Property,
-}
-
-impl std::str::FromStr for MatchCategory {
-    type Err = Error;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let category = match s {
-            "type" => MatchCategory::Type,
-            "network-type" => MatchCategory::NetworkType,
-            "name" => MatchCategory::Name,
-            "id" => MatchCategory::Id,
-            "status" => MatchCategory::Status,
-            "template" => MatchCategory::Template,
-            "remote" => MatchCategory::Remote,
-            "remote-type" => MatchCategory::RemoteType,
-            "property" => MatchCategory::Property,
-            _ => bail!("invalid category"),
-        };
-        Ok(category)
-    }
-}
-
-impl MatchCategory {
-    fn matches(&self, value: &str, search_term: &str) -> bool {
-        match self {
-            MatchCategory::Type | MatchCategory::Status | MatchCategory::NetworkType => value
-                .to_lowercase()
-                .starts_with(&search_term.to_lowercase()),
-            MatchCategory::Name | MatchCategory::Id | MatchCategory::Remote => {
-                value.to_lowercase().contains(&search_term.to_lowercase())
-            }
-            MatchCategory::Template => match (parse_boolean(value), parse_boolean(search_term)) {
-                (Ok(a), Ok(b)) => a == b,
-                _ => false,
-            },
-            MatchCategory::RemoteType => match (
-                RemoteType::from_str(value),
-                RemoteType::from_str(search_term),
-            ) {
-                (Ok(a), Ok(b)) => a == b,
-                _ => false,
-            },
-            MatchCategory::Property => value
-                .to_lowercase()
-                .split(",")
-                .any(|property| property == search_term.to_lowercase()),
-        }
-    }
+fn search_category(term: &SearchTerm) -> Option<Result<SearchCategory, Error>> {
+    term.category.as_deref().map(str::parse)
 }
 
 fn resource_matches_search_term(
@@ -128,33 +73,17 @@ fn resource_matches_search_term(
     resource: &Resource,
     term: &SearchTerm,
 ) -> bool {
-    match term.category.as_deref().map(|c| c.parse::<MatchCategory>()) {
-        Some(Ok(category)) => match category {
-            MatchCategory::Type => category.matches(resource.resource_type().as_str(), &term.value),
-            MatchCategory::Name => category.matches(resource.name(), &term.value),
-            MatchCategory::Id => category.matches(&resource.id(), &term.value),
-            MatchCategory::Status => category.matches(resource.status(), &term.value),
-            MatchCategory::Property => category.matches(&resource.properties(), &term.value),
-            MatchCategory::Template => match resource {
-                Resource::PveQemu(PveQemuResource { template, .. })
-                | Resource::PveLxc(PveLxcResource { template, .. }) => {
-                    category.matches(&template.to_string(), &term.value)
-                }
-                _ => false,
-            },
-            MatchCategory::Remote => category.matches(remote_name, &term.value),
-            MatchCategory::RemoteType => category.matches(&remote_type.to_string(), &term.value),
-            MatchCategory::NetworkType => match resource {
-                Resource::PveNetwork(network_resource) => {
-                    category.matches(network_resource.network_type().as_str(), &term.value)
-                }
-                _ => false,
-            },
-        },
+    match search_category(term) {
+        Some(Ok(category)) => resource.as_resource_view().matches_search(
+            remote_name,
+            remote_type,
+            category,
+            &term.value,
+        ),
         Some(Err(_)) => false,
         None => {
-            MatchCategory::Name.matches(resource.name(), &term.value)
-                || MatchCategory::Id.matches(&resource.id(), &term.value)
+            SearchCategory::Name.matches(resource.name(), &term.value)
+                || SearchCategory::Id.matches(&resource.id(), &term.value)
         }
     }
 }
@@ -165,34 +94,34 @@ fn remote_matches_search_term(
     online: Option<bool>,
     term: &SearchTerm,
 ) -> bool {
-    match term.category.as_deref().map(|c| c.parse::<MatchCategory>()) {
+    match search_category(term) {
         Some(Ok(category)) => match category {
-            MatchCategory::Type => category.matches("remote", &term.value),
-            MatchCategory::Name | MatchCategory::Remote | MatchCategory::Id => {
+            SearchCategory::Type => category.matches("remote", &term.value),
+            SearchCategory::Name | SearchCategory::Remote | SearchCategory::Id => {
                 category.matches(remote_name, &term.value)
             }
-            MatchCategory::Status => match online {
+            SearchCategory::Status => match online {
                 Some(true) => category.matches("online", &term.value),
                 Some(false) => category.matches("offline", &term.value),
                 None => true,
             },
-            MatchCategory::Property => false,
-            MatchCategory::Template => false,
-            MatchCategory::RemoteType => category.matches(&remote.ty.to_string(), &term.value),
-            MatchCategory::NetworkType => false,
+            SearchCategory::Property => false,
+            SearchCategory::Template => false,
+            SearchCategory::RemoteType => category.matches(&remote.ty.to_string(), &term.value),
+            SearchCategory::NetworkType => false,
         },
         Some(Err(_)) => false,
         None => {
-            MatchCategory::Name.matches(remote_name, &term.value)
-                || MatchCategory::Type.matches("remote", &term.value)
+            SearchCategory::Name.matches(remote_name, &term.value)
+                || SearchCategory::Type.matches("remote", &term.value)
         }
     }
 }
 
 fn remote_type_matches_search_term(remote_type: RemoteType, term: &SearchTerm) -> bool {
-    match term.category.as_deref().map(|c| c.parse::<MatchCategory>()) {
+    match search_category(term) {
         Some(Ok(category)) => match category {
-            MatchCategory::RemoteType => category.matches(&remote_type.to_string(), &term.value),
+            SearchCategory::RemoteType => category.matches(&remote_type.to_string(), &term.value),
             _ => true,
         },
         Some(Err(_)) => false,
@@ -360,8 +289,10 @@ fn is_remotes_only(filters: &Search) -> bool {
         if term.is_optional() {
             optional_terms += 1;
         }
-        match term.category.as_deref().map(|c| c.parse::<MatchCategory>()) {
-            Some(Ok(MatchCategory::Type)) if MatchCategory::Type.matches("remote", &term.value) => {
+        match search_category(term) {
+            Some(Ok(SearchCategory::Type))
+                if SearchCategory::Type.matches("remote", &term.value) =>
+            {
                 if !term.is_optional() {
                     is_required = true;
                 } else {
