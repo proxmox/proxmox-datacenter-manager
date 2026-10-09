@@ -42,7 +42,9 @@ use pdm_api_types::RemoteUpid;
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
 use pdm_search::SearchTerm;
 
-use crate::pve::utils::{guest_is_live, guest_status_label, render_guest_tags};
+use crate::pve::utils::{
+    guest_is_live, guest_status_label, render_guest_tags, resource_matches_filter,
+};
 use crate::pve::{Action, GuestInfo, GuestType};
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
@@ -240,14 +242,19 @@ impl GuestPanelComp {
             self.tree_store.set_filter(None);
             return;
         }
-        let text = self.filter.to_lowercase();
-        let flat_text = text.clone();
+        // all terms must match, as the filter narrows the list
+        let terms: Vec<SearchTerm> = self
+            .filter
+            .split_whitespace()
+            .map(SearchTerm::from)
+            .collect();
+        let flat_terms = terms.clone();
         self.store
-            .set_filter(move |entry: &GuestEntry| guest_matches(entry, &flat_text));
+            .set_filter(move |entry: &GuestEntry| guest_matches(entry, &flat_terms));
         self.tree_store
             .set_filter(move |node: &GuestTreeNode| match node {
                 // keep remote group headers visible, filter only the guests
-                GuestTreeNode::Guest(entry) => guest_matches(entry, &text),
+                GuestTreeNode::Guest(entry) => guest_matches(entry, &terms),
                 _ => true,
             });
     }
@@ -640,50 +647,9 @@ fn build_guest_tree(entries: &[GuestEntry], expand: bool) -> KeyedSlabTree<Guest
     tree
 }
 
-fn guest_matches(entry: &GuestEntry, text: &str) -> bool {
-    if text.trim().is_empty() {
-        return true;
-    }
-    // Reuse pdm-search's SearchTerm parser for the `field:value` qualifier syntax. The global
-    // search bar's Search::matches is OR-by-default with `+` for required; the in-list guest
-    // filter is meant to narrow, so AND all terms instead.
-    text.split_whitespace()
-        .map(SearchTerm::from)
-        .all(|term| term_matches(entry, &term))
-}
-
-// `field:value` qualifies the match to one column; bare/unknown terms fall through to a free-text
-// match across every visible column.
-fn term_matches(entry: &GuestEntry, term: &SearchTerm) -> bool {
-    let value = &term.value;
-    match term.category.as_deref() {
-        Some("tag") => entry
-            .tags()
-            .iter()
-            .any(|t| t.to_lowercase().contains(value)),
-        Some("remote") => entry.remote.to_lowercase().contains(value),
-        Some("node") => entry.node().to_lowercase().contains(value),
-        Some("status") => entry.resource.status().to_lowercase().contains(value),
-        Some("type") => entry
-            .guest_type()
-            .to_string()
-            .to_lowercase()
-            .contains(value),
-        _ => free_text_match(entry, value),
-    }
-}
-
-fn free_text_match(entry: &GuestEntry, text: &str) -> bool {
-    entry.remote.to_lowercase().contains(text)
-        || entry.resource.name().to_lowercase().contains(text)
-        || entry.vmid().to_string().contains(text)
-        || entry.resource.status().to_lowercase().contains(text)
-        || entry.guest_type().to_string().contains(text)
-        || entry.node().to_lowercase().contains(text)
-        || entry
-            .tags()
-            .iter()
-            .any(|tag| tag.to_lowercase().contains(text))
+fn guest_matches(entry: &GuestEntry, terms: &[SearchTerm]) -> bool {
+    let guest = entry.resource.as_resource_view();
+    resource_matches_filter(&guest, &entry.remote, true, terms)
 }
 
 // --- shared cell renderers, used by both the flat and the tree columns ---

@@ -1,12 +1,14 @@
 use anyhow::Error;
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{
     PveLxcResource, PveNetworkResource, PveNodeResource, PveQemuResource, PveStorageResource,
-    SdnStatus,
+    ResourceView, SdnStatus, SearchCategory,
 };
 use pdm_client::types::{
     LxcConfig, LxcConfigMp, LxcConfigRootfs, LxcConfigUnused, PveQmIde, QemuConfig, QemuConfigSata,
     QemuConfigScsi, QemuConfigUnused, QemuConfigVirtio, StorageContent,
 };
+use pdm_search::SearchTerm;
 use proxmox_deb_version::Version;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::{GuestState, NodeState, StorageState};
@@ -146,6 +148,38 @@ pub fn render_guest_tags(tags: &[String]) -> Row {
         );
     }
     row
+}
+
+/// Returns whether a resource of the Proxmox VE remote `remote` matches every term of a list
+/// filter. A `category:value` term matches like in the resource search, any other term a part of
+/// the name, VMID, type, status, node or a tag, and with `match_remote` of the remote name, all
+/// ignoring case.
+pub fn resource_matches_filter(
+    resource: &ResourceView,
+    remote: &str,
+    match_remote: bool,
+    terms: &[SearchTerm],
+) -> bool {
+    terms.iter().all(|term| {
+        let category = term
+            .category
+            .as_deref()
+            .and_then(|c| c.parse::<SearchCategory>().ok());
+        if let Some(category) = category {
+            return resource.matches_search(remote, RemoteType::Pve, category, &term.value);
+        }
+        let text = term.value.to_lowercase();
+        let contains = |value: &str| value.to_lowercase().contains(&text);
+        (match_remote && contains(remote))
+            || contains(resource.name())
+            || resource
+                .vmid()
+                .is_some_and(|vmid| vmid.to_string().contains(&text))
+            || contains(resource.resource_type().as_str())
+            || contains(resource.status())
+            || resource.node().is_some_and(contains)
+            || resource.tags().iter().any(|tag| contains(tag))
+    })
 }
 
 /// Returns whether a guest in the given status is "live", that is up in some
@@ -346,5 +380,48 @@ pub(crate) fn render_content_type(ty: &StorageContent) -> String {
         StorageContent::CtVol => tr!("Container Volume"),
         StorageContent::None => tr!("None"),
         StorageContent::UnknownEnumValue(value) => tr!("unknown content type ({0})", value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::resource::{AsResourceView, PveQemuResource, Resource};
+    use pdm_search::SearchTerm;
+
+    use super::resource_matches_filter;
+
+    #[test]
+    fn list_filter() {
+        let guest = Resource::PveQemu(PveQemuResource {
+            cpu: 0.0,
+            maxcpu: 1.0,
+            disk: 0,
+            maxdisk: 0,
+            ha_state: None,
+            id: "remote/remote1/guest/100".into(),
+            lock: None,
+            maxmem: 0,
+            mem: 0,
+            name: "web01".into(),
+            node: "node1".into(),
+            pool: String::new(),
+            status: "running".into(),
+            tags: vec!["Prod".into()],
+            template: false,
+            uptime: 0,
+            vmid: 100,
+        });
+        let matches = |input: &str, match_remote| {
+            let terms: Vec<SearchTerm> = input.split_whitespace().map(SearchTerm::from).collect();
+            resource_matches_filter(&guest.as_resource_view(), "remote1", match_remote, &terms)
+        };
+
+        assert!(matches("Status:running", false));
+        assert!(matches("status:RUN WEB", false));
+        assert!(!matches("status:running db", false));
+        assert!(matches("prod node1 100 qemu", false));
+        assert!(matches("unknown:running", false));
+        assert!(!matches("remote1", false));
+        assert!(matches("remote1", true));
     }
 }
