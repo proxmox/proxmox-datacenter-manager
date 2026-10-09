@@ -1393,10 +1393,12 @@ pub(super) fn map_pve_lxc(remote: &str, resource: ClusterResource) -> Option<Pve
             maxcpu: resource.maxcpu.unwrap_or_default(),
             disk: resource.disk.unwrap_or_default(),
             maxdisk: resource.maxdisk.unwrap_or_default(),
+            ha_state: resource.hastate,
             id: format!(
                 "remote/{remote}/guest/{}",
                 &resource.vmid.unwrap_or_default()
             ),
+            lock: resource.lock,
             mem: resource.mem.unwrap_or_default(),
             maxmem: resource.maxmem.unwrap_or_default() as u64,
             name: resource.name.unwrap_or_default(),
@@ -1427,10 +1429,12 @@ pub(super) fn map_pve_qemu(remote: &str, resource: ClusterResource) -> Option<Pv
             maxcpu: resource.maxcpu.unwrap_or_default(),
             disk: resource.disk.unwrap_or_default(),
             maxdisk: resource.maxdisk.unwrap_or_default(),
+            ha_state: resource.hastate,
             id: format!(
                 "remote/{remote}/guest/{}",
                 &resource.vmid.unwrap_or_default()
             ),
+            lock: resource.lock,
             mem: resource.mem.unwrap_or_default(),
             maxmem: resource.maxmem.unwrap_or_default() as u64,
             name: resource.name.unwrap_or_default(),
@@ -1734,9 +1738,11 @@ fn filter_location_info(
 mod tests {
     use std::collections::HashMap;
 
+    use serde_json::json;
+
     use crate::api::resources::{
-        RemoteWithResources, is_remotes_only, map_node_subscription_list_to_state,
-        resource_matches_search_term, take_view_from_search,
+        RemoteWithResources, is_remotes_only, map_node_subscription_list_to_state, map_pve_lxc,
+        map_pve_qemu, resource_matches_search_term, take_view_from_search,
     };
     use crate::views::View;
     use pdm_api_types::Authid;
@@ -1806,6 +1812,52 @@ mod tests {
                 "case: {count}"
             );
         }
+    }
+
+    #[test]
+    fn guest_lock_and_ha_state() {
+        let cluster_resource = |ty: &str, lock: Option<&str>, hastate: Option<&str>| {
+            serde_json::from_value(json!({
+                "id": format!("{ty}/100"),
+                "type": ty,
+                "vmid": 100,
+                "lock": lock,
+                "hastate": hastate,
+            }))
+            .unwrap()
+        };
+
+        let qemu = cluster_resource("qemu", Some("backup"), Some("started"));
+        let qemu = map_pve_qemu("remote", qemu).unwrap();
+        assert_eq!(qemu.lock.as_deref(), Some("backup"));
+        assert_eq!(qemu.ha_state.as_deref(), Some("started"));
+
+        let lxc = map_pve_lxc("remote", cluster_resource("lxc", None, None)).unwrap();
+        assert_eq!((lxc.lock, lxc.ha_state), (None, None));
+
+        // resources cached by an older version lack both fields
+        let cached: Resource = serde_json::from_value(json!({
+            "type": "pve-lxc",
+            "cpu": 0.0,
+            "maxcpu": 1.0,
+            "disk": 0,
+            "maxdisk": 0,
+            "id": "remote/remote/guest/100",
+            "maxmem": 0,
+            "mem": 0,
+            "name": "ct",
+            "node": "node",
+            "pool": "",
+            "status": "stopped",
+            "template": false,
+            "uptime": 0,
+            "vmid": 100,
+        }))
+        .unwrap();
+        let Resource::PveLxc(cached) = cached else {
+            panic!("not a container: {cached:?}");
+        };
+        assert_eq!((cached.lock, cached.ha_state), (None, None));
     }
 
     #[test]

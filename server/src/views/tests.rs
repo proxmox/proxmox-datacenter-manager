@@ -28,7 +28,9 @@ fn make_qemu_resource(
     Resource::PveQemu(PveQemuResource {
         disk: 1000,
         maxdisk: 2000,
+        ha_state: None,
         id: format!("remote/{remote}/guest/{vmid}"),
+        lock: None,
         node: node.into(),
         status: "available".into(),
         cpu: 0.0,
@@ -55,7 +57,9 @@ fn make_lxc_resource(
     Resource::PveLxc(PveLxcResource {
         disk: 1000,
         maxdisk: 2000,
+        ha_state: None,
         id: format!("remote/{remote}/guest/{vmid}"),
+        lock: None,
         node: node.into(),
         status: "available".into(),
         cpu: 0.0,

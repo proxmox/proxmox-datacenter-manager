@@ -409,8 +409,14 @@ pub struct PveQemuResource {
     pub disk: u64,
     /// Root disk size
     pub maxdisk: u64,
+    /// HA state, if the guest is managed by HA
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ha_state: Option<String>,
     /// Resource ID
     pub id: String,
+    /// Config lock, if a task like a backup or migration holds one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<String>,
     /// System memory
     pub maxmem: u64,
     /// Current memory usage
@@ -459,8 +465,14 @@ pub struct PveLxcResource {
     pub disk: u64,
     /// Root disk size
     pub maxdisk: u64,
+    /// HA state, if the guest is managed by HA
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ha_state: Option<String>,
     /// Resource ID
     pub id: String,
+    /// Config lock, if a task like a backup or migration holds one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<String>,
     /// System memory
     pub maxmem: u64,
     /// Current memory usage
