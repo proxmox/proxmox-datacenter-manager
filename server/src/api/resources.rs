@@ -1809,6 +1809,7 @@ mod tests {
         };
 
         assert!(matches(RemoteType::Pve, "remote-type:pve"));
+        assert!(matches(RemoteType::Pve, "Remote-Type:PVE"));
         assert!(!matches(RemoteType::Pve, "remote-type:pbs"));
         assert!(!matches(RemoteType::Pve, "remote-type:pbs foo"));
         assert!(matches(RemoteType::Pve, "remote-type:pbs local"));
@@ -1827,6 +1828,7 @@ mod tests {
             (Some("a"), "foo", Some("a"), "foo"),
             (None, "+view:a foo", Some("a"), "foo"),
             (None, "view:a", Some("a"), ""),
+            (None, "View:a", Some("a"), ""),
             (Some("a"), "view:a +view:a", Some("a"), ""),
         ];
         for (view, search, expected_view, expected_search) in cases {

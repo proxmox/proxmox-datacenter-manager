@@ -78,9 +78,13 @@ impl Search {
         }
     }
 
-    /// Remove all [`SearchTerm`]s with the given category and return them
+    /// Remove all [`SearchTerm`]s with the given category, ignoring ASCII case, and return them
     pub fn take_category(&mut self, category: &str) -> Vec<SearchTerm> {
-        let has_category = |term: &mut SearchTerm| term.category.as_deref() == Some(category);
+        let has_category = |term: &mut SearchTerm| {
+            term.category
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(category))
+        };
 
         let mut terms: Vec<SearchTerm> = self.required_terms.extract_if(.., has_category).collect();
         terms.extend(self.optional_terms.extract_if(.., has_category));
@@ -264,13 +268,13 @@ mod tests {
 
     #[test]
     fn take_category() {
-        let mut search = Search::from("+view:a foo view:b +bar:view view:");
+        let mut search = Search::from("+view:a foo View:b +bar:view view:");
 
         assert_eq!(
             search.take_category("view"),
             vec![
                 SearchTerm::new("a").category(Some("view")),
-                SearchTerm::new("b").optional(true).category(Some("view")),
+                SearchTerm::new("b").optional(true).category(Some("View")),
             ]
         );
         assert_eq!(search.to_string(), "+bar:view foo view:");

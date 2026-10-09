@@ -375,7 +375,7 @@ impl std::str::FromStr for SearchCategory {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let category = match s {
+        let category = match s.to_lowercase().as_str() {
             "type" => SearchCategory::Type,
             "network-type" => SearchCategory::NetworkType,
             "name" => SearchCategory::Name,
@@ -406,12 +406,13 @@ impl SearchCategory {
                 (Ok(a), Ok(b)) => a == b,
                 _ => false,
             },
-            SearchCategory::RemoteType => {
-                match (value.parse::<RemoteType>(), search_term.parse()) {
-                    (Ok(a), Ok(b)) => a == b,
-                    _ => false,
-                }
-            }
+            SearchCategory::RemoteType => match (
+                value.to_lowercase().parse::<RemoteType>(),
+                search_term.to_lowercase().parse(),
+            ) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            },
             SearchCategory::Property => value
                 .to_lowercase()
                 .split(",")
