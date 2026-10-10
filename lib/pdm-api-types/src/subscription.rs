@@ -99,7 +99,7 @@ pub enum RemoteSubscriptionState {
 }
 
 #[api]
-#[derive(Default, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 /// Represents a node subscription information of a remote
 pub struct NodeSubscriptionInfo {

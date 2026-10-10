@@ -19,6 +19,7 @@ use crate::api::resources::{
     fetch_complete_subscription_info_for_remote, get_subscription_info_for_remote,
 };
 use crate::context::PdmApplication;
+use crate::parallel_fetcher::ParallelFetcher;
 
 const PRODUCT_URL: &str = "https://pdm.proxmox.com/faq.html";
 const APT_AUTH_FN: &str = "/etc/apt/auth.conf.d/pdm.conf";
@@ -37,19 +38,26 @@ async fn get_all_subscription_infos(
 ) -> Result<HashMap<String, (RemoteType, HashMap<String, Option<NodeSubscriptionInfo>>)>, Error> {
     let (remotes_config, _digest) = app.remote_config().read()?;
 
-    let mut subscription_info = HashMap::new();
-    for (remote_name, remote) in remotes_config.iter() {
-        match get_subscription_info_for_remote(app, remote, 24 * 60 * 60).await {
-            Ok(info) => {
-                subscription_info.insert(remote_name.to_string(), (remote.ty, info));
-            }
-            Err(err) => {
+    let remotes = remotes_config.into_iter().map(|(_, remote)| remote);
+    let responses = ParallelFetcher::new(app.clone(), ())
+        .do_for_all_remotes(remotes, |args| async move {
+            get_subscription_info_for_remote(args.pdm_application(), args.remote(), 24 * 60 * 60)
+                .await
+        })
+        .await;
+
+    Ok(responses
+        .into_iter()
+        .map(|response| {
+            let remote_name = response.remote().to_string();
+            let remote_type = response.remote_type();
+            let info = response.into_data().unwrap_or_else(|err| {
                 log::debug!("Failed to get subscription info for remote {remote_name} - {err}");
-                subscription_info.insert(remote_name.to_string(), (remote.ty, HashMap::new()));
-            }
-        }
-    }
-    Ok(subscription_info)
+                HashMap::new()
+            });
+            (remote_name, (remote_type, info))
+        })
+        .collect())
 }
 
 fn count_subscriptions(
