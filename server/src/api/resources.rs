@@ -1492,6 +1492,12 @@ any case",
             },
         }
     },
+    returns: {
+        description: "Map of remote name to its cached location information.",
+        type: Object,
+        properties: {},
+        additional_properties: true,
+    },
 )]
 /// Get the location info of the selected view (or all remotes)
 async fn get_location_info(

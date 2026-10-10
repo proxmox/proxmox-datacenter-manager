@@ -48,6 +48,7 @@ const SUBDIRS: SubdirMap = &sorted!([
     access: {
         permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}"], PRIV_RESOURCE_AUDIT, false),
     },
+    returns: { type: NodeConfig },
 )]
 /// Get config for the node.
 async fn get_config(remote: String, node: String) -> Result<NodeConfig, Error> {
