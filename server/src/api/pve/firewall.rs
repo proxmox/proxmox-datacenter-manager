@@ -207,17 +207,11 @@ async fn load_guests_firewall_status(
     result
 }
 
-async fn fetch_node_firewall_status(
-    args: ParallelFetcherArgs<FirewallFetchContext>,
-) -> Result<NodeFirewallStatus, Error> {
-    let pve = args
-        .pdm_application()
-        .client_factory()
-        .make_pve_client(args.remote())?;
+async fn load_node_firewall_status(pve: &PveClient, node: &str) -> Option<FirewallStatus> {
+    let options_response = pve.node_firewall_options(node);
+    let rules_response = pve.list_node_firewall_rules(node);
 
-    let options_response = pve.node_firewall_options(args.node());
-    let rules_response = pve.list_node_firewall_rules(args.node());
-
+    // PVE enables the host firewall unless the node options disable it explicitly.
     let enabled = options_response
         .await
         .map(|opts| opts.enable.unwrap_or(true));
@@ -227,10 +221,21 @@ async fn fetch_node_firewall_status(
         RuleStat { all, active }
     });
 
-    let status = match (enabled, rules) {
+    match (enabled, rules) {
         (Ok(enabled), Ok(rules)) => Some(FirewallStatus { enabled, rules }),
         _ => None,
-    };
+    }
+}
+
+async fn fetch_node_firewall_status(
+    args: ParallelFetcherArgs<FirewallFetchContext>,
+) -> Result<NodeFirewallStatus, Error> {
+    let pve = args
+        .pdm_application()
+        .client_factory()
+        .make_pve_client(args.remote())?;
+
+    let status = load_node_firewall_status(pve.as_ref(), args.node()).await;
 
     let guests_status =
         load_guests_firewall_status(pve, args.node().to_string(), &args.context().guests).await;
@@ -486,22 +491,7 @@ pub async fn node_firewall_status(
 
     let guests = pve.cluster_resources(Some(ClusterResourceKind::Vm)).await?;
 
-    let options_response = pve.node_firewall_options(&node);
-    let rules_response = pve.list_node_firewall_rules(&node);
-
-    let enabled = options_response
-        .await
-        .map(|opts| opts.enable.unwrap_or_default());
-    let rules = rules_response.await.map(|rules| {
-        let all = rules.len();
-        let active = rules.iter().filter(|r| r.enable == Some(1)).count();
-        RuleStat { all, active }
-    });
-
-    let status = match (enabled, rules) {
-        (Ok(enabled), Ok(rules)) => Some(FirewallStatus { enabled, rules }),
-        _ => None,
-    };
+    let status = load_node_firewall_status(pve.as_ref(), &node).await;
 
     let guests_status = load_guests_firewall_status(pve, node.clone(), &guests).await;
 
