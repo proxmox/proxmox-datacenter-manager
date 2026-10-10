@@ -156,8 +156,14 @@ impl Component for PdmDashboardStatusRow {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
-        self._interval = Self::create_interval(ctx);
-        let new_refresh = ctx.props().last_refresh;
+        let props = ctx.props();
+        // count the interval from the last refresh, other re-renders must not postpone the next one
+        if props.reload_interval_s != old_props.reload_interval_s
+            || props.last_refresh != old_props.last_refresh
+        {
+            self._interval = Self::create_interval(ctx);
+        }
+        let new_refresh = props.last_refresh;
         if new_refresh.is_some() && old_props.last_refresh != new_refresh {
             self.loading = false;
         }
