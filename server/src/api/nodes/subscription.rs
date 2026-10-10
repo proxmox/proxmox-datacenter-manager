@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Error, bail};
+use anyhow::{Error, bail, format_err};
 
 use proxmox_router::{Permission, Router};
 use proxmox_schema::api;
@@ -169,6 +169,7 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
     }
 
     let mut found = false;
+    let mut query_error = None;
     'outer: for (remote_name, (remote_type, remote_info)) in infos.iter() {
         if *remote_type != RemoteType::Pve && *remote_type != RemoteType::Pbs {
             log::warn!("skipping unknown remote type {remote_type}");
@@ -192,7 +193,18 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
                         continue 'outer;
                     };
                     let node_info =
-                        fetch_complete_subscription_info_for_remote(&app, remote).await?;
+                        match fetch_complete_subscription_info_for_remote(&app, remote).await {
+                            Ok(node_info) => node_info,
+                            Err(err) => {
+                                let err = format_err!(
+                                    "failed to fetch subscription info of remote \
+                                    '{remote_name}' - {err}"
+                                );
+                                log::warn!("{err}");
+                                query_error = Some(err);
+                                continue 'outer;
+                            }
+                        };
                     let Some(info) = node_info.iter().find_map(|(node, val)| {
                         if let Some(info) = val.as_ref() {
                             if info.status == SubscriptionStatus::Active
@@ -210,6 +222,14 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
                         }
                         None
                     }) else {
+                        if node_info.values().any(Option::is_none) {
+                            let err = format_err!(
+                                "could not query the subscription of all nodes of remote \
+                                '{remote_name}'"
+                            );
+                            log::warn!("{err}");
+                            query_error = Some(err);
+                        }
                         log::debug!(
                             "Could not find any eligibile subscription information for remote \
                             '{remote_name}' while updating the subscription information."
@@ -234,6 +254,11 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
     }
 
     if !found {
+        // A remote that could not be queried for all of its nodes might hold an eligible
+        // subscription, so keep the current repository access until it can be queried again.
+        if let Some(err) = query_error {
+            return Err(err);
+        }
         log::warn!(
             "No valid Basic+ subscription found for configuring enterprise repository access.."
         );
