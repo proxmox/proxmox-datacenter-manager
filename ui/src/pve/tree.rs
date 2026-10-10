@@ -35,7 +35,7 @@ use crate::{
     widget::MigrateWindow,
 };
 
-use super::{GuestInfo, GuestType, utils};
+use super::{Action, GuestInfo, GuestType, utils};
 
 #[derive(Clone, PartialEq)]
 pub enum PveTreeNode {
@@ -103,24 +103,6 @@ impl PveTree {
 impl From<PveTree> for VNode {
     fn from(val: PveTree) -> Self {
         VComp::new::<LoadableComponentMaster<PveTreeComp>>(Rc::new(val), None).into()
-    }
-}
-
-#[derive(PartialEq, Clone)]
-pub enum Action {
-    Start,
-    Shutdown,
-    Resume,
-}
-
-impl std::fmt::Display for Action {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let text = match self {
-            Action::Start => tr!("Start"),
-            Action::Shutdown => tr!("Shutdown"),
-            Action::Resume => tr!("Resume"),
-        };
-        f.write_str(&text)
     }
 }
 
@@ -519,9 +501,21 @@ impl LoadableComponent for PveTreeComp {
         let props = ctx.props();
         match view_state {
             ViewState::Confirm(action, id) => {
+                let label = self
+                    .store
+                    .read()
+                    .lookup_node(&Key::from(id.as_str()))
+                    .and_then(|node| match node.record() {
+                        PveTreeNode::Resource(resource) => {
+                            Some(render_resource_name(resource, false))
+                        }
+                        PveTreeNode::Root => None,
+                    })
+                    .unwrap_or_else(|| id.clone());
+                let message = action.confirm_message(&label, &props.remote);
                 let action = action.clone();
                 Some(
-                    MessageBox::new(tr!("Confirm"), format!("{} - {}", action, id))
+                    MessageBox::new(tr!("Confirm"), message)
                         .buttons(MessageBoxButtons::YesNo)
                         .on_close({
                             let id = id.clone();
