@@ -96,7 +96,25 @@ pub async fn trigger_remote_metric_collection(
     wait: bool,
 ) -> Result<(), Error> {
     if let Some(sender) = CONTROL_MESSAGE_TX.get() {
-        send_trigger(sender, remote, wait).await?;
+        let message = |done| ControlMsg::TriggerMetricCollection(remote, done);
+        send_trigger(sender, message, wait).await?;
+    }
+
+    Ok(())
+}
+
+/// Collect the newest metrics of a remote for a view of them and wait for its completion.
+///
+/// Views request this whenever they load. Unlike [`trigger_remote_metric_collection`], the remote
+/// is skipped if its last collection attempt ended shortly before or failed recently, so views of
+/// an unreachable remote do not keep the collection task busy.
+///
+/// Has no effect if the tx end of the channel has not been initialized yet.
+/// Returns an error if the mpsc channel has been closed already.
+pub async fn collect_metrics_for_view(remote: String) -> Result<(), Error> {
+    if let Some(sender) = CONTROL_MESSAGE_TX.get() {
+        let message = |done| ControlMsg::CollectForView(remote, done);
+        send_trigger(sender, message, true).await?;
     }
 
     Ok(())
@@ -104,11 +122,11 @@ pub async fn trigger_remote_metric_collection(
 
 async fn send_trigger(
     sender: &Sender<ControlMsg>,
-    remote: Option<String>,
+    message: impl FnOnce(oneshot::Sender<()>) -> ControlMsg,
     wait: bool,
 ) -> Result<(), Error> {
     let (done_sender, done_receiver) = oneshot::channel();
-    let message = ControlMsg::TriggerMetricCollection(remote, done_sender);
+    let message = message(done_sender);
 
     if wait {
         sender.send(message).await?;
@@ -163,7 +181,11 @@ mod tests {
 
         let result = tokio::time::timeout(
             Duration::from_millis(100),
-            send_trigger(&sender, Some("pve-a".to_string()), false),
+            send_trigger(
+                &sender,
+                |done| ControlMsg::TriggerMetricCollection(Some("pve-a".to_string()), done),
+                false,
+            ),
         )
         .await
         .expect("best-effort trigger waited for a full control queue");

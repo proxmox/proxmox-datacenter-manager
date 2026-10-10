@@ -57,10 +57,10 @@ pub fn create_datapoints_from_rrd<T: DataPoint>(
 
 /// Get RRD datapoints for a given remote/RRD path.
 ///
-/// If `timeframe` is set to [`RrdTimeframe::Hour`], then this function will trigger
-/// metric collection for this remote and wait for its completion, up to a timeout of five
-/// seconds. If the timeout is exceeded, we simply go ahead and return what is in the database at
-/// the moment, which might have a gap for the last couple minutes.
+/// If `timeframe` is set to [`RrdTimeframe::Hour`], then this function will trigger metric
+/// collection for this remote, unless it was attempted recently, and wait for its completion, up to
+/// a timeout of five seconds. If the timeout is exceeded, we simply go ahead and return what is in
+/// the database at the moment, which might have a gap for the last couple minutes.
 pub async fn get_rrd_datapoints<T: DataPoint + Send + 'static>(
     remote: String,
     basepath: String,
@@ -74,7 +74,7 @@ pub async fn get_rrd_datapoints<T: DataPoint + Send + 'static>(
         // is super slow or if the metric collection tasks currently busy with collecting other
         // metrics, we just return the data we already have, not the newest one.
         let _ = tokio::time::timeout(WAIT_FOR_NEWEST_METRIC_TIMEOUT, async {
-            metric_collection::trigger_remote_metric_collection(Some(remote), true).await
+            metric_collection::collect_metrics_for_view(remote).await
         })
         .await;
     }

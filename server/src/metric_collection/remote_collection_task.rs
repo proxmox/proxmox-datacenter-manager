@@ -40,10 +40,14 @@ pub const MAX_CONCURRENT_CONNECTIONS: usize = 20;
 pub const DEFAULT_COLLECTION_INTERVAL: u64 = 600;
 /// Minimum metric collection interval.
 pub const MIN_COLLECTION_INTERVAL: u64 = 10;
+/// Minimum time between a failed collection attempt and a retry for a view.
+const FAILED_COLLECTION_RETRY_INTERVAL: u64 = 120;
 
 /// Control messages for the metric collection task.
 pub(super) enum ControlMsg {
     TriggerMetricCollection(Option<String>, oneshot::Sender<()>),
+    /// Collect a remote's newest metrics for a view, unless it was attempted recently.
+    CollectForView(String, oneshot::Sender<()>),
 }
 
 /// Task which periodically collects metrics from all remotes and stores
@@ -160,12 +164,48 @@ impl RemoteMetricCollectionTask {
                     self.fetch_remotes(&remotes, &to_fetch).await;
                     done_tx
                 }
+                ControlMsg::CollectForView(remote, done_tx) => {
+                    if self.view_collection_due(&remote) {
+                        log::debug!(
+                            "starting metric collection for remote '{remote}' - triggered by a view"
+                        );
+                        self.fetch_remotes(&remotes, &[remote]).await;
+                    }
+                    done_tx
+                }
             };
 
             // We don't care about the result, if the caller does not wait for the result, it
             // might have dropped the receiver already.
             let _ = done_tx.send(());
         }
+    }
+
+    /// Check whether a collection for a view should fetch a remote, based on its last attempt.
+    ///
+    /// Views request a collection whenever they load, and requests are handled one at a time, so
+    /// those that queued up during an attempt must not each start another one. A remote whose last
+    /// attempt failed is only retried after [`FAILED_COLLECTION_RETRY_INTERVAL`], as an unreachable
+    /// remote can block the collection loop for a full request timeout per endpoint. Explicit
+    /// triggers and the periodic collection retry it regardless.
+    fn view_collection_due(&self, remote: &str) -> bool {
+        let Some(status) = self.state.get_status(remote) else {
+            return true;
+        };
+
+        let interval = if status.error.is_some() {
+            FAILED_COLLECTION_RETRY_INTERVAL
+        } else {
+            MIN_COLLECTION_INTERVAL
+        };
+
+        let due = proxmox_time::epoch_i64() - status.last_attempt.unwrap_or(0) >= interval as i64;
+        if !due {
+            log::debug!(
+                "skipping metric collection for remote '{remote}' - last attempt was too recent"
+            );
+        }
+        due
     }
 
     fn cleanup_removed_remotes_from_state(&mut self, remotes: &SectionConfigData<Remote>) {
@@ -375,6 +415,7 @@ impl RemoteMetricCollectionTask {
                 log::error!("could not fetch metrics from '{}': {err}", remote.id);
             }
         }
+        status.last_attempt = Some(proxmox_time::epoch_i64());
 
         (remote.id, status)
     }
@@ -656,6 +697,55 @@ pub(super) mod tests {
         assert!(status.error.is_none());
         assert!(status.last_collection.is_some());
         assert_eq!(status.most_recent_datapoint, NOW);
+
+        drop(task);
+        assert_eq!(handle.await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_view_collection_due() {
+        let (tx, rx) = tokio::sync::mpsc::channel(10);
+        let handle = tokio::task::spawn(fake_rrd_task(rx));
+
+        let config = make_remote_config();
+
+        let state_file = tempfile::NamedTempFile::new().unwrap();
+        let state = MetricCollectionState::new(state_file.path().into(), get_create_options());
+
+        let (_control_tx, control_rx) = tokio::sync::mpsc::channel(10);
+
+        let app = TestContextFactory().make_pdm_application().unwrap();
+
+        let mut task = RemoteMetricCollectionTask {
+            app,
+            state,
+            metric_data_tx: tx,
+            control_message_rx: control_rx,
+        };
+
+        assert!(task.view_collection_due("pve-0-pass"));
+        assert!(task.view_collection_due("pve-2-fail"));
+
+        task.fetch_remotes(&config, &["pve-0-pass".into(), "pve-2-fail".into()])
+            .await;
+
+        assert!(!task.view_collection_due("pve-0-pass"));
+        assert!(!task.view_collection_due("pve-2-fail"));
+
+        let move_last_attempt_back =
+            |task: &mut RemoteMetricCollectionTask, remote: &str, seconds: u64| {
+                let mut status = task.state.get_status(remote).unwrap().clone();
+                status.last_attempt = Some(status.last_attempt.unwrap() - seconds as i64);
+                task.state.set_status(remote.into(), status);
+            };
+
+        move_last_attempt_back(&mut task, "pve-0-pass", MIN_COLLECTION_INTERVAL);
+        move_last_attempt_back(&mut task, "pve-2-fail", MIN_COLLECTION_INTERVAL);
+        assert!(task.view_collection_due("pve-0-pass"));
+        assert!(!task.view_collection_due("pve-2-fail"));
+
+        move_last_attempt_back(&mut task, "pve-2-fail", FAILED_COLLECTION_RETRY_INTERVAL);
+        assert!(task.view_collection_due("pve-2-fail"));
 
         drop(task);
         assert_eq!(handle.await.unwrap(), 1);
