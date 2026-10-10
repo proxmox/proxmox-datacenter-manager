@@ -54,6 +54,17 @@ impl CacheState {
     fn get() -> Self {
         let mut cache = CURRENT_CACHE.lock().unwrap();
 
+        // Tests keep the cache in memory only, the files and the version counter in shared memory
+        // belong to the PDM that may be installed on the same host.
+        if cfg!(test) {
+            return cache
+                .get_or_insert_with(|| CacheState {
+                    cache: Arc::default(),
+                    generation: 0,
+                })
+                .clone();
+        }
+
         let version_cache = ConfigVersionCache::new_log_error();
 
         if let Some(cache) = cache.clone() {
@@ -116,6 +127,14 @@ impl WriteRemoteMappingCache {
     }
 
     pub fn save(self) -> Result<(), Error> {
+        if cfg!(test) {
+            // see CacheState::get()
+            *CURRENT_CACHE.lock().unwrap() = Some(CacheState {
+                cache: Arc::new(self.data),
+                generation: 0,
+            });
+            return Ok(());
+        }
         self.data.save()?;
         CacheState::update(self.data);
         Ok(())
@@ -145,7 +164,12 @@ impl RemoteMappingCache {
 
     /// *Lock* the cache lock file and get mutable access to the current contents.
     pub fn write() -> Result<WriteRemoteMappingCache, Error> {
-        let write_lock = open_api_lockfile(LOCK_FILE, None, true)?;
+        let write_lock = if cfg!(test) {
+            // tests keep the cache in memory only, see CacheState::get()
+            unsafe { proxmox_product_config::create_mocked_lock() }
+        } else {
+            open_api_lockfile(LOCK_FILE, None, true)?
+        };
 
         Ok(WriteRemoteMappingCache::new(
             write_lock,

@@ -1374,10 +1374,6 @@ mod tests {
 
     #[tokio::test]
     async fn timed_out_requests_fail_over_only_if_idempotent() {
-        // Marking the silent endpoint unreachable takes the cache lock, which needs the product
-        // config. The endpoints belong to no configured remote, so no cached state changes.
-        crate::test_support::init_product_config();
-
         for (method, fails_over) in [(Method::GET, true), (Method::POST, false)] {
             let (silent, _, silent_received) = endpoint(false).await;
             let (answering, answered, _) = endpoint(true).await;
