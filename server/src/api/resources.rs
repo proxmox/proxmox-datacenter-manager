@@ -685,12 +685,13 @@ pub async fn get_status(
                 default: 24*60*60,
                 optional: true,
             },
-            // FIXME: which privileges should be necessary for returning the keys?
             verbose: {
                 type: bool,
                 optional: true,
                 default: false,
-                description: "If true, includes subscription information per node (with enough privileges)",
+                description: "If true, includes subscription information per node. Subscription \
+                    keys are only included with the `Resource.Audit` privilege on \
+                    `/resource/{remote}`.",
             },
             view: {
                 schema: VIEW_ID_SCHEMA,
@@ -739,6 +740,8 @@ pub async fn get_subscription_status(
 
         let view = view.clone();
         let app_clone = app.clone();
+        // a view grants access to its resources, but not to the keys of their remotes
+        let show_keys = check_remote_priv(&user_info, &auth_id, &remote_name);
 
         let future = async move {
             let (node_status, error) =
@@ -751,6 +754,11 @@ pub async fn get_subscription_status(
                                 true
                             }
                         });
+                        if !show_keys {
+                            for info in node_status.values_mut().flatten() {
+                                info.key = None;
+                            }
+                        }
                         (Some(node_status), None)
                     }
                     Err(error) => (None, Some(error.to_string())),
