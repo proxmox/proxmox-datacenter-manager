@@ -9,7 +9,7 @@ use proxmox_yew_comp::{
     RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, node_info, rrd_value_renderer,
 };
 use pwt::{
-    AsyncPool,
+    AsyncAbortGuard, AsyncPool,
     css::{ColorScheme, FlexFit, JustifyContent},
     prelude::*,
     props::{ContainerBuilder, WidgetBuilder},
@@ -68,6 +68,8 @@ struct PbsNodeOverviewPanelComp {
     last_error: Option<proxmox_client::Error>,
 
     async_pool: AsyncPool,
+    // replaced by every graph load, which aborts a load for a previous timeframe
+    rrd_load_guard: Option<AsyncAbortGuard>,
     _timeout: Option<gloo_timers::callback::Timeout>,
     _status_timeout: Option<gloo_timers::callback::Timeout>,
 }
@@ -104,6 +106,7 @@ impl yew::Component for PbsNodeOverviewPanelComp {
             status: LoadResult::new(),
             last_error: None,
             async_pool: AsyncPool::new(),
+            rrd_load_guard: None,
             _timeout: None,
             _status_timeout: None,
         }
@@ -116,9 +119,10 @@ impl yew::Component for PbsNodeOverviewPanelComp {
                 let props = ctx.props();
                 let remote = props.remote.clone();
                 let timeframe = self.rrd_time_frame;
-                self.async_pool.send_future(ctx.link().clone(), async move {
-                    Self::reload_rrd(&remote, timeframe).await
-                });
+                let link = ctx.link().clone();
+                self.rrd_load_guard = Some(AsyncAbortGuard::spawn(async move {
+                    link.send_message(Self::reload_rrd(&remote, timeframe).await);
+                }));
             }
             Msg::ReloadStatus => {
                 self._status_timeout = None;

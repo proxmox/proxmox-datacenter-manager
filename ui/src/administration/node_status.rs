@@ -13,8 +13,8 @@ use proxmox_yew_comp::{
 };
 use pwt::AsyncAbortGuard;
 use pwt::css::JustifyContent;
+use pwt::prelude::*;
 use pwt::widget::{Button, Column, Container, MessageBox, Row};
-use pwt::{AsyncPool, prelude::*};
 
 use pdm_api_types::rrddata::PdmNodeDatapoint;
 
@@ -82,7 +82,8 @@ struct PdmNodeStatus {
     show_system_report: bool,
     show_package_versions: bool,
 
-    async_pool: AsyncPool,
+    // replaced by every graph load, which aborts a load for a previous timeframe
+    rrd_load_guard: Option<AsyncAbortGuard>,
     _timeout: Option<gloo_timers::callback::Timeout>,
 }
 
@@ -269,7 +270,7 @@ impl Component for PdmNodeStatus {
             disk_iops_read_data: empty_series(),
             disk_iops_write_data: empty_series(),
 
-            async_pool: AsyncPool::new(),
+            rrd_load_guard: None,
             _timeout: None,
 
             rrd_time_frame: RRDTimeframe::load(),
@@ -306,9 +307,10 @@ impl Component for PdmNodeStatus {
             Msg::ReloadRrd => {
                 self._timeout = None;
                 let timeframe = self.rrd_time_frame;
-                self.async_pool.send_future(ctx.link().clone(), async move {
-                    Self::reload_rrd(timeframe).await
-                });
+                let link = ctx.link().clone();
+                self.rrd_load_guard = Some(AsyncAbortGuard::spawn(async move {
+                    link.send_message(Self::reload_rrd(timeframe).await);
+                }));
                 true
             }
             Msg::RrdLoadFinished(res) => match res {

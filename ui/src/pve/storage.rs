@@ -10,7 +10,7 @@ use proxmox_yew_comp::{
     RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, Status, rrd_value_renderer,
 };
 use pwt::{
-    AsyncPool,
+    AsyncAbortGuard, AsyncPool,
     css::{AlignItems, ColorScheme, FlexFit, JustifyContent},
     prelude::*,
     props::WidgetBuilder,
@@ -84,6 +84,8 @@ pub struct StoragePanelComp {
     /// internal guard for the periodic timeout callback to update RRD metrics
     rrd_update_timeout_guard: Option<Timeout>,
     _async_pool: AsyncPool,
+    // replaced by every graph load, which aborts a load for a previous timeframe
+    rrd_load_guard: Option<AsyncAbortGuard>,
 
     rrd_time_frame: RRDTimeframe,
 
@@ -136,6 +138,7 @@ impl yew::Component for StoragePanelComp {
             status_update_timeout_guard: None,
             rrd_update_timeout_guard: None,
             _async_pool: AsyncPool::new(),
+            rrd_load_guard: None,
             last_rrd_error: None,
 
             rrd_time_frame: RRDTimeframe::load(),
@@ -161,9 +164,10 @@ impl yew::Component for StoragePanelComp {
             }
             Msg::ReloadRrd => {
                 let timeframe = self.rrd_time_frame;
-                self._async_pool.send_future(link, async move {
-                    Msg::RrdResult(Self::reload_rrd(&remote, &node, &id, timeframe).await)
-                });
+                self.rrd_load_guard = Some(AsyncAbortGuard::spawn(async move {
+                    let res = Self::reload_rrd(&remote, &node, &id, timeframe).await;
+                    link.send_message(Msg::RrdResult(res));
+                }));
                 false
             }
             Msg::StatusResult(res) => {

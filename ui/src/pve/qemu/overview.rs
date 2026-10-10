@@ -7,10 +7,10 @@ use yew::virtual_dom::{VComp, VNode};
 use proxmox_human_byte::HumanByte;
 use proxmox_yew_comp::{RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, rrd_value_renderer};
 
-use pwt::AsyncPool;
 use pwt::prelude::*;
 use pwt::props::WidgetBuilder;
 use pwt::widget::{Column, Container, Panel, Progress, Row, error_message};
+use pwt::{AsyncAbortGuard, AsyncPool};
 
 use pdm_api_types::{resource::PveQemuResource, rrddata::QemuDataPoint};
 use pdm_client::types::{IsRunning, QemuStatus};
@@ -59,6 +59,8 @@ pub struct QemuOverviewPanelComp {
     _status_timeout: Option<Timeout>,
     _rrd_timeout: Option<Timeout>,
     _async_pool: AsyncPool,
+    // replaced by every graph load, which aborts a load for a previous timeframe
+    rrd_load_guard: Option<AsyncAbortGuard>,
 
     rrd_time_frame: RRDTimeframe,
 
@@ -105,6 +107,7 @@ impl yew::Component for QemuOverviewPanelComp {
             _status_timeout: None,
             _rrd_timeout: None,
             _async_pool: AsyncPool::new(),
+            rrd_load_guard: None,
             last_rrd_error: None,
 
             rrd_time_frame: RRDTimeframe::load(),
@@ -134,9 +137,10 @@ impl yew::Component for QemuOverviewPanelComp {
             }
             Msg::ReloadRrd => {
                 let time_frame = self.rrd_time_frame;
-                self._async_pool.send_future(link, async move {
-                    Msg::RrdResult(Self::reload_rrd(&remote, vmid, time_frame).await)
-                });
+                self.rrd_load_guard = Some(AsyncAbortGuard::spawn(async move {
+                    let res = Self::reload_rrd(&remote, vmid, time_frame).await;
+                    link.send_message(Msg::RrdResult(res));
+                }));
                 false
             }
             Msg::StatusResult(res) => {

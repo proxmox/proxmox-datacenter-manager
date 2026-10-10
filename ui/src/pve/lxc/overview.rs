@@ -7,11 +7,11 @@ use serde_json::json;
 use yew::Properties;
 use yew::virtual_dom::{VComp, VNode};
 
-use pwt::AsyncPool;
 use pwt::css::{ColorScheme, FlexFit, JustifyContent};
 use pwt::prelude::*;
 use pwt::props::WidgetBuilder;
 use pwt::widget::{Column, Container, Panel, Progress, Row, error_message};
+use pwt::{AsyncAbortGuard, AsyncPool};
 
 use proxmox_yew_comp::{RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, rrd_value_renderer};
 
@@ -62,6 +62,8 @@ pub struct LxcanelComp {
     _status_timeout: Option<Timeout>,
     _rrd_timeout: Option<Timeout>,
     _async_pool: AsyncPool,
+    // replaced by every graph load, which aborts a load for a previous timeframe
+    rrd_load_guard: Option<AsyncAbortGuard>,
 
     rrd_time_frame: RRDTimeframe,
 
@@ -108,6 +110,7 @@ impl yew::Component for LxcanelComp {
             _status_timeout: None,
             _rrd_timeout: None,
             _async_pool: AsyncPool::new(),
+            rrd_load_guard: None,
             last_rrd_error: None,
 
             rrd_time_frame: RRDTimeframe::load(),
@@ -137,9 +140,10 @@ impl yew::Component for LxcanelComp {
             }
             Msg::ReloadRrd => {
                 let timeframe = self.rrd_time_frame;
-                self._async_pool.send_future(link, async move {
-                    Msg::RrdResult(Self::reload_rrd(&remote, vmid, timeframe).await)
-                });
+                self.rrd_load_guard = Some(AsyncAbortGuard::spawn(async move {
+                    let res = Self::reload_rrd(&remote, vmid, timeframe).await;
+                    link.send_message(Msg::RrdResult(res));
+                }));
                 false
             }
             Msg::StatusResult(res) => {

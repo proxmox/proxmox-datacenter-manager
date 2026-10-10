@@ -11,7 +11,7 @@ use proxmox_yew_comp::{
     RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, StatusRow, rrd_value_renderer,
 };
 use pwt::{
-    AsyncPool,
+    AsyncAbortGuard,
     css::{ColorScheme, FlexFit, JustifyContent},
     prelude::*,
     props::WidgetBuilder,
@@ -60,7 +60,8 @@ pub struct DataStoreOverviewComp {
     loaded: bool,
     last_rrd_error: Option<proxmox_client::Error>,
     _status_timeout: Option<Timeout>,
-    _async_pool: AsyncPool,
+    // replaced by every graph load, which aborts a load for a previous timeframe
+    rrd_load_guard: Option<AsyncAbortGuard>,
 
     rrd_time_frame: RRDTimeframe,
 
@@ -93,7 +94,7 @@ impl yew::Component for DataStoreOverviewComp {
         ctx.link().send_message(Msg::ReloadRrd);
         Self {
             loaded: false,
-            _async_pool: AsyncPool::new(),
+            rrd_load_guard: None,
             _status_timeout: None,
             last_rrd_error: None,
 
@@ -115,9 +116,10 @@ impl yew::Component for DataStoreOverviewComp {
         match msg {
             Msg::ReloadRrd => {
                 let timeframe = self.rrd_time_frame;
-                self._async_pool.send_future(link, async move {
-                    Msg::RrdResult(Self::reload_rrd(&remote, &id, timeframe).await)
-                });
+                self.rrd_load_guard = Some(AsyncAbortGuard::spawn(async move {
+                    let res = Self::reload_rrd(&remote, &id, timeframe).await;
+                    link.send_message(Msg::RrdResult(res));
+                }));
                 false
             }
             Msg::RrdResult(res) => {
