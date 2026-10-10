@@ -562,7 +562,7 @@ pub async fn lxc_shutdown(
         ]),
     },
 )]
-/// Perform an in-cluster migration of a VM.
+/// Perform an in-cluster migration of an lxc container.
 #[allow(clippy::too_many_arguments)]
 pub async fn lxc_migrate(
     remote: String,
@@ -616,13 +616,13 @@ pub async fn lxc_migrate(
                 schema: VMID_SCHEMA,
             },
             delete: {
-                description: "Delete the original VM and related data after successful migration.",
+                description: "Delete the original container and related data after successful migration.",
                 optional: true,
                 default: false,
             },
             online: {
                 type: bool,
-                description: "Perform an online migration if the vm is running.",
+                description: "Perform an online migration if the container is running.",
                 optional: true,
                 default: false,
             },

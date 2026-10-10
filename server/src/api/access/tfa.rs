@@ -75,7 +75,7 @@ fn list_tfa(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<methods::TfaUser>, Er
         }
     }
 )]
-/// Add a TOTP secret to the user.
+/// List the TFA entries of a user.
 fn list_user_tfa(userid: Userid) -> Result<Vec<methods::TypedTfaInfo>, Error> {
     let _lock = crate::auth::tfa::read_lock()?;
 

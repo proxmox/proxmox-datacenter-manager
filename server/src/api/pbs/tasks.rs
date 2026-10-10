@@ -45,7 +45,7 @@ const UPID_API_SUBDIRS: SubdirMap = &sorted!([
         items: { type: pbs_api_types::TaskListItem },
     },
 )]
-/// Get the list of tasks either for a specific node, or query all at once.
+/// Get the list of tasks.
 async fn list_tasks(remote: String) -> Result<Vec<pbs_api_types::TaskListItem>, Error> {
     let client = pbs_client::connect_to_remote_by_id(&remote)?;
 
@@ -64,7 +64,7 @@ async fn list_tasks(remote: String) -> Result<Vec<pbs_api_types::TaskListItem>, 
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_MANAGE, false),
     },
 )]
-/// Get the status of a task from a Proxmox VE instance.
+/// Stop a task on a Proxmox Backup Server instance.
 async fn stop_task(remote: String, upid: RemoteUpid) -> Result<(), Error> {
     crate::api::verify_upid(&remote, RemoteType::Pbs, &upid)?;
 
@@ -92,7 +92,7 @@ async fn stop_task(remote: String, upid: RemoteUpid) -> Result<(), Error> {
     },
     returns: { type: pdm_api_types::pbs::TaskStatus },
 )]
-/// Get the status of a task from a Proxmox VE instance.
+/// Get the status of a task from a Proxmox Backup Server instance.
 pub async fn get_task_status(
     remote: String,
     upid: RemoteUpid,

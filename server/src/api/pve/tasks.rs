@@ -81,7 +81,7 @@ async fn list_tasks(
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_MANAGE, false),
     },
 )]
-/// Get the status of a task from a Proxmox VE instance.
+/// Stop a task on a Proxmox VE instance.
 async fn stop_task(remote: String, upid: RemoteUpid) -> Result<(), Error> {
     crate::api::verify_upid(&remote, RemoteType::Pve, &upid)?;
 

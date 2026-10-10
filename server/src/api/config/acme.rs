@@ -282,7 +282,7 @@ pub fn list_plugins(
     protected: true,
     returns: { type: PluginConfig },
 )]
-/// List ACME challenge plugins.
+/// Get an ACME plugin configuration.
 pub fn get_plugin(
     id: String,
     rpcenv: &mut dyn proxmox_router::RpcEnvironment,
@@ -392,7 +392,7 @@ pub fn delete_plugin(id: String) -> Result<(), Error> {
         items: { type: AcmeChallengeSchema },
     },
 )]
-/// Get named known ACME directory endpoints.
+/// Get the schemas of the ACME challenge plugins.
 fn get_challenge_schema() -> Result<ChallengeSchemaWrapper, Error> {
     proxmox_acme_api::get_cached_challenge_schemas()
 }

@@ -181,10 +181,7 @@ fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>,
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
     },
 )]
-/// Query the remote's version.
-///
-/// FIXME: Should we add an option to explicitly query the entire cluster to get a full version
-/// overview?
+/// List the nodes of a remote.
 pub async fn list_nodes(
     remote: String,
 ) -> Result<Vec<pve_api_types::ClusterNodeIndexResponse>, Error> {
@@ -631,7 +628,7 @@ fn scanned_node_url(node: pve_api_types::ClusterNodeIndexResponse) -> PropertySt
         }
     },
 )]
-/// Scans the given connection info for pve cluster information
+/// List available authentication realms of a PVE remote.
 pub async fn list_realm_remote_pve(
     hostname: String,
     fingerprint: Option<String>,

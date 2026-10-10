@@ -221,7 +221,7 @@ fn apt_get_changelog(options: APTGetChangelogOptions) -> Result<String, Error> {
         permission: &Permission::Privilege(&[], PRIV_SYS_AUDIT, false),
     },
 )]
-/// Get package information for important Proxmox Backup Server packages.
+/// Get package information for important Proxmox Datacenter Manager packages.
 pub fn get_versions() -> Result<Vec<APTUpdateInfo>, Error> {
     const PACKAGES: &[&str] = &[
         "ifupdown2",

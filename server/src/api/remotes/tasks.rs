@@ -186,7 +186,7 @@ async fn task_statistics(
     input: {
         properties: {
             remotes: {
-                description: "Optional list of tasks to fetch tasks from.",
+                description: "Optional list of remotes to fetch tasks from.",
                 optional: true,
                 type: Array,
                 items: {

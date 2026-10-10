@@ -181,7 +181,7 @@ async fn list_namespaces(
         permission: &Permission::Privilege(&["resource", "{remote}", "datastore", "{datastore}"], PRIV_RESOURCE_AUDIT, false),
     },
 )]
-/// List the PBS remote's datastores.
+/// List the snapshots of a PBS remote's datastore.
 async fn list_snapshots(
     remote: String,
     datastore: String,

@@ -996,7 +996,7 @@ crate::api::remotes::shell::upgrade_to_websocket_impl! {
         permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_SYS_CONSOLE, false),
     }
 )]
-/// Call vncproxy and return shell ticket.
+/// Call vncproxy and return a VNC ticket.
 async fn qemu_vnc_ticket(
     remote: String,
     vmid: u32,

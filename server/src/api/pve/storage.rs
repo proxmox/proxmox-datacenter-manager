@@ -32,8 +32,7 @@ const STORAGE_SUBDIR: SubdirMap = &sorted!([
         permission: &Permission::Privilege(&["resource", "{remote}", "storage", "{storage}"], PRIV_RESOURCE_AUDIT, false),
     },
 )]
-/// Get the status of a qemu VM from a remote. If a node is provided, the VM must be on that
-/// node, otherwise the node is determined automatically.
+/// Get the status of a storage on a node of a remote.
 pub async fn get_status(
     remote: String,
     node: String,
