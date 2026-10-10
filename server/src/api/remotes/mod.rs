@@ -15,7 +15,7 @@ use proxmox_router::{
 use proxmox_rrd_api_types::RrdMode;
 use proxmox_rrd_api_types::RrdTimeframe;
 use proxmox_schema::Schema;
-use proxmox_schema::api;
+use proxmox_schema::{api, param_bail};
 use proxmox_section_config::typed::SectionConfigData;
 use proxmox_sortable_macro::sortable;
 use proxmox_time::{epoch_i64, epoch_to_rfc2822};
@@ -293,11 +293,19 @@ const CREATE_TOKEN_SCHEMA: Schema = pdm_api_types::PROXMOX_TOKEN_NAME_SCHEMA
 ///
 /// If `create-token` is specified, a new API token is generated on the target
 /// remote with the given name and used instead of the existing authentication
-/// details in the entry.
+/// details in the entry. Otherwise, the entry must contain an API token.
 ///
 /// Creating the token times out after 180 seconds. Waiting for the configuration lock and saving
 /// the new entry do not count toward this limit.
 pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Result<(), Error> {
+    if create_token.is_none() && !entry.authid.is_token() {
+        param_bail!(
+            "authid",
+            "'{}' is not an API token, set 'create-token' to create one",
+            entry.authid
+        );
+    }
+
     // Token creation is a network round trip, so keep the global config lock out of that window
     // and only serialize mutations of this one remote for its duration.
     let _remote_lock = pdm_config::remotes::lock_remote(&entry.id)?;
@@ -677,6 +685,12 @@ pub fn update_remote(
     delete: Option<Vec<DeletableProperty>>,
     digest: Option<ConfigDigest>,
 ) -> Result<(), Error> {
+    if let Some(authid) = &updater.authid {
+        if !authid.is_token() {
+            param_bail!("authid", "'{}' is not an API token", authid);
+        }
+    }
+
     let _remote_lock = pdm_config::remotes::lock_remote(&id)?;
     let _lock = pdm_config::remotes::lock_config()?;
     let (mut remotes, config_digest) = pdm_config::remotes::config()?;
@@ -937,7 +951,7 @@ mod tests {
     use serde::Serialize;
 
     use super::{
-        RemoteIterator, create_pbs_token, create_pve_token, create_token_with_timeout,
+        RemoteIterator, add_remote, create_pbs_token, create_pve_token, create_token_with_timeout,
         short_create_err, update_remote,
     };
     use crate::pbs_client::{CreateToken, PbsClient};
@@ -1055,6 +1069,34 @@ pbs: pbs-offsite
         )
         .unwrap();
         assert_eq!(configured_token("pve-prod"), "prod-updated");
+    }
+
+    #[tokio::test]
+    async fn user_authid_needs_token_creation() {
+        let mut entry = parse_config(TEST_CONFIG).get("pve-prod").unwrap().clone();
+        entry.id = "pve-new".to_string();
+        entry.authid = "admin@test".parse().unwrap();
+
+        let error = add_remote(entry, None)
+            .await
+            .expect_err("a user without token creation was accepted");
+        assert!(
+            error
+                .to_string()
+                .contains("'admin@test' is not an API token")
+        );
+
+        let updater = RemoteUpdater {
+            authid: Some("admin@test".parse().unwrap()),
+            ..Default::default()
+        };
+        let error = update_remote("pve-prod".to_string(), updater, None, None)
+            .expect_err("a user was accepted as API token");
+        assert!(
+            error
+                .to_string()
+                .contains("'admin@test' is not an API token")
+        );
     }
 
     #[tokio::test(start_paused = true)]
