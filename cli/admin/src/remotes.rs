@@ -118,8 +118,9 @@ async fn get_remote_subscriptions(
     };
 
     if output_format == "text" {
-        let entries: Vec<RemoteSubscriptions> = serde_json::from_value(data)
-            .map_err(|err| format_err!("list_remotes api call returned invalid data - {err}"))?;
+        let entries: Vec<RemoteSubscriptions> = serde_json::from_value(data).map_err(|err| {
+            format_err!("get_subscription_status api call returned invalid data - {err}")
+        })?;
 
         if entries.is_empty() {
             println!("No remotes configured");
