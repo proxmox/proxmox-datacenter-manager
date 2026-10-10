@@ -10,6 +10,7 @@ use anyhow::{Context, Error, bail, format_err};
 use futures::future::join_all;
 
 use proxmox_access_control::CachedUserInfo;
+use proxmox_client::HttpApiClient;
 use proxmox_config_digest::ConfigDigest;
 use proxmox_log::{info, warn};
 use proxmox_router::{
@@ -34,6 +35,7 @@ use crate::api::resources::{
     get_subscription_info_for_remote, invalidate_subscription_info_for_remote,
 };
 use crate::context::PdmApplication;
+use crate::pbs_client::PbsClient;
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -838,7 +840,10 @@ async fn delete_subscription_on_remote(
         }
         ProductType::Pbs => {
             let client = app.client_factory().make_pbs_client(remote)?;
-            client.delete_subscription().await?;
+            if !delete_pbs_subscription(&client).await? {
+                info!("no subscription on {}/{node_name} to remove", remote.id);
+                return Ok(());
+            }
         }
         ProductType::Pmg | ProductType::Pom => {
             bail!("PDM cannot clear '{product_type}' keys: no remote support yet");
@@ -847,6 +852,23 @@ async fn delete_subscription_on_remote(
 
     info!("removed subscription from {}/{node_name}", remote.id);
     Ok(())
+}
+
+/// Remove the subscription of a PBS node and return whether it had one.
+///
+/// Unlike PVE, PBS fails to remove a subscription that does not exist. It also hides the key from
+/// users and tokens without Sys.Audit on '/', so only a "not found" status without a key means
+/// that there is none.
+async fn delete_pbs_subscription<C>(client: &PbsClient<C>) -> Result<bool, Error>
+where
+    C: HttpApiClient<Body = proxmox_http::Body>,
+{
+    let info = client.get_subscription().await?;
+    if info.status == proxmox_subscription::SubscriptionStatus::NotFound && info.key.is_none() {
+        return Ok(false);
+    }
+    client.delete_subscription().await?;
+    Ok(true)
 }
 
 /// Trigger a fresh shop-side subscription check on `remote`/`node` and return once the remote
@@ -2273,6 +2295,106 @@ mod tests {
     use pdm_api_types::remotes::RemoteType;
     use pdm_api_types::subscription::SubscriptionKeyEntry;
     use proxmox_subscription::SubscriptionStatus;
+
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use proxmox_client::{HttpApiResponse, HttpApiResponseStream};
+
+    /// Answers requests with scripted ExtJS response bodies and records the methods asked for.
+    struct ScriptedClient {
+        methods: Mutex<Vec<http::Method>>,
+        responses: Mutex<VecDeque<&'static str>>,
+    }
+
+    impl ScriptedClient {
+        fn new(responses: &[&'static str]) -> PbsClient<Self> {
+            PbsClient(Self {
+                methods: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.iter().copied().collect()),
+            })
+        }
+    }
+
+    impl HttpApiClient for ScriptedClient {
+        type ResponseFuture<'a> =
+            std::future::Ready<Result<HttpApiResponse, proxmox_client::Error>>;
+        type Body = proxmox_http::Body;
+        type ResponseStreamFuture<'a> =
+            std::future::Pending<Result<HttpApiResponseStream<Self::Body>, proxmox_client::Error>>;
+
+        fn request<'a, T>(
+            &'a self,
+            method: http::Method,
+            _path_and_query: &'a str,
+            _params: Option<T>,
+        ) -> Self::ResponseFuture<'a>
+        where
+            T: serde::Serialize + 'a,
+        {
+            self.methods.lock().unwrap().push(method);
+            let body = self.responses.lock().unwrap().pop_front().unwrap();
+            std::future::ready(Ok(HttpApiResponse {
+                status: 200,
+                content_type: Some("application/json".to_string()),
+                body: body.as_bytes().to_vec(),
+            }))
+        }
+
+        fn streaming_request<'a, T>(
+            &'a self,
+            _method: http::Method,
+            _path_and_query: &'a str,
+            _params: Option<T>,
+        ) -> Self::ResponseStreamFuture<'a>
+        where
+            T: serde::Serialize + 'a,
+        {
+            std::future::pending()
+        }
+    }
+
+    const DELETED: &str = r#"{"data":null,"success":true}"#;
+
+    #[tokio::test]
+    async fn pbs_subscription_is_deleted_unless_reported_absent() {
+        use http::Method;
+
+        // Without Sys.Audit on '/', PBS reports an existing subscription without its key.
+        let client =
+            ScriptedClient::new(&[r#"{"data":{"status":"active"},"success":true}"#, DELETED]);
+        assert!(delete_pbs_subscription(&client).await.unwrap());
+        assert_eq!(
+            *client.0.methods.lock().unwrap(),
+            [Method::GET, Method::DELETE]
+        );
+
+        let client = ScriptedClient::new(&[
+            r#"{"data":{"status":"notfound","message":"There is no subscription key"},"success":true}"#,
+        ]);
+        assert!(!delete_pbs_subscription(&client).await.unwrap());
+        assert_eq!(*client.0.methods.lock().unwrap(), [Method::GET]);
+
+        let client = ScriptedClient::new(&[
+            r#"{"data":null,"success":false,"status":403,"message":"permission check failed"}"#,
+        ]);
+        delete_pbs_subscription(&client)
+            .await
+            .expect_err("a failed query was taken as no subscription");
+        assert_eq!(*client.0.methods.lock().unwrap(), [Method::GET]);
+
+        let client = ScriptedClient::new(&[
+            r#"{"data":{"status":"active","key":"pbsc-0123456789"},"success":true}"#,
+            r#"{"data":null,"success":false,"status":403,"message":"permission check failed"}"#,
+        ]);
+        delete_pbs_subscription(&client)
+            .await
+            .expect_err("a failed removal was reported as success");
+        assert_eq!(
+            *client.0.methods.lock().unwrap(),
+            [Method::GET, Method::DELETE]
+        );
+    }
 
     #[test]
     fn redact_key_handles_standard_pve_key() {

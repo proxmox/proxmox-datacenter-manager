@@ -365,16 +365,16 @@ impl<C: HttpApiClient<Body = proxmox_http::Body>> PbsClient<C> {
     ) -> Result<(), Error> {
         self.0
             .put("/api2/extjs/nodes/localhost/subscription", &params)
-            .await?;
-        Ok(())
+            .await?
+            .nodata()
     }
 
     /// Tear down the subscription on the PBS node.
     pub async fn delete_subscription(&self) -> Result<(), Error> {
         self.0
             .delete("/api2/extjs/nodes/localhost/subscription")
-            .await?;
-        Ok(())
+            .await?
+            .nodata()
     }
 
     /// Trigger a fresh shop-side check of the stored subscription on the PBS node. With
@@ -385,8 +385,8 @@ impl<C: HttpApiClient<Body = proxmox_http::Body>> PbsClient<C> {
     ) -> Result<(), Error> {
         self.0
             .post("/api2/extjs/nodes/localhost/subscription", &params)
-            .await?;
-        Ok(())
+            .await?
+            .nodata()
     }
 
     /// Return a list of available system updates.
