@@ -9,7 +9,7 @@ use proxmox_sortable_macro::sortable;
 use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use pdm_api_types::{
     NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, RemoteUpid,
-    TASKLOG_DOWNLOAD_PARAM_SCHEMA, TASKLOG_LIMIT_PARAM_SCHEMA, TASKLOG_START_PARAM_SCHEMA,
+    TASKLOG_DOWNLOAD_PARAM_SCHEMA, TASKLOG_LIMIT_PARAM_SCHEMA,
 };
 
 use super::{connect_to_remote_by_id, query_all_nodes};
@@ -137,7 +137,11 @@ pub async fn get_task_status(
             remote: { schema: REMOTE_ID_SCHEMA },
             upid: { type: RemoteUpid },
             start: {
-                schema: TASKLOG_START_PARAM_SCHEMA,
+                // Proxmox VE skips this many lines, PBS and PDM itself start at this line number.
+                description: "Number of lines to skip when reading the task log.",
+                type: Integer,
+                minimum: 0,
+                default: 0,
                 optional: true,
             },
             limit: {
