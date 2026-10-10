@@ -769,6 +769,7 @@ pub async fn probe_remote_certificate(id: String, node: String) -> Result<TlsPro
 }
 
 #[api(
+    protected: true,
     input: {
         properties: {
             id: { schema: REMOTE_ID_SCHEMA },
@@ -805,6 +806,9 @@ pub async fn remove_remote(id: String, delete_token: bool) -> Result<(), Error> 
         let (mut remotes, _) = pdm_config::remotes::config()?;
         let removed = remotes.remove(&id).is_some();
         if removed {
+            // Remove the permissions before the ID is free again, so that a failure keeps the
+            // remote for a retry instead of passing them on to a new remote with the same ID.
+            crate::acl::remove_acl_subtree(&format!("/resource/{id}"))?;
             pdm_config::remotes::save_config(remotes)?;
         }
         removed
