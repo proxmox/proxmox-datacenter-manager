@@ -158,8 +158,8 @@ Some examples are:
   ``/resource/{id}/guest/{vmid}`` Access to a specific virtual guest on a specific remote.
   ``/resource/{id}/node``         Access to *all* nodes resources on a specific remote.
   ``/resource/{id}/node/{name}``  Access to a specific node on a specific remote.
-  ``/views/``                     Access to views.
-  ``/views/{id}``                 Access to a specific view.
+  ``/view``                       Access to views.
+  ``/view/{id}``                  Access to a specific view.
   ``/system/network``             Access to configure the host network.
   ``/access/users``               User administration.
   ``/access/domains``             Administrative access to realms.
