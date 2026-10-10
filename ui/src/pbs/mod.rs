@@ -125,8 +125,14 @@ impl LoadableComponent for PbsRemoteComp {
 
         let content: Html = match &self.view {
             tree::PbsTreeNode::Root => PbsNodePanel::new(props.remote.clone()).into(),
-            tree::PbsTreeNode::Datastore(data_store_config) => {
-                DatastorePanel::new(props.remote.clone(), data_store_config.clone()).into()
+            tree::PbsTreeNode::Datastore(selected) => {
+                // the tree only passes the config from the time of selection
+                let config = self
+                    .datastores
+                    .iter()
+                    .find(|config| config.name == selected.name)
+                    .unwrap_or(selected);
+                DatastorePanel::new(props.remote.clone(), config.clone()).into()
             }
         };
 

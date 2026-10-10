@@ -23,7 +23,7 @@ use proxmox_client::Error;
 
 use pdm_api_types::{
     remote_updates::RemoteUpdateSummary,
-    resource::{PveResource, ResourceType},
+    resource::{AsResourceView, PveResource, ResourceType},
 };
 use proxmox_deb_version::Version;
 
@@ -164,6 +164,16 @@ impl PveRemoteComp {
         let updates = self.updates.data.as_ref()?;
         extract_package_version(updates, node, "pve-manager")
     }
+
+    /// Look up the current record of the resource selected in the tree, which only passes the
+    /// record from the time of selection; a migrated guest, for example, moves to another node.
+    fn current_resource<'a>(&'a self, selected: &'a PveResource) -> &'a PveResource {
+        let id = selected.as_resource_view().global_id();
+        self.resources
+            .iter()
+            .find(|resource| resource.as_resource_view().global_id() == id)
+            .unwrap_or(selected)
+    }
 }
 
 pwt::impl_deref_mut_property!(PveRemoteComp, state, LoadableComponentState<ViewState>);
@@ -210,18 +220,9 @@ impl LoadableComponent for PveRemoteComp {
 
         let content: Html = match &self.view {
             PveTreeNode::Root => remote::PveRemotePanel::new(remote.clone()).into(),
-            PveTreeNode::Resource(r) => match r {
+            PveTreeNode::Resource(selected) => match self.current_resource(selected) {
                 PveResource::Node(node) => {
-                    let info = self
-                        .resources
-                        .iter()
-                        .find_map(|r: &PveResource| match r {
-                            PveResource::Node(info) if node.id == info.id => Some(info),
-                            _ => None,
-                        })
-                        .unwrap_or(node)
-                        .clone();
-                    node::PveNodePanel::new(remote.clone(), node.node.clone(), info)
+                    node::PveNodePanel::new(remote.clone(), node.node.clone(), node.clone())
                         .pve_manager_version(self.get_pve_manager_version(&node.node))
                         .into()
                 }
