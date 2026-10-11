@@ -11,12 +11,11 @@ use proxmox_yew_comp::{
     LoadableComponent, LoadableComponentContext, LoadableComponentMaster, LoadableComponentScope,
     LoadableComponentScopeExt, LoadableComponentState,
 };
-use pwt::css::{AlignItems, ColorScheme, FlexFit, FontStyle, JustifyContent};
+use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent};
 use pwt::props::{ContainerBuilder, CssBorderBuilder, ExtractPrimaryKey, WidgetBuilder};
 use pwt::state::{KeyedSlabTree, NavigationContext, NavigationContextExt, Selection, TreeStore};
 use pwt::widget::{
-    ActionIcon, Column, Container, Fa, MessageBox, MessageBoxButtons, Row, Toolbar, Tooltip,
-    Trigger,
+    ActionIcon, Column, Container, Fa, Row, Toolbar, Tooltip, Trigger,
     data_table::{DataTable, DataTableColumn, DataTableHeader},
     form::Field,
 };
@@ -24,7 +23,7 @@ use pwt::{prelude::*, widget::Button};
 
 use pdm_api_types::{
     RemoteUpid,
-    resource::{AsResourceView, PveNodeResource, PveResource},
+    resource::{AsResourceView, PveNodeResource, PveResource, ResourceView},
 };
 use pdm_search::SearchTerm;
 
@@ -36,7 +35,7 @@ use crate::{
     widget::MigrateWindow,
 };
 
-use super::{Action, GuestInfo, GuestType, utils};
+use super::{GuestInfo, GuestType, PowerAction, PowerActionExt, utils};
 
 #[derive(Clone, PartialEq)]
 pub enum PveTreeNode {
@@ -109,7 +108,7 @@ impl From<PveTree> for VNode {
 
 #[derive(PartialEq)]
 pub enum ViewState {
-    Confirm(Action, String), // ID
+    Confirm(PowerAction, String), // ID
     /// Open the migration dialog for the given guest, carrying its current node so the
     /// target-node selector can grey out (and reject) that entry, then its name for the title.
     MigrateWindow(GuestInfo, String, String),
@@ -117,7 +116,7 @@ pub enum ViewState {
 
 pub enum Msg {
     Filter(String),
-    GuestAction(Action, String), //ID
+    GuestAction(PowerAction, String), //ID
     KeySelected(Option<Key>),
     RouteChanged(String),
 }
@@ -337,30 +336,9 @@ impl LoadableComponent for PveTreeComp {
                     return false;
                 };
 
+                let guest = GuestInfo::new(guest_type.into(), vmid);
                 ctx.link().spawn(async move {
-                    let client = crate::pdm_client();
-                    let node = Some(guest_node.as_str());
-                    let res = match (guest_type.into(), action) {
-                        (GuestType::Qemu, Action::Start) => {
-                            client.pve_qemu_start(&remote, node, vmid).await
-                        }
-                        (GuestType::Qemu, Action::Shutdown) => {
-                            client.pve_qemu_shutdown(&remote, node, vmid).await
-                        }
-                        (GuestType::Qemu, Action::Resume) => {
-                            client.pve_qemu_resume(&remote, node, vmid).await
-                        }
-                        (GuestType::Lxc, Action::Start) => {
-                            client.pve_lxc_start(&remote, node, vmid).await
-                        }
-                        (GuestType::Lxc, Action::Shutdown) => {
-                            client.pve_lxc_shutdown(&remote, node, vmid).await
-                        }
-                        // LXC resume is not exposed yet, the UI never offers it.
-                        (GuestType::Lxc, Action::Resume) => return,
-                    };
-
-                    match res {
+                    match action.run(&remote, &guest_node, guest).await {
                         Ok(upid) => link.show_task_progress(upid.to_string()),
                         Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
                     }
@@ -528,20 +506,16 @@ impl LoadableComponent for PveTreeComp {
                         PveTreeNode::Root => None,
                     })
                     .unwrap_or_else(|| id.clone());
-                let message = action.confirm_message(&label, &props.remote);
-                let action = action.clone();
+                let action = *action;
                 Some(
-                    MessageBox::new(tr!("Confirm"), message)
-                        .buttons(MessageBoxButtons::YesNo)
+                    action
+                        .confirm_dialog(&label, &props.remote)
                         .on_close({
                             let id = id.clone();
                             let link = ctx.link().clone();
                             move |confirm| {
                                 if confirm {
-                                    link.send_message(Msg::GuestAction(
-                                        action.clone(),
-                                        id.to_string(),
-                                    ));
+                                    link.send_message(Msg::GuestAction(action, id.to_string()));
                                 }
                                 link.change_view(None);
                             }
@@ -634,7 +608,7 @@ fn columns(
                             (
                                 r.id.as_str(),
                                 local_id,
-                                Some((guest_info, r.status.as_str(), r.template)),
+                                Some((guest_info, r.template)),
                                 Some(r.node.clone()),
                             )
                         }
@@ -644,7 +618,7 @@ fn columns(
                             (
                                 r.id.as_str(),
                                 local_id,
-                                Some((guest_info, r.status.as_str(), r.template)),
+                                Some((guest_info, r.template)),
                                 Some(r.node.clone()),
                             )
                         }
@@ -659,64 +633,34 @@ fn columns(
                     },
                 };
 
+                // the power actions are offered for guests but templates
+                let guest = match (entry, guest_info) {
+                    (PveTreeNode::Resource(resource), Some((_, false))) => {
+                        Some(resource.as_resource_view())
+                    }
+                    _ => None,
+                };
+                let action_icon = |action: PowerAction, guest: &ResourceView| {
+                    let id = id.to_string();
+                    let link = link.clone();
+                    action.icon(action.is_possible(guest), move |_| {
+                        link.change_view(Some(ViewState::Confirm(action, id.clone())))
+                    })
+                };
+
                 Row::new()
                     .class(JustifyContent::FlexEnd)
-                    .with_optional_child(guest_info.and_then(|(_, status, template)| {
-                        if template {
-                            return None;
-                        }
-                        // a paused guest is still live and can be shut down
-                        let disabled = !utils::guest_is_live(status);
-                        let icon = Tooltip::new(
-                            ActionIcon::new("fa fa-fw fa-power-off")
-                                .disabled(disabled)
-                                .on_activate({
-                                    let id = id.to_string();
-                                    let link = link.clone();
-                                    move |_| {
-                                        link.change_view(Some(ViewState::Confirm(
-                                            Action::Shutdown,
-                                            id.to_string(),
-                                        )))
-                                    }
-                                })
-                                .class((!disabled).then_some(ColorScheme::Error)),
-                        )
-                        .tip(tr!("Shutdown"));
-                        Some(icon)
-                    }))
-                    .with_optional_child(guest_info.and_then(|(info, status, template)| {
-                        if template {
-                            return None;
-                        }
-                        // resume is QEMU-only; LXC keeps its disabled Start button
-                        let resume = info.guest_type == GuestType::Qemu
-                            && matches!(status, "paused" | "prelaunch" | "suspended");
-                        let (action, scheme, label) = if resume {
-                            (Action::Resume, ColorScheme::Warning, tr!("Resume"))
-                        } else {
-                            (Action::Start, ColorScheme::Success, tr!("Start"))
-                        };
-                        let disabled = !resume && utils::guest_is_live(status);
-                        let icon = Tooltip::new(
-                            ActionIcon::new("fa fa-fw fa-play")
-                                .disabled(disabled)
-                                .on_activate({
-                                    let id = id.to_string();
-                                    let link = link.clone();
-                                    move |_| {
-                                        link.change_view(Some(ViewState::Confirm(
-                                            action.clone(),
-                                            id.to_string(),
-                                        )));
-                                    }
-                                })
-                                .class((!disabled).then_some(scheme)),
-                        )
-                        .tip(label);
-                        Some(icon)
-                    }))
-                    .with_optional_child(guest_info.and_then(|(guest_info, _, _)| {
+                    .with_optional_child(
+                        guest
+                            .as_ref()
+                            .map(|guest| action_icon(PowerAction::Shutdown, guest)),
+                    )
+                    .with_optional_child(
+                        guest
+                            .as_ref()
+                            .map(|guest| action_icon(PowerAction::start_or_resume(guest), guest)),
+                    )
+                    .with_optional_child(guest_info.and_then(|(guest_info, _)| {
                         let source_node = node.clone()?;
                         let name = match entry {
                             PveTreeNode::Resource(resource) => {

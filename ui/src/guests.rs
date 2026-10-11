@@ -34,18 +34,15 @@ use pwt::state::{KeyedSlabTree, PersistentState, Selection, Store, TreeStore};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
 use pwt::widget::form::Field;
 use pwt::widget::{
-    ActionIcon, Button, Column, Container, Fa, MessageBox, MessageBoxButtons, Row, SegmentedButton,
-    Toolbar, Tooltip, Trigger,
+    ActionIcon, Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip, Trigger,
 };
 
 use pdm_api_types::RemoteUpid;
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
 use pdm_search::SearchTerm;
 
-use crate::pve::utils::{
-    guest_is_live, guest_status_label, render_guest_tags, resource_matches_filter,
-};
-use crate::pve::{Action, GuestInfo, GuestType};
+use crate::pve::utils::{guest_status_label, render_guest_tags, resource_matches_filter};
+use crate::pve::{GuestInfo, GuestType, PowerAction, PowerActionExt};
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
     get_deep_url,
@@ -197,7 +194,7 @@ impl ExtractPrimaryKey for GuestTreeNode {
 pub enum ViewState {
     /// Confirm an action on the guest with the given key and remote. The remote is kept here, as
     /// the question names it even if the guest left the list meanwhile.
-    Confirm(Action, Key, String),
+    Confirm(PowerAction, Key, String),
     /// Open the migration dialog for the given (remote, source-node, guest, guest name).
     Migrate(String, String, GuestInfo, String),
     Snapshots(String, GuestInfo, String),
@@ -207,7 +204,7 @@ pub enum Msg {
     LoadFinished(Vec<RemoteResources>),
     Filter(String),
     SetViewMode(ViewMode),
-    GuestAction(Action, Key),
+    GuestAction(PowerAction, Key),
     /// Show the progress of a started task, deriving the task base URL from the
     /// UPID's own remote so concurrent actions on different remotes can't clobber it.
     ShowTask(RemoteUpid),
@@ -348,33 +345,12 @@ impl LoadableComponent for GuestPanelComp {
                 let Some(entry) = self.store.read().lookup_record(&key).cloned() else {
                     return false;
                 };
-                let remote = entry.remote.clone();
-                let node = entry.node().to_string();
-                let vmid = entry.vmid();
-                let guest_type = entry.guest_type();
                 let link = ctx.link().clone();
                 ctx.link().spawn(async move {
-                    let client = crate::pdm_client();
-                    let res = match (guest_type, action) {
-                        (GuestType::Qemu, Action::Start) => {
-                            client.pve_qemu_start(&remote, Some(&node), vmid).await
-                        }
-                        (GuestType::Qemu, Action::Shutdown) => {
-                            client.pve_qemu_shutdown(&remote, Some(&node), vmid).await
-                        }
-                        (GuestType::Lxc, Action::Start) => {
-                            client.pve_lxc_start(&remote, Some(&node), vmid).await
-                        }
-                        (GuestType::Lxc, Action::Shutdown) => {
-                            client.pve_lxc_shutdown(&remote, Some(&node), vmid).await
-                        }
-                        (GuestType::Qemu, Action::Resume) => {
-                            client.pve_qemu_resume(&remote, Some(&node), vmid).await
-                        }
-                        // LXC resume isn't exposed yet, so the UI never offers it for LXC
-                        (GuestType::Lxc, Action::Resume) => return,
-                    };
-                    match res {
+                    match action
+                        .run(&entry.remote, entry.node(), entry.guest_info())
+                        .await
+                    {
                         Ok(upid) => link.send_message(Msg::ShowTask(upid)),
                         Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
                     }
@@ -541,20 +517,16 @@ impl LoadableComponent for GuestPanelComp {
                     .lookup_record(key)
                     .map(|entry| render_resource_name(&entry.resource, false))
                     .unwrap_or_else(|| key.to_string());
-                let message = action.confirm_message(&label, remote);
-                let action = action.clone();
+                let action = *action;
                 let key = key.clone();
                 Some(
-                    MessageBox::new(tr!("Confirm"), message)
-                        .buttons(MessageBoxButtons::YesNo)
+                    action
+                        .confirm_dialog(&label, remote)
                         .on_close({
                             let link = ctx.link().clone();
                             move |confirm| {
                                 if confirm {
-                                    link.send_message(Msg::GuestAction(
-                                        action.clone(),
-                                        key.clone(),
-                                    ));
+                                    link.send_message(Msg::GuestAction(action, key.clone()));
                                 }
                                 link.change_view(None);
                             }
@@ -694,69 +666,31 @@ fn uptime_html(entry: &GuestEntry) -> Html {
 
 fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEntry) -> Html {
     let key = entry.key();
-    let status = entry.resource.status().to_string();
+    let guest = entry.resource.as_resource_view();
     let template = entry.template();
     let remote = entry.remote.clone();
     let node = entry.node().to_string();
     let local_id = entry.resource.id();
     let guest_info = entry.guest_info();
-    let is_qemu = entry.guest_type() == GuestType::Qemu;
+
+    let action_icon = |action: PowerAction| {
+        let link = link.clone();
+        let key = key.clone();
+        let remote = remote.clone();
+        action.icon(action.is_possible(&guest), move |_| {
+            link.change_view(Some(ViewState::Confirm(
+                action,
+                key.clone(),
+                remote.clone(),
+            )))
+        })
+    };
 
     Row::new()
         .gap(1)
         .class(JustifyContent::FlexEnd)
-        .with_optional_child((!template).then(|| {
-            // a paused guest is still live and can be shut down
-            let disabled = !guest_is_live(&status);
-            Tooltip::new(
-                ActionIcon::new("fa fa-fw fa-power-off")
-                    .disabled(disabled)
-                    .class((!disabled).then_some(ColorScheme::Error))
-                    .aria_label(tr!("Shutdown"))
-                    .on_activate({
-                        let link = link.clone();
-                        let key = key.clone();
-                        let remote = remote.clone();
-                        move |_| {
-                            link.change_view(Some(ViewState::Confirm(
-                                Action::Shutdown,
-                                key.clone(),
-                                remote.clone(),
-                            )))
-                        }
-                    }),
-            )
-            .tip(tr!("Shutdown"))
-        }))
-        .with_optional_child((!template).then(|| {
-            // resume is QEMU-only; LXC keeps its disabled Start button
-            let resume = is_qemu && matches!(status.as_str(), "paused" | "prelaunch" | "suspended");
-            let (action, scheme, label) = if resume {
-                (Action::Resume, ColorScheme::Warning, tr!("Resume"))
-            } else {
-                (Action::Start, ColorScheme::Success, tr!("Start"))
-            };
-            let disabled = !resume && guest_is_live(&status);
-            Tooltip::new(
-                ActionIcon::new("fa fa-fw fa-play")
-                    .disabled(disabled)
-                    .class((!disabled).then_some(scheme))
-                    .aria_label(label.clone())
-                    .on_activate({
-                        let link = link.clone();
-                        let key = key.clone();
-                        let remote = remote.clone();
-                        move |_| {
-                            link.change_view(Some(ViewState::Confirm(
-                                action.clone(),
-                                key.clone(),
-                                remote.clone(),
-                            )))
-                        }
-                    }),
-            )
-            .tip(label)
-        }))
+        .with_optional_child((!template).then(|| action_icon(PowerAction::Shutdown)))
+        .with_optional_child((!template).then(|| action_icon(PowerAction::start_or_resume(&guest))))
         .with_child({
             // Templates keep their existing snapshots; listing is always useful.
             let remote = remote.clone();

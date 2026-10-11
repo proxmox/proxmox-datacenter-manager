@@ -1,18 +1,22 @@
 use std::{fmt::Display, rc::Rc};
 
+use anyhow::bail;
 use gloo_utils::window;
 use serde::{Deserialize, Serialize};
 use yew::{
+    html::IntoEventCallback,
     prelude::Html,
     virtual_dom::{VComp, VNode},
 };
 
 use pwt::prelude::*;
 
-use pwt::css::{AlignItems, FlexFit};
+use pwt::css::{AlignItems, ColorScheme, FlexFit};
 use pwt::props::{ContainerBuilder, WidgetBuilder};
 use pwt::state::NavigationContainer;
-use pwt::widget::{Button, Column, Container, Fa, Panel, Row};
+use pwt::widget::{
+    ActionIcon, Button, Column, Container, Fa, MessageBox, MessageBoxButtons, Panel, Row, Tooltip,
+};
 
 use proxmox_yew_comp::{
     LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
@@ -22,9 +26,11 @@ use proxmox_yew_comp::{
 use proxmox_client::Error;
 
 use pdm_api_types::{
+    RemoteUpid,
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType},
 };
+pub use pdm_ui_shared::guest_actions::PowerAction;
 use proxmox_deb_version::Version;
 
 use crate::remotes::RemoteCertCheck;
@@ -58,35 +64,99 @@ impl From<PveRemote> for VNode {
     }
 }
 
-/// A power action on a guest.
-#[derive(PartialEq, Clone)]
-pub enum Action {
-    Start,
-    Shutdown,
-    Resume,
+/// Web interface helpers for [`PowerAction`].
+pub trait PowerActionExt {
+    fn label(&self) -> String;
+    fn icon(&self, enabled: bool, on_activate: impl IntoEventCallback<yew::Event>) -> Tooltip;
+    fn confirm_dialog(&self, guest: &str, remote: &str) -> MessageBox;
+    #[allow(async_fn_in_trait)]
+    async fn run(
+        self,
+        remote: &str,
+        node: &str,
+        guest: GuestInfo,
+    ) -> Result<RemoteUpid, anyhow::Error>;
 }
 
-impl Action {
-    /// The question to confirm this action for the guest labeled `guest` on `remote`.
-    pub fn confirm_message(&self, guest: &str, remote: &str) -> String {
-        // full sentences per action so translators never see concatenated fragments
+impl PowerActionExt for PowerAction {
+    fn label(&self) -> String {
         match self {
-            Action::Start => tr!(
+            PowerAction::Start => tr!("Start"),
+            PowerAction::Shutdown => tr!("Shutdown"),
+            PowerAction::Resume => tr!("Resume"),
+        }
+    }
+
+    /// An icon that triggers this action, disabled unless `enabled`.
+    fn icon(&self, enabled: bool, on_activate: impl IntoEventCallback<yew::Event>) -> Tooltip {
+        let (icon, scheme) = match self {
+            PowerAction::Start => ("fa fa-fw fa-play", ColorScheme::Success),
+            PowerAction::Shutdown => ("fa fa-fw fa-power-off", ColorScheme::Error),
+            PowerAction::Resume => ("fa fa-fw fa-play", ColorScheme::Warning),
+        };
+        Tooltip::new(
+            ActionIcon::new(icon)
+                .disabled(!enabled)
+                .class(enabled.then_some(scheme))
+                .aria_label(self.label())
+                .on_activate(on_activate),
+        )
+        .tip(self.label())
+    }
+
+    /// The dialog to confirm this action for the guest labeled `guest` on `remote`.
+    fn confirm_dialog(&self, guest: &str, remote: &str) -> MessageBox {
+        // full sentences per action so translators never see concatenated fragments
+        let message = match self {
+            PowerAction::Start => tr!(
                 "Are you sure you want to start guest '{0}' on remote '{1}'?",
                 guest,
                 remote
             ),
-            Action::Shutdown => tr!(
+            PowerAction::Shutdown => tr!(
                 "Are you sure you want to shut down guest '{0}' on remote '{1}'?",
                 guest,
                 remote
             ),
-            Action::Resume => tr!(
+            PowerAction::Resume => tr!(
                 "Are you sure you want to resume guest '{0}' on remote '{1}'?",
                 guest,
                 remote
             ),
-        }
+        };
+        MessageBox::new(tr!("Confirm"), message).buttons(MessageBoxButtons::YesNo)
+    }
+
+    /// Runs this action on the guest on `node` of `remote` and returns its task.
+    async fn run(
+        self,
+        remote: &str,
+        node: &str,
+        guest: GuestInfo,
+    ) -> Result<RemoteUpid, anyhow::Error> {
+        let client = crate::pdm_client();
+        let node = Some(node);
+        let vmid = guest.vmid;
+        let upid = match (guest.guest_type, self) {
+            (GuestType::Qemu, PowerAction::Start) => {
+                client.pve_qemu_start(remote, node, vmid).await?
+            }
+            (GuestType::Qemu, PowerAction::Shutdown) => {
+                client.pve_qemu_shutdown(remote, node, vmid).await?
+            }
+            (GuestType::Qemu, PowerAction::Resume) => {
+                client.pve_qemu_resume(remote, node, vmid).await?
+            }
+            (GuestType::Lxc, PowerAction::Start) => {
+                client.pve_lxc_start(remote, node, vmid).await?
+            }
+            (GuestType::Lxc, PowerAction::Shutdown) => {
+                client.pve_lxc_shutdown(remote, node, vmid).await?
+            }
+            // never offered, the API has no resume for containers
+            (GuestType::Lxc, PowerAction::Resume) => bail!("cannot resume a container"),
+        };
+        Ok(upid)
     }
 }
 
