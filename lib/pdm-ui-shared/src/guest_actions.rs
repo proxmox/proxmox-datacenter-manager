@@ -8,6 +8,8 @@ use pdm_api_types::resource::ResourceView;
 pub enum PowerAction {
     Start,
     Shutdown,
+    /// A hard stop.
+    Stop,
     Resume,
 }
 
@@ -65,6 +67,9 @@ impl PowerAction {
         match self {
             // Proxmox VE refuses to shut down a paused, suspended or prelaunch QEMU guest
             PowerAction::Shutdown => status == "running",
+            // anything with a running process, also a guest that fails to shut down, and an
+            // unknown state, for example of a guest on a node whose status daemon hangs
+            PowerAction::Stop => status != "stopped",
             // A QEMU guest that powers off during a backup keeps its process until the backup ends,
             // and starting it resumes the process. In all other states with a process, the guest
             // cannot be started again.
@@ -92,4 +97,15 @@ pub fn guest_status<'a>(guest: &ResourceView<'a>) -> Option<(&'a str, bool)> {
         ResourceView::PveLxc(lxc) => Some((lxc.status.as_str(), lxc.template)),
         _ => None,
     }
+}
+
+/// Returns whether HA manages the guest. Proxmox VE treats a guest in the HA state `ignored` like
+/// an unmanaged one.
+pub fn is_ha_managed(guest: &ResourceView) -> bool {
+    let ha_state = match guest {
+        ResourceView::PveQemu(qemu) => qemu.ha_state.as_deref(),
+        ResourceView::PveLxc(lxc) => lxc.ha_state.as_deref(),
+        _ => None,
+    };
+    ha_state.is_some_and(|state| state != "ignored")
 }

@@ -35,7 +35,9 @@ use crate::{
     widget::MigrateWindow,
 };
 
-use super::{GuestInfo, GuestType, PowerAction, PowerActionExt, utils};
+use super::{
+    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, is_ha_managed, utils,
+};
 
 #[derive(Clone, PartialEq)]
 pub enum PveTreeNode {
@@ -116,7 +118,7 @@ pub enum ViewState {
 
 pub enum Msg {
     Filter(String),
-    GuestAction(PowerAction, String), //ID
+    GuestAction(PowerAction, String, bool), //ID
     KeySelected(Option<Key>),
     RouteChanged(String),
 }
@@ -305,7 +307,7 @@ impl LoadableComponent for PveTreeComp {
     fn update(&mut self, ctx: &LoadableComponentContext<PveTreeComp>, msg: Self::Message) -> bool {
         let remote = &ctx.props().remote;
         match msg {
-            Msg::GuestAction(action, id) => {
+            Msg::GuestAction(action, id, overrule_shutdown) => {
                 let remote = remote.clone();
                 let store = self.store.read();
                 let root = store.root();
@@ -338,7 +340,10 @@ impl LoadableComponent for PveTreeComp {
 
                 let guest = GuestInfo::new(guest_type.into(), vmid);
                 ctx.link().spawn(async move {
-                    match action.run(&remote, &guest_node, guest).await {
+                    match action
+                        .run(&remote, &guest_node, guest, overrule_shutdown)
+                        .await
+                    {
                         Ok(upid) => link.show_task_progress(upid.to_string()),
                         Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
                     }
@@ -495,32 +500,37 @@ impl LoadableComponent for PveTreeComp {
         let props = ctx.props();
         match view_state {
             ViewState::Confirm(action, id) => {
-                let label = self
-                    .store
-                    .read()
-                    .lookup_node(&Key::from(id.as_str()))
-                    .and_then(|node| match node.record() {
-                        PveTreeNode::Resource(resource) => {
-                            Some(render_resource_name(resource, false))
+                let store = self.store.read();
+                let resource =
+                    store.lookup_node(&Key::from(id.as_str())).and_then(|node| {
+                        match node.record() {
+                            PveTreeNode::Resource(resource) => Some(resource.clone()),
+                            PveTreeNode::Root => None,
                         }
-                        PveTreeNode::Root => None,
-                    })
+                    });
+                let label = resource
+                    .as_ref()
+                    .map(|resource| render_resource_name(resource, false))
                     .unwrap_or_else(|| id.clone());
-                let action = *action;
+                let ha_managed = resource
+                    .as_ref()
+                    .is_some_and(|resource| is_ha_managed(&resource.as_resource_view()));
                 Some(
-                    action
-                        .confirm_dialog(&label, &props.remote)
-                        .on_close({
-                            let id = id.clone();
+                    ConfirmGuestAction::new(
+                        *action,
+                        label,
+                        props.remote.clone(),
+                        {
                             let link = ctx.link().clone();
-                            move |confirm| {
-                                if confirm {
-                                    link.send_message(Msg::GuestAction(action, id.to_string()));
-                                }
-                                link.change_view(None);
+                            let id = id.clone();
+                            move |(action, overrule)| {
+                                link.send_message(Msg::GuestAction(action, id.clone(), overrule))
                             }
-                        })
-                        .into(),
+                        },
+                        ctx.link().change_view_callback(|_| None),
+                    )
+                    .ha_managed(ha_managed)
+                    .into(),
                 )
             }
             ViewState::MigrateWindow(guest_info, source_node, name) => Some(
@@ -654,6 +664,11 @@ fn columns(
                         guest
                             .as_ref()
                             .map(|guest| action_icon(PowerAction::Shutdown, guest)),
+                    )
+                    .with_optional_child(
+                        guest
+                            .as_ref()
+                            .map(|guest| action_icon(PowerAction::Stop, guest)),
                     )
                     .with_optional_child(
                         guest

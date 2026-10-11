@@ -11,9 +11,10 @@ use yew::{
 
 use pwt::prelude::*;
 
-use pwt::css::{AlignItems, ColorScheme, FlexFit};
+use pwt::css::{AlignItems, ColorScheme, FlexFit, FontColor};
 use pwt::props::{ContainerBuilder, WidgetBuilder};
 use pwt::state::NavigationContainer;
+use pwt::widget::form::Checkbox;
 use pwt::widget::{
     ActionIcon, Button, Column, Container, Fa, MessageBox, MessageBoxButtons, Panel, Row, Tooltip,
 };
@@ -30,7 +31,7 @@ use pdm_api_types::{
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType},
 };
-pub use pdm_ui_shared::guest_actions::PowerAction;
+pub use pdm_ui_shared::guest_actions::{PowerAction, is_ha_managed};
 use proxmox_deb_version::Version;
 
 use crate::remotes::RemoteCertCheck;
@@ -68,13 +69,13 @@ impl From<PveRemote> for VNode {
 pub trait PowerActionExt {
     fn label(&self) -> String;
     fn icon(&self, enabled: bool, on_activate: impl IntoEventCallback<yew::Event>) -> Tooltip;
-    fn confirm_dialog(&self, guest: &str, remote: &str) -> MessageBox;
     #[allow(async_fn_in_trait)]
     async fn run(
         self,
         remote: &str,
         node: &str,
         guest: GuestInfo,
+        overrule_shutdown: bool,
     ) -> Result<RemoteUpid, anyhow::Error>;
 }
 
@@ -83,6 +84,7 @@ impl PowerActionExt for PowerAction {
         match self {
             PowerAction::Start => tr!("Start"),
             PowerAction::Shutdown => tr!("Shutdown"),
+            PowerAction::Stop => tr!("Stop"),
             PowerAction::Resume => tr!("Resume"),
         }
     }
@@ -92,6 +94,7 @@ impl PowerActionExt for PowerAction {
         let (icon, scheme) = match self {
             PowerAction::Start => ("fa fa-fw fa-play", ColorScheme::Success),
             PowerAction::Shutdown => ("fa fa-fw fa-power-off", ColorScheme::Error),
+            PowerAction::Stop => ("fa fa-fw fa-stop", ColorScheme::Error),
             PowerAction::Resume => ("fa fa-fw fa-play", ColorScheme::Warning),
         };
         Tooltip::new(
@@ -104,35 +107,13 @@ impl PowerActionExt for PowerAction {
         .tip(self.label())
     }
 
-    /// The dialog to confirm this action for the guest labeled `guest` on `remote`.
-    fn confirm_dialog(&self, guest: &str, remote: &str) -> MessageBox {
-        // full sentences per action so translators never see concatenated fragments
-        let message = match self {
-            PowerAction::Start => tr!(
-                "Are you sure you want to start guest '{0}' on remote '{1}'?",
-                guest,
-                remote
-            ),
-            PowerAction::Shutdown => tr!(
-                "Are you sure you want to shut down guest '{0}' on remote '{1}'?",
-                guest,
-                remote
-            ),
-            PowerAction::Resume => tr!(
-                "Are you sure you want to resume guest '{0}' on remote '{1}'?",
-                guest,
-                remote
-            ),
-        };
-        MessageBox::new(tr!("Confirm"), message).buttons(MessageBoxButtons::YesNo)
-    }
-
     /// Runs this action on the guest on `node` of `remote` and returns its task.
     async fn run(
         self,
         remote: &str,
         node: &str,
         guest: GuestInfo,
+        overrule_shutdown: bool,
     ) -> Result<RemoteUpid, anyhow::Error> {
         let client = crate::pdm_client();
         let node = Some(node);
@@ -144,6 +125,12 @@ impl PowerActionExt for PowerAction {
             (GuestType::Qemu, PowerAction::Shutdown) => {
                 client.pve_qemu_shutdown(remote, node, vmid).await?
             }
+            (GuestType::Qemu, PowerAction::Stop) => {
+                let overrule_shutdown = overrule_shutdown.then_some(true);
+                client
+                    .pve_qemu_stop(remote, node, vmid, overrule_shutdown)
+                    .await?
+            }
             (GuestType::Qemu, PowerAction::Resume) => {
                 client.pve_qemu_resume(remote, node, vmid).await?
             }
@@ -153,11 +140,141 @@ impl PowerActionExt for PowerAction {
             (GuestType::Lxc, PowerAction::Shutdown) => {
                 client.pve_lxc_shutdown(remote, node, vmid).await?
             }
+            (GuestType::Lxc, PowerAction::Stop) => {
+                let overrule_shutdown = overrule_shutdown.then_some(true);
+                client
+                    .pve_lxc_stop(remote, node, vmid, overrule_shutdown)
+                    .await?
+            }
             // never offered, the API has no resume for containers
             (GuestType::Lxc, PowerAction::Resume) => bail!("cannot resume a container"),
         };
         Ok(upid)
     }
+}
+
+/// A dialog to confirm a power action on a guest. For a stop, it offers to abort active shutdown
+/// tasks of the guest first, unless HA manages the guest.
+#[derive(Clone, PartialEq, Properties)]
+pub struct ConfirmGuestAction {
+    action: PowerAction,
+    /// The guest, labeled by name and VMID.
+    guest: AttrValue,
+    /// The remote of the guest, named in every question, as guest names and VMIDs repeat across
+    /// remotes.
+    remote: AttrValue,
+    #[prop_or_default]
+    ha_managed: bool,
+    /// Called with `(action, overrule_shutdown)` once the user confirms it.
+    on_confirm: Callback<(PowerAction, bool)>,
+    on_close: Callback<()>,
+}
+
+impl ConfirmGuestAction {
+    pub fn new(
+        action: PowerAction,
+        guest: impl Into<AttrValue>,
+        remote: impl Into<AttrValue>,
+        on_confirm: impl Into<Callback<(PowerAction, bool)>>,
+        on_close: impl Into<Callback<()>>,
+    ) -> Self {
+        yew::props!(Self {
+            action,
+            guest: guest.into(),
+            remote: remote.into(),
+            on_confirm: on_confirm.into(),
+            on_close: on_close.into(),
+        })
+    }
+
+    /// Whether HA manages the guest, which rules out aborting its shutdown tasks.
+    pub fn ha_managed(mut self, ha_managed: bool) -> Self {
+        self.ha_managed = ha_managed;
+        self
+    }
+}
+
+impl From<ConfirmGuestAction> for VNode {
+    fn from(val: ConfirmGuestAction) -> Self {
+        VComp::new::<PdmConfirmGuestAction>(Rc::new(val), None).into()
+    }
+}
+
+#[function_component(PdmConfirmGuestAction)]
+fn confirm_guest_action(props: &ConfirmGuestAction) -> Html {
+    // Unchecked by default; when enabled on an unmanaged guest, active shutdown tasks are aborted
+    // before stopping.
+    let overrule_shutdown = use_state(|| false);
+
+    let guest = props.guest.as_str();
+    let remote = props.remote.as_str();
+    // full sentences per action so translators never see concatenated fragments
+    let message = match props.action {
+        PowerAction::Start => tr!(
+            "Are you sure you want to start guest '{0}' on remote '{1}'?",
+            guest,
+            remote
+        ),
+        PowerAction::Shutdown => tr!(
+            "Are you sure you want to shut down guest '{0}' on remote '{1}'?",
+            guest,
+            remote
+        ),
+        PowerAction::Stop => tr!(
+            "Are you sure you want to stop guest '{0}' on remote '{1}' immediately? This is like pulling the power plug and may cause data loss.",
+            guest,
+            remote
+        ),
+        PowerAction::Resume => tr!(
+            "Are you sure you want to resume guest '{0}' on remote '{1}'?",
+            guest,
+            remote
+        ),
+    };
+
+    let is_stop = props.action == PowerAction::Stop;
+    let content: Html = if is_stop && !props.ha_managed {
+        Column::new()
+            .gap(2)
+            .with_child(message)
+            .with_child(
+                Checkbox::new()
+                    .box_label(tr!("Overrule active shutdown tasks"))
+                    .checked(*overrule_shutdown)
+                    .on_change({
+                        let overrule_shutdown = overrule_shutdown.clone();
+                        move |checked| overrule_shutdown.set(checked)
+                    }),
+            )
+            .into()
+    } else {
+        message.into()
+    };
+
+    let mut dialog = MessageBox::new(tr!("Confirm"), content).buttons(MessageBoxButtons::YesNo);
+    if is_stop {
+        // like Proxmox VE, mark the stop as the action that can lose data
+        dialog = dialog.icon_class(classes!(
+            "fa",
+            "fa-exclamation-triangle",
+            FontColor::Warning
+        ));
+    }
+    dialog
+        .on_close({
+            let action = props.action;
+            // not sent where the checkbox is hidden
+            let overrule = is_stop && *overrule_shutdown && !props.ha_managed;
+            let on_confirm = props.on_confirm.clone();
+            let on_close = props.on_close.clone();
+            move |confirm| {
+                if confirm {
+                    on_confirm.emit((action, overrule));
+                }
+                on_close.emit(());
+            }
+        })
+        .into()
 }
 
 #[derive(PartialEq, Clone, Copy, Serialize, Deserialize)]
@@ -507,6 +624,7 @@ mod tests {
         [
             (PowerAction::Start, "start"),
             (PowerAction::Shutdown, "shutdown"),
+            (PowerAction::Stop, "stop"),
             (PowerAction::Resume, "resume"),
         ]
         .into_iter()
@@ -517,15 +635,15 @@ mod tests {
     #[test]
     fn actions_by_state() {
         let cases = [
-            (qemu("running", false), vec!["shutdown"]),
+            (qemu("running", false), vec!["shutdown", "stop"]),
             (qemu("stopped", false), vec!["start"]),
-            (qemu("paused", false), vec!["resume"]),
-            (qemu("prelaunch", false), vec!["resume"]),
-            (qemu("guest-panicked", false), vec![]),
-            (qemu("shutdown", false), vec!["start"]),
-            (qemu("unknown", false), vec!["start"]),
+            (qemu("paused", false), vec!["stop", "resume"]),
+            (qemu("prelaunch", false), vec!["stop", "resume"]),
+            (qemu("guest-panicked", false), vec!["stop"]),
+            (qemu("shutdown", false), vec!["start", "stop"]),
+            (qemu("unknown", false), vec!["start", "stop"]),
             (qemu("running", true), vec![]),
-            (lxc("running"), vec!["shutdown"]),
+            (lxc("running"), vec!["shutdown", "stop"]),
             (lxc("stopped"), vec!["start"]),
         ];
         for (guest, expected) in cases {

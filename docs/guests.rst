@@ -66,6 +66,13 @@ enabled according to its current state:
   the start, shutdown, and stop actions. Offered only for QEMU guests in a
   paused, suspended, or prelaunch state.
 * **Shutdown**: gracefully shut down a running guest.
+* **Stop**: stop a guest immediately, also one in a paused or failed state. This
+  is like pulling the power plug and may cause data loss, so use it only if the
+  guest does not react to a shutdown. With "Overrule active shutdown tasks"
+  selected in the confirmation, the remote first aborts the shutdown tasks of
+  the guest, as far as its API token may stop them. Otherwise, while a shutdown
+  task for the guest is still running, the stop fails after waiting a few
+  seconds for it. That option is not offered for guests managed by HA.
 * **Snapshots**: open the snapshot management dialog for the guest (see below).
 * **Migrate**: migrate the guest to another node, within the same remote
   (cluster) or across remotes.

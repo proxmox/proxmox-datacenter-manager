@@ -42,7 +42,9 @@ use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{guest_status_label, render_guest_tags, resource_matches_filter};
-use crate::pve::{GuestInfo, GuestType, PowerAction, PowerActionExt};
+use crate::pve::{
+    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, is_ha_managed,
+};
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
     get_deep_url,
@@ -204,7 +206,7 @@ pub enum Msg {
     LoadFinished(Vec<RemoteResources>),
     Filter(String),
     SetViewMode(ViewMode),
-    GuestAction(PowerAction, Key),
+    GuestAction(PowerAction, Key, bool),
     /// Show the progress of a started task, deriving the task base URL from the
     /// UPID's own remote so concurrent actions on different remotes can't clobber it.
     ShowTask(RemoteUpid),
@@ -341,14 +343,19 @@ impl LoadableComponent for GuestPanelComp {
                 self.set_task_base_url(format!("/pve/remotes/{}/tasks", upid.remote()).into());
                 ctx.link().show_task_progress(upid.to_string());
             }
-            Msg::GuestAction(action, key) => {
+            Msg::GuestAction(action, key, overrule_shutdown) => {
                 let Some(entry) = self.store.read().lookup_record(&key).cloned() else {
                     return false;
                 };
                 let link = ctx.link().clone();
                 ctx.link().spawn(async move {
                     match action
-                        .run(&entry.remote, entry.node(), entry.guest_info())
+                        .run(
+                            &entry.remote,
+                            entry.node(),
+                            entry.guest_info(),
+                            overrule_shutdown,
+                        )
                         .await
                     {
                         Ok(upid) => link.send_message(Msg::ShowTask(upid)),
@@ -511,28 +518,28 @@ impl LoadableComponent for GuestPanelComp {
     ) -> Option<Html> {
         match view_state {
             ViewState::Confirm(action, key, remote) => {
-                let label = self
-                    .store
-                    .read()
-                    .lookup_record(key)
+                let store = self.store.read();
+                let entry = store.lookup_record(key);
+                let label = entry
                     .map(|entry| render_resource_name(&entry.resource, false))
                     .unwrap_or_else(|| key.to_string());
-                let action = *action;
-                let key = key.clone();
-                Some(
-                    action
-                        .confirm_dialog(&label, remote)
-                        .on_close({
-                            let link = ctx.link().clone();
-                            move |confirm| {
-                                if confirm {
-                                    link.send_message(Msg::GuestAction(action, key.clone()));
-                                }
-                                link.change_view(None);
-                            }
-                        })
-                        .into(),
-                )
+                let mut dialog = ConfirmGuestAction::new(
+                    *action,
+                    label,
+                    remote.clone(),
+                    {
+                        let link = ctx.link().clone();
+                        let key = key.clone();
+                        move |(action, overrule)| {
+                            link.send_message(Msg::GuestAction(action, key.clone(), overrule))
+                        }
+                    },
+                    ctx.link().change_view_callback(|_| None),
+                );
+                if let Some(entry) = entry {
+                    dialog = dialog.ha_managed(is_ha_managed(&entry.resource.as_resource_view()));
+                }
+                Some(dialog.into())
             }
             ViewState::Migrate(remote, source_node, guest_info, name) => Some(
                 MigrateWindow::new(remote.clone(), *guest_info, name.clone())
@@ -687,9 +694,9 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
     };
 
     Row::new()
-        .gap(1)
         .class(JustifyContent::FlexEnd)
         .with_optional_child((!template).then(|| action_icon(PowerAction::Shutdown)))
+        .with_optional_child((!template).then(|| action_icon(PowerAction::Stop)))
         .with_optional_child((!template).then(|| action_icon(PowerAction::start_or_resume(&guest))))
         .with_child({
             // Templates keep their existing snapshots; listing is always useful.
