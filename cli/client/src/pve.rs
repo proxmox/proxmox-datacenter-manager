@@ -503,14 +503,24 @@ async fn shutdown_qemu(remote: String, node: Option<String>, vmid: u32) -> Resul
                 optional: true,
             },
             vmid: { schema: VMID_SCHEMA },
+            "overrule-shutdown": {
+                description: "Abort active shutdown tasks of the guest before stopping it. \
+                    Requires Proxmox VE 8.2 or newer, not applicable to guests managed by HA.",
+                optional: true,
+            },
         }
     }
 )]
 /// Stop a VM abruptly.
-async fn stop_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
+async fn stop_qemu(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    overrule_shutdown: Option<bool>,
+) -> Result<(), Error> {
     let client = client()?;
     let upid = client
-        .pve_qemu_stop(&remote, node.as_deref(), vmid, None)
+        .pve_qemu_stop(&remote, node.as_deref(), vmid, overrule_shutdown)
         .await?;
     wait_for_task(&client, upid).await
 }
@@ -905,14 +915,24 @@ async fn shutdown_lxc(remote: String, node: Option<String>, vmid: u32) -> Result
                 optional: true,
             },
             vmid: { schema: VMID_SCHEMA },
+            "overrule-shutdown": {
+                description: "Abort active shutdown tasks of the guest before stopping it. \
+                    Requires Proxmox VE 8.2 or newer, not applicable to guests managed by HA.",
+                optional: true,
+            },
         }
     }
 )]
 /// Stop a container abruptly.
-async fn stop_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
+async fn stop_lxc(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    overrule_shutdown: Option<bool>,
+) -> Result<(), Error> {
     let client = client()?;
     let upid = client
-        .pve_lxc_stop(&remote, node.as_deref(), vmid, None)
+        .pve_lxc_stop(&remote, node.as_deref(), vmid, overrule_shutdown)
         .await?;
     wait_for_task(&client, upid).await
 }
