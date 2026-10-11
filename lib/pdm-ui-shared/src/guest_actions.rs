@@ -11,6 +11,17 @@ pub enum PowerAction {
     Resume,
 }
 
+/// Why Proxmox VE does not accept a power action for a guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPossible<'a> {
+    /// Templates allow no power action.
+    Template,
+    /// Containers cannot be resumed.
+    Container,
+    /// The status of the guest does not allow the action.
+    Status(&'a str),
+}
+
 impl PowerAction {
     /// Returns the action of the start button of a guest: resume for a paused, suspended or
     /// prelaunch QEMU guest, and start for any other.
@@ -22,19 +33,44 @@ impl PowerAction {
         }
     }
 
+    /// Returns why Proxmox VE does not accept this action for the guest, or `None` if it does.
+    pub fn not_possible<'a>(self, guest: &ResourceView<'a>) -> Option<NotPossible<'a>> {
+        let Some((status, template)) = guest_status(guest) else {
+            return Some(NotPossible::Status(guest.status()));
+        };
+        let qemu_only = self == PowerAction::Resume;
+
+        if template {
+            Some(NotPossible::Template)
+        } else if qemu_only && !matches!(guest, ResourceView::PveQemu(_)) {
+            Some(NotPossible::Container)
+        } else if !self.possible_in_status(guest, status) {
+            Some(NotPossible::Status(status))
+        } else {
+            None
+        }
+    }
+
+    /// Returns whether this action applies to the guest in its status.
+    pub fn applies_to(self, guest: &ResourceView) -> bool {
+        self.not_possible(guest).is_none()
+    }
+
     /// Returns whether the state of the guest allows this action. Templates allow none.
     pub fn is_possible(self, guest: &ResourceView) -> bool {
-        let Some((status, template)) = guest_status(guest) else {
-            return false;
-        };
-        let is_live = matches!(status, "running" | "paused" | "prelaunch" | "suspended");
-        !template
-            && match self {
-                // a paused guest is still live and can be shut down
-                PowerAction::Shutdown => is_live,
-                PowerAction::Start => !is_live,
-                PowerAction::Resume => resumes_on_start(guest),
-            }
+        self.not_possible(guest).is_none()
+    }
+
+    fn possible_in_status(self, guest: &ResourceView, status: &str) -> bool {
+        match self {
+            // Proxmox VE refuses to shut down a paused, suspended or prelaunch QEMU guest
+            PowerAction::Shutdown => status == "running",
+            // A QEMU guest that powers off during a backup keeps its process until the backup ends,
+            // and starting it resumes the process. In all other states with a process, the guest
+            // cannot be started again.
+            PowerAction::Start => matches!(status, "stopped" | "unknown" | "shutdown"),
+            PowerAction::Resume => resumes_on_start(guest),
+        }
     }
 }
 

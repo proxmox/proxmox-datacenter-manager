@@ -451,3 +451,85 @@ impl LoadableComponent for PveRemoteComp {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::resource::{PveLxcResource, PveQemuResource};
+
+    use super::*;
+
+    fn qemu(status: &str, template: bool) -> PveResource {
+        PveResource::Qemu(PveQemuResource {
+            cpu: 0.0,
+            maxcpu: 1.0,
+            disk: 0,
+            maxdisk: 0,
+            ha_state: None,
+            id: "remote/test/guest/100".into(),
+            lock: None,
+            maxmem: 0,
+            mem: 0,
+            name: "vm".into(),
+            node: "node".into(),
+            pool: String::new(),
+            status: status.into(),
+            tags: Vec::new(),
+            template,
+            uptime: 0,
+            vmid: 100,
+        })
+    }
+
+    fn lxc(status: &str) -> PveResource {
+        PveResource::Lxc(PveLxcResource {
+            cpu: 0.0,
+            maxcpu: 1.0,
+            disk: 0,
+            maxdisk: 0,
+            ha_state: None,
+            id: "remote/test/guest/101".into(),
+            lock: None,
+            maxmem: 0,
+            mem: 0,
+            name: "ct".into(),
+            node: "node".into(),
+            pool: String::new(),
+            status: status.into(),
+            tags: Vec::new(),
+            template: false,
+            uptime: 0,
+            vmid: 101,
+        })
+    }
+
+    fn possible_actions(guest: &PveResource) -> Vec<&'static str> {
+        let guest = guest.as_resource_view();
+        [
+            (PowerAction::Start, "start"),
+            (PowerAction::Shutdown, "shutdown"),
+            (PowerAction::Resume, "resume"),
+        ]
+        .into_iter()
+        .filter_map(|(action, name)| action.is_possible(&guest).then_some(name))
+        .collect()
+    }
+
+    #[test]
+    fn actions_by_state() {
+        let cases = [
+            (qemu("running", false), vec!["shutdown"]),
+            (qemu("stopped", false), vec!["start"]),
+            (qemu("paused", false), vec!["resume"]),
+            (qemu("prelaunch", false), vec!["resume"]),
+            (qemu("guest-panicked", false), vec![]),
+            (qemu("shutdown", false), vec!["start"]),
+            (qemu("unknown", false), vec!["start"]),
+            (qemu("running", true), vec![]),
+            (lxc("running"), vec!["shutdown"]),
+            (lxc("stopped"), vec!["start"]),
+        ];
+        for (guest, expected) in cases {
+            assert_eq!(possible_actions(&guest), expected, "{guest:?}");
+        }
+    }
+}

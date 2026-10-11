@@ -182,13 +182,6 @@ pub fn resource_matches_filter(
     })
 }
 
-/// Returns whether a guest in the given status is "live", that is up in some
-/// form (running, paused, prelaunch or suspended) rather than stopped, so it
-/// can be shut down but not started.
-pub fn guest_is_live(status: &str) -> bool {
-    matches!(status, "running" | "paused" | "prelaunch" | "suspended")
-}
-
 /// Translated, human-readable label for a guest status token.
 pub fn guest_status_label(status: &str) -> String {
     match status {
