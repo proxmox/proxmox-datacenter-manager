@@ -509,7 +509,9 @@ async fn shutdown_qemu(remote: String, node: Option<String>, vmid: u32) -> Resul
 /// Stop a VM abruptly.
 async fn stop_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
     let client = client()?;
-    let upid = client.pve_qemu_stop(&remote, node.as_deref(), vmid).await?;
+    let upid = client
+        .pve_qemu_stop(&remote, node.as_deref(), vmid, None)
+        .await?;
     wait_for_task(&client, upid).await
 }
 
@@ -909,7 +911,9 @@ async fn shutdown_lxc(remote: String, node: Option<String>, vmid: u32) -> Result
 /// Stop a container abruptly.
 async fn stop_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
     let client = client()?;
-    let upid = client.pve_lxc_stop(&remote, node.as_deref(), vmid).await?;
+    let upid = client
+        .pve_lxc_stop(&remote, node.as_deref(), vmid, None)
+        .await?;
     wait_for_task(&client, upid).await
 }
 

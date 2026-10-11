@@ -790,6 +790,25 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.post(&path, &request).await?.expect_json()?.data)
     }
 
+    async fn pve_stop_guest(
+        &self,
+        remote: &str,
+        node: Option<&str>,
+        vmid: u32,
+        vmtype: &str,
+        overrule_shutdown: Option<bool>,
+    ) -> Result<RemoteUpid, Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/{vmtype}/{vmid}/stop");
+        let mut request = json!({});
+        if let Some(node) = node {
+            request["node"] = node.into();
+        }
+        if let Some(overrule_shutdown) = overrule_shutdown {
+            request["overrule-shutdown"] = overrule_shutdown.into();
+        }
+        Ok(self.0.post(&path, &request).await?.expect_json()?.data)
+    }
+
     pub async fn pve_qemu_start(
         &self,
         remote: &str,
@@ -810,13 +829,15 @@ impl<T: HttpApiClient> PdmClient<T> {
             .await
     }
 
+    /// Stop a VM immediately, with `overrule_shutdown` aborting its active shutdown tasks first.
     pub async fn pve_qemu_stop(
         &self,
         remote: &str,
         node: Option<&str>,
         vmid: u32,
+        overrule_shutdown: Option<bool>,
     ) -> Result<RemoteUpid, Error> {
-        self.pve_change_guest_status(remote, node, vmid, "qemu", "stop")
+        self.pve_stop_guest(remote, node, vmid, "qemu", overrule_shutdown)
             .await
     }
 
@@ -1105,13 +1126,16 @@ impl<T: HttpApiClient> PdmClient<T> {
             .await
     }
 
+    /// Stop a container immediately, with `overrule_shutdown` aborting its active shutdown tasks
+    /// first.
     pub async fn pve_lxc_stop(
         &self,
         remote: &str,
         node: Option<&str>,
         vmid: u32,
+        overrule_shutdown: Option<bool>,
     ) -> Result<RemoteUpid, Error> {
-        self.pve_change_guest_status(remote, node, vmid, "lxc", "stop")
+        self.pve_stop_guest(remote, node, vmid, "lxc", overrule_shutdown)
             .await
     }
 
