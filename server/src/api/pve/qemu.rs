@@ -289,6 +289,11 @@ pub async fn qemu_start(
                 optional: true,
             },
             vmid: { schema: VMID_SCHEMA },
+            "overrule-shutdown": {
+                description: "Abort active shutdown tasks of the guest before stopping it. Requires \
+                    Proxmox VE 8.2 or newer, not applicable to guests managed by HA.",
+                optional: true,
+            },
         },
     },
     returns: { type: RemoteUpid },
@@ -301,12 +306,17 @@ pub async fn qemu_stop(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    overrule_shutdown: Option<bool>,
 ) -> Result<RemoteUpid, Error> {
     let pve = connect_to_remote_by_id(&remote)?;
 
     let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
 
-    let upid = pve.stop_qemu_async(&node, vmid, Default::default()).await?;
+    let params = pve_api_types::StopQemu {
+        overrule_shutdown,
+        ..Default::default()
+    };
+    let upid = pve.stop_qemu_async(&node, vmid, params).await?;
 
     new_remote_upid(remote, upid).await
 }
