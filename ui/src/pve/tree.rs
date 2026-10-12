@@ -8,8 +8,8 @@ use yew::{
 };
 
 use proxmox_yew_comp::{
-    LoadableComponent, LoadableComponentContext, LoadableComponentMaster, LoadableComponentScope,
-    LoadableComponentScopeExt, LoadableComponentState,
+    AclContext, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
+    LoadableComponentScope, LoadableComponentScopeExt, LoadableComponentState,
 };
 use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent};
 use pwt::props::{ContainerBuilder, CssBorderBuilder, ExtractPrimaryKey, WidgetBuilder};
@@ -22,7 +22,7 @@ use pwt::widget::{
 use pwt::{prelude::*, widget::Button};
 
 use pdm_api_types::{
-    RemoteUpid,
+    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid,
     resource::{AsResourceView, PveNodeResource, PveResource, ResourceView},
 };
 use pdm_search::SearchTerm;
@@ -36,7 +36,8 @@ use crate::{
 };
 
 use super::{
-    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, is_ha_managed, utils,
+    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, check_guest_privs,
+    is_ha_managed, utils,
 };
 
 #[derive(Clone, PartialEq)]
@@ -121,6 +122,7 @@ pub enum Msg {
     GuestAction(PowerAction, String, bool), //ID
     KeySelected(Option<Key>),
     RouteChanged(String),
+    UpdateAcl(AclContext),
 }
 
 pub struct PveTreeComp {
@@ -132,6 +134,8 @@ pub struct PveTreeComp {
     _nav_handle: ContextHandle<NavigationContext>,
     view_selection: Selection,
     pending_key: Option<Key>,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 fn route_key(remote: &str, path: &str) -> Key {
@@ -287,6 +291,11 @@ impl LoadableComponent for PveTreeComp {
         let mut state = LoadableComponentState::new();
         state.set_task_base_url(get_base_url(&ctx.props().remote));
 
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+
         Self {
             state,
             columns: columns(
@@ -294,6 +303,7 @@ impl LoadableComponent for PveTreeComp {
                 store.clone(),
                 ctx.props().remote.clone(),
                 ctx.props().loading,
+                acl_context.clone(),
             ),
             loaded: false,
             store,
@@ -301,6 +311,8 @@ impl LoadableComponent for PveTreeComp {
             _nav_handle,
             view_selection,
             pending_key,
+            acl_context,
+            _acl_context_handle,
         }
     }
 
@@ -381,6 +393,16 @@ impl LoadableComponent for PveTreeComp {
                     self.pending_key = Some(key);
                 }
             }
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
+                self.columns = columns(
+                    ctx.link().clone(),
+                    self.store.clone(),
+                    remote.clone(),
+                    ctx.props().loading,
+                    self.acl_context.clone(),
+                );
+            }
             Msg::Filter(text) => {
                 self.filter = text;
                 // all terms must match, like in the guest list
@@ -435,6 +457,7 @@ impl LoadableComponent for PveTreeComp {
             self.store.clone(),
             props.remote.clone(),
             props.loading,
+            self.acl_context.clone(),
         );
 
         true
@@ -575,6 +598,7 @@ fn columns(
     store: TreeStore<PveTreeNode>,
     remote: String,
     loading: bool,
+    acl: AclContext,
 ) -> Rc<Vec<DataTableHeader<PveTreeNode>>> {
     let loading = match store.read().root() {
         Some(root) => loading && root.children_count() == 0,
@@ -650,10 +674,16 @@ fn columns(
                     }
                     _ => None,
                 };
+                let may = |privs| {
+                    guest_info
+                        .is_some_and(|(info, _)| check_guest_privs(&acl, &remote, info.vmid, privs))
+                };
+                let may_manage = may(PRIV_RESOURCE_MANAGE);
+                let may_migrate = may(PRIV_RESOURCE_MIGRATE);
                 let action_icon = |action: PowerAction, guest: &ResourceView| {
                     let id = id.to_string();
                     let link = link.clone();
-                    action.icon(action.is_possible(guest), move |_| {
+                    action.icon(may_manage && action.is_possible(guest), move |_| {
                         link.change_view(Some(ViewState::Confirm(action, id.clone())))
                     })
                 };
@@ -686,6 +716,7 @@ fn columns(
                         Some(
                             Tooltip::new(
                                 ActionIcon::new("fa fa-fw fa-paper-plane-o")
+                                    .disabled(!may_migrate)
                                     .aria_label(tr!("Migrate"))
                                     .on_activate({
                                         let link = link.clone();

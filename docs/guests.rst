@@ -119,3 +119,13 @@ The guest list shows the resources the user may audit, and every action is
 carried out against the backing remote, where the remote's own privileges
 apply. An operator therefore needs the appropriate permission on the target
 guest's remote for an action to succeed.
+
+Actions on a guest require the following privileges on ``/resource/{remote}/guest/{vmid}``
+unless noted otherwise:
+
+* **Power actions**: ``Resource.Manage`` on the guest.
+* **Migration**: ``Resource.Migrate`` on the guest (and on the target remote for
+  cross-remote migrations).
+
+The guest list disable actions for which you lack the required
+privilege on the guest.

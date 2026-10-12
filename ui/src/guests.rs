@@ -20,8 +20,8 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use proxmox_human_byte::HumanByte;
 use proxmox_yew_comp::utils::format_duration_human;
 use proxmox_yew_comp::{
-    LoadableComponent, LoadableComponentContext, LoadableComponentMaster, LoadableComponentScope,
-    LoadableComponentScopeExt, LoadableComponentState, rrd_value_renderer,
+    AclContext, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
+    LoadableComponentScope, LoadableComponentScopeExt, LoadableComponentState, rrd_value_renderer,
 };
 
 use pwt::css::{AlignItems, ColorScheme, FlexFit, JustifyContent};
@@ -37,15 +37,16 @@ use pwt::widget::{
     ActionIcon, Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip, Trigger,
 };
 
-use pdm_api_types::RemoteUpid;
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
+use pdm_api_types::{PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid};
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{
     guest_status_label, render_guest_lock, render_guest_tags, resource_matches_filter,
 };
 use crate::pve::{
-    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, is_ha_managed,
+    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, check_guest_privs,
+    is_ha_managed,
 };
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
@@ -237,6 +238,7 @@ pub enum Msg {
     /// Show the progress of a started task, deriving the task base URL from the
     /// UPID's own remote so concurrent actions on different remotes can't clobber it.
     ShowTask(RemoteUpid),
+    UpdateAcl(AclContext),
 }
 
 #[doc(hidden)]
@@ -257,6 +259,7 @@ pub struct GuestPanelComp {
     remote_count: usize,
     /// Remotes that could not be queried, surfaced as a non-blocking banner.
     failed_remotes: Vec<String>,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 pwt::impl_deref_mut_property!(GuestPanelComp, state, LoadableComponentState<ViewState>);
@@ -297,18 +300,24 @@ impl LoadableComponent for GuestPanelComp {
         // root stays hidden so the remote groups are the top-level rows
         let tree_store = TreeStore::new().view_root(false);
 
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+
         Self {
             state: LoadableComponentState::new(),
             store: Store::with_extract_key(|entry: &GuestEntry| entry.key()),
-            tree_columns: tree_columns(ctx.link().clone(), tree_store.clone()),
+            tree_columns: tree_columns(ctx.link().clone(), tree_store.clone(), acl_context.clone()),
             tree_store,
-            flat_columns: flat_columns(ctx.link().clone()),
+            flat_columns: flat_columns(ctx.link().clone(), acl_context),
             selection: Selection::new(),
             filter: String::new(),
             view_mode: PersistentState::new(StorageLocation::local("VirtualGuestsViewMode")),
             tree_built: false,
             remote_count: 0,
             failed_remotes: Vec::new(),
+            _acl_context_handle,
         }
     }
 
@@ -362,6 +371,11 @@ impl LoadableComponent for GuestPanelComp {
                     self.tree_store.write().update_root_tree(tree);
                     self.tree_built = true;
                 }
+            }
+            Msg::UpdateAcl(acl_context) => {
+                let link = ctx.link().clone();
+                self.flat_columns = flat_columns(link.clone(), acl_context.clone());
+                self.tree_columns = tree_columns(link, self.tree_store.clone(), acl_context);
             }
             Msg::ShowTask(upid) => {
                 // derive the base URL from the UPID's own remote, so an action on
@@ -720,7 +734,11 @@ fn uptime_html(entry: &GuestEntry) -> Html {
     }
 }
 
-fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEntry) -> Html {
+fn guest_actions(
+    link: &LoadableComponentScope<GuestPanelComp>,
+    acl: &AclContext,
+    entry: &GuestEntry,
+) -> Html {
     let key = entry.key();
     let guest = entry.resource.as_resource_view();
     let template = entry.template();
@@ -728,12 +746,14 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
     let node = entry.node().to_string();
     let local_id = entry.resource.id();
     let guest_info = entry.guest_info();
+    let may_manage = check_guest_privs(acl, &remote, guest_info.vmid, PRIV_RESOURCE_MANAGE);
+    let may_migrate = check_guest_privs(acl, &remote, guest_info.vmid, PRIV_RESOURCE_MIGRATE);
 
     let action_icon = |action: PowerAction| {
         let link = link.clone();
         let key = key.clone();
         let remote = remote.clone();
-        action.icon(action.is_possible(&guest), move |_| {
+        action.icon(may_manage && action.is_possible(&guest), move |_| {
             link.change_view(Some(ViewState::Confirm(
                 action,
                 key.clone(),
@@ -773,6 +793,7 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
             let name = entry.resource.name().to_string();
             Tooltip::new(
                 ActionIcon::new("fa fa-fw fa-paper-plane-o")
+                    .disabled(!may_migrate)
                     .aria_label(tr!("Migrate"))
                     .on_activate({
                         let link = link.clone();
@@ -809,6 +830,7 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
 
 fn flat_columns(
     link: LoadableComponentScope<GuestPanelComp>,
+    acl: AclContext,
 ) -> Rc<Vec<DataTableHeader<GuestEntry>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Name"))
@@ -877,7 +899,7 @@ fn flat_columns(
             .into(),
         DataTableColumn::new(tr!("Actions"))
             .width("210px")
-            .render(move |entry: &GuestEntry| guest_actions(&link, entry))
+            .render(move |entry: &GuestEntry| guest_actions(&link, &acl, entry))
             .into(),
     ])
 }
@@ -885,6 +907,7 @@ fn flat_columns(
 fn tree_columns(
     link: LoadableComponentScope<GuestPanelComp>,
     store: TreeStore<GuestTreeNode>,
+    acl: AclContext,
 ) -> Rc<Vec<DataTableHeader<GuestTreeNode>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Name"))
@@ -988,7 +1011,7 @@ fn tree_columns(
         DataTableColumn::new(tr!("Actions"))
             .width("210px")
             .render(move |node: &GuestTreeNode| match node {
-                GuestTreeNode::Guest(entry) => guest_actions(&link, entry),
+                GuestTreeNode::Guest(entry) => guest_actions(&link, &acl, entry),
                 _ => html! {},
             })
             .into(),

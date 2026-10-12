@@ -20,7 +20,7 @@ use pwt::widget::{
 };
 
 use proxmox_yew_comp::{
-    LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
+    AclContext, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
     LoadableComponentScopeExt, LoadableComponentState,
 };
 
@@ -275,6 +275,12 @@ fn confirm_guest_action(props: &ConfirmGuestAction) -> Html {
             }
         })
         .into()
+}
+
+/// Returns whether the user has the privileges on the guest `vmid` of `remote`, where the guest
+/// API calls check them.
+pub fn check_guest_privs(acl: &AclContext, remote: &str, vmid: u32, privs: u64) -> bool {
+    acl.check_privs(&["resource", remote, "guest", &vmid.to_string()], privs)
 }
 
 #[derive(PartialEq, Clone, Copy, Serialize, Deserialize)]
