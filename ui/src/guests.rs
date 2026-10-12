@@ -469,7 +469,30 @@ impl LoadableComponent for GuestPanelComp {
                     .class(AlignItems::Center)
                     .with_child(Container::from_tag("i").class("pwt-loading-icon")),
             );
-        } else if visible == 0 {
+            return column.into();
+        }
+
+        // the table stays in place while it shows nothing, so that it keeps its sort order and
+        // column layout
+        let display = (visible == 0).then_some("none");
+        let table: Html = match *self.view_mode {
+            ViewMode::Flat => DataTable::new(self.flat_columns.clone(), self.store.clone())
+                .selection(self.selection.clone())
+                .striped(true)
+                .hover(true)
+                .class(FlexFit)
+                .style("display", display)
+                .into(),
+            ViewMode::Tree => DataTable::new(self.tree_columns.clone(), self.tree_store.clone())
+                .selection(self.selection.clone())
+                .hover(true)
+                .class(FlexFit)
+                .style("display", display)
+                .into(),
+        };
+        column.add_child(table);
+
+        if visible == 0 {
             // DataTable has no placeholder in this toolkit version, so render an
             // explicit, centered empty state that tells the three cases apart.
             let state = if self.remote_count == 0 {
@@ -492,23 +515,6 @@ impl LoadableComponent for GuestPanelComp {
                 )
             };
             column.add_child(state);
-        } else {
-            let table: Html = match *self.view_mode {
-                ViewMode::Flat => DataTable::new(self.flat_columns.clone(), self.store.clone())
-                    .selection(self.selection.clone())
-                    .striped(true)
-                    .hover(true)
-                    .class(FlexFit)
-                    .into(),
-                ViewMode::Tree => {
-                    DataTable::new(self.tree_columns.clone(), self.tree_store.clone())
-                        .selection(self.selection.clone())
-                        .hover(true)
-                        .class(FlexFit)
-                        .into()
-                }
-            };
-            column.add_child(table);
         }
         column.into()
     }
