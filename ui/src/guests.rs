@@ -155,6 +155,31 @@ impl GuestEntry {
         }
     }
 
+    /// The used and total size of the root disk, if known; Proxmox VE reports no usage for
+    /// virtual machines and stopped containers.
+    fn disk_usage(&self) -> Option<(u64, u64)> {
+        match &self.resource {
+            Resource::PveLxc(r) if r.status == "running" && r.maxdisk > 0 => {
+                Some((r.disk, r.maxdisk))
+            }
+            _ => None,
+        }
+    }
+
+    /// The HA state, empty if the guest is not managed by HA.
+    fn ha_state(&self) -> &str {
+        match &self.resource {
+            Resource::PveQemu(r) => r.ha_state.as_deref().unwrap_or_default(),
+            Resource::PveLxc(r) => r.ha_state.as_deref().unwrap_or_default(),
+            _ => "",
+        }
+    }
+
+    /// The pool, empty if the guest is in none.
+    fn pool(&self) -> &str {
+        self.resource.as_resource_view().pool().unwrap_or_default()
+    }
+
     fn tags(&self) -> &[String] {
         match &self.resource {
             Resource::PveQemu(r) => &r.tags,
@@ -677,6 +702,15 @@ fn mem_html(entry: &GuestEntry) -> Html {
     .into()
 }
 
+fn disk_html(entry: &GuestEntry) -> Html {
+    match entry.disk_usage() {
+        Some((used, total)) => {
+            tr!("{0} of {1}", HumanByte::from(used), HumanByte::from(total)).into()
+        }
+        None => html! {},
+    }
+}
+
 fn uptime_html(entry: &GuestEntry) -> Html {
     let uptime = entry.uptime();
     if uptime == 0 {
@@ -793,6 +827,11 @@ fn flat_columns(
                 (a.template(), a.resource.status()).cmp(&(b.template(), b.resource.status()))
             })
             .into(),
+        DataTableColumn::new(tr!("HA State"))
+            .width("100px")
+            .hidden(true)
+            .get_property(|entry: &GuestEntry| entry.ha_state())
+            .into(),
         DataTableColumn::new(tr!("Remote"))
             .width("minmax(80px, 140px)")
             .get_property(|entry: &GuestEntry| entry.remote.as_str())
@@ -805,6 +844,11 @@ fn flat_columns(
         DataTableColumn::new(tr!("Node"))
             .width("minmax(80px, 140px)")
             .get_property(|entry: &GuestEntry| entry.node())
+            .into(),
+        DataTableColumn::new(tr!("Pool"))
+            .width("minmax(80px, 140px)")
+            .hidden(true)
+            .get_property(|entry: &GuestEntry| entry.pool())
             .into(),
         DataTableColumn::new(tr!("Tags"))
             .width("minmax(80px, 1fr)")
@@ -819,6 +863,12 @@ fn flat_columns(
             .width("minmax(150px, 185px)")
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.mem().cmp(&b.mem()))
             .render(|entry: &GuestEntry| mem_html(entry))
+            .into(),
+        DataTableColumn::new(tr!("Disk Usage"))
+            .width("minmax(150px, 185px)")
+            .hidden(true)
+            .sorter(|a: &GuestEntry, b: &GuestEntry| a.disk_usage().cmp(&b.disk_usage()))
+            .render(|entry: &GuestEntry| disk_html(entry))
             .into(),
         DataTableColumn::new(tr!("Uptime"))
             .width("minmax(100px, 125px)")
@@ -862,10 +912,26 @@ fn tree_columns(
                 _ => html! {},
             })
             .into(),
+        DataTableColumn::new(tr!("HA State"))
+            .width("100px")
+            .hidden(true)
+            .render(|node: &GuestTreeNode| match node {
+                GuestTreeNode::Guest(entry) => html! { {entry.ha_state()} },
+                _ => html! {},
+            })
+            .into(),
         DataTableColumn::new(tr!("Node"))
             .width("minmax(80px, 140px)")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => html! { {entry.node()} },
+                _ => html! {},
+            })
+            .into(),
+        DataTableColumn::new(tr!("Pool"))
+            .width("minmax(80px, 140px)")
+            .hidden(true)
+            .render(|node: &GuestTreeNode| match node {
+                GuestTreeNode::Guest(entry) => html! { {entry.pool()} },
                 _ => html! {},
             })
             .into(),
@@ -895,6 +961,20 @@ fn tree_columns(
             })
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => mem_html(entry),
+                _ => html! {},
+            })
+            .into(),
+        DataTableColumn::new(tr!("Disk Usage"))
+            .width("minmax(150px, 185px)")
+            .hidden(true)
+            .sorter(|a: &GuestTreeNode, b: &GuestTreeNode| match (a, b) {
+                (GuestTreeNode::Guest(a), GuestTreeNode::Guest(b)) => {
+                    a.disk_usage().cmp(&b.disk_usage())
+                }
+                _ => std::cmp::Ordering::Equal,
+            })
+            .render(|node: &GuestTreeNode| match node {
+                GuestTreeNode::Guest(entry) => disk_html(entry),
                 _ => html! {},
             })
             .into(),

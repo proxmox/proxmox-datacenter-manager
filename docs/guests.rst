@@ -31,6 +31,10 @@ A toggle in the toolbar switches between two presentations of the same data:
   its guest count. The columns are the same except that the remote is implied by
   the group, so it is not repeated per row.
 
+Further columns for the HA state, the pool, and the disk usage can be shown
+through the "Columns" entry in the menu of any column header. Proxmox VE reports
+the disk usage only for running containers.
+
 Filtering
 ---------
 
