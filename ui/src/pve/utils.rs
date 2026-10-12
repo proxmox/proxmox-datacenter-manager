@@ -16,7 +16,7 @@ use pwt::{
     css::{AlignItems, FlexFit, JustifyContent, Opacity},
     props::{ContainerBuilder, WidgetBuilder, WidgetStyleBuilder},
     tr,
-    widget::{Container, Fa, Row},
+    widget::{Badge, Container, Fa, Row},
 };
 use yew::Html;
 
@@ -180,6 +180,13 @@ pub fn resource_matches_filter(
             || resource.node().is_some_and(contains)
             || resource.tags().iter().any(|tag| contains(tag))
     })
+}
+
+/// Returns a badge for the config lock of a guest
+pub fn render_guest_lock(lock: &str) -> Badge {
+    Badge::new(lock.to_string())
+        .icon("lock")
+        .tip(tr!("Config locked ({0})", lock))
 }
 
 /// Translated, human-readable label for a guest status token.

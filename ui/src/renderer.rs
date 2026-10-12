@@ -9,7 +9,7 @@ use proxmox_human_byte::HumanByte;
 use pdm_api_types::resource::{AsResourceView, PveNodeHaState, ResourceView};
 
 use crate::pve;
-use crate::pve::utils::render_guest_tags;
+use crate::pve::utils::{render_guest_lock, render_guest_tags};
 
 pub fn render_resource_name(resource: impl AsResourceView, vmid_first: bool) -> String {
     match resource.as_resource_view() {
@@ -34,8 +34,12 @@ pub fn render_resource_extra_info(resource: impl AsResourceView) -> Option<Html>
             ),
             _ => None,
         },
-        ResourceView::PveQemu(q) if !q.tags.is_empty() => Some(render_guest_tags(&q.tags).into()),
-        ResourceView::PveLxc(l) if !l.tags.is_empty() => Some(render_guest_tags(&l.tags).into()),
+        guest @ (ResourceView::PveQemu(_) | ResourceView::PveLxc(_)) => {
+            let lock: Option<Html> = guest.lock().map(|lock| render_guest_lock(lock).into());
+            let tags = guest.tags();
+            let tags: Option<Html> = (!tags.is_empty()).then(|| render_guest_tags(tags).into());
+            (lock.is_some() || tags.is_some()).then(|| html! {<>{lock}{tags}</>})
+        }
         _ => None,
     }
 }

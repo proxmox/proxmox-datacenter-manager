@@ -79,6 +79,9 @@ enabled according to its current state:
 * **Open in PVE UI**: open the guest in the backing Proxmox VE web interface in
   a new tab.
 
+While a task such as a backup, migration, or snapshot holds the configuration
+lock of a guest, a badge with the lock shows next to its name.
+
 Snapshots
 ---------
 

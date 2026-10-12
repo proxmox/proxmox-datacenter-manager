@@ -41,7 +41,9 @@ use pdm_api_types::RemoteUpid;
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
 use pdm_search::SearchTerm;
 
-use crate::pve::utils::{guest_status_label, render_guest_tags, resource_matches_filter};
+use crate::pve::utils::{
+    guest_status_label, render_guest_lock, render_guest_tags, resource_matches_filter,
+};
 use crate::pve::{
     ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, is_ha_managed,
 };
@@ -637,6 +639,13 @@ fn guest_label(entry: &GuestEntry) -> Html {
     render_tree_column(
         render_status_icon(&entry.resource).into(),
         entry.resource.name().to_string(),
+    )
+    .with_optional_child(
+        entry
+            .resource
+            .as_resource_view()
+            .lock()
+            .map(render_guest_lock),
     )
     .into()
 }
