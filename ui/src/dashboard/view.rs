@@ -34,6 +34,7 @@ use crate::dashboard::{
     create_subscription_panel, create_task_summary_panel, create_top_entities_panel,
     load_running_migrations,
 };
+use crate::pve::blocked_reason;
 use crate::remotes::AddWizard;
 use crate::renderer::empty_state;
 use crate::widget::RedrawController;
@@ -988,10 +989,10 @@ impl Component for ViewComp {
                     )
                     .subscription_notice(props.view.is_some())
                     .layout_edit(props.view.is_some().then_some(self.layout_edit))
-                    .layout_edit_blocked(
-                        (props.view.is_some() && !may_edit_layout)
-                            .then(|| tr!("Requires the {0} privilege", "Resource.Modify")),
-                    )
+                    .layout_edit_blocked(blocked_reason(
+                        (!may_edit_layout).then_some("Resource.Modify"),
+                        None,
+                    ))
                     .on_edit(ctx.link().callback(Msg::Edit)),
                 ),
         );

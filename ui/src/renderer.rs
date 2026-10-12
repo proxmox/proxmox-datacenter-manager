@@ -172,3 +172,13 @@ pub(crate) fn empty_state(icon: &str, title: String, hint: String) -> Html {
         )
         .into()
 }
+
+/// One line per entry, for example for a rich tooltip or a dialog text. Strings that are direct
+/// children of a flex container would run together into one line.
+pub(crate) fn lines(lines: impl IntoIterator<Item = String>) -> Column {
+    Column::new().children(
+        lines
+            .into_iter()
+            .map(|line| Container::new().with_child(line).into()),
+    )
+}

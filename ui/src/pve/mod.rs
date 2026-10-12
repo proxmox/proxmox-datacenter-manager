@@ -29,12 +29,13 @@ use proxmox_client::Error;
 use pdm_api_types::{
     RemoteUpid,
     remote_updates::RemoteUpdateSummary,
-    resource::{AsResourceView, PveResource, ResourceType},
+    resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
 pub use pdm_ui_shared::guest_actions::{PowerAction, is_ha_managed};
 use proxmox_deb_version::Version;
 
 use crate::remotes::RemoteCertCheck;
+use crate::renderer::lines;
 use crate::{LoadResult, extract_package_version, get_deep_url, get_remote};
 
 pub mod lxc;
@@ -68,7 +69,12 @@ impl From<PveRemote> for VNode {
 /// Web interface helpers for [`PowerAction`].
 pub trait PowerActionExt {
     fn label(&self) -> String;
-    fn icon(&self, enabled: bool, on_activate: impl IntoEventCallback<yew::Event>) -> Tooltip;
+    fn icon(
+        &self,
+        guest: &ResourceView,
+        may_manage: bool,
+        on_activate: impl IntoEventCallback<yew::Event>,
+    ) -> Tooltip;
     #[allow(async_fn_in_trait)]
     async fn run(
         self,
@@ -89,22 +95,32 @@ impl PowerActionExt for PowerAction {
         }
     }
 
-    /// An icon that triggers this action, disabled unless `enabled`.
-    fn icon(&self, enabled: bool, on_activate: impl IntoEventCallback<yew::Event>) -> Tooltip {
+    /// An icon that triggers this action on the guest. It is disabled if the guest state does not
+    /// allow the action or the user may not manage the guest, and its tooltip then names a
+    /// missing privilege.
+    fn icon(
+        &self,
+        guest: &ResourceView,
+        may_manage: bool,
+        on_activate: impl IntoEventCallback<yew::Event>,
+    ) -> Tooltip {
         let (icon, scheme) = match self {
             PowerAction::Start => ("fa fa-fw fa-play", ColorScheme::Success),
             PowerAction::Shutdown => ("fa fa-fw fa-power-off", ColorScheme::Error),
             PowerAction::Stop => ("fa fa-fw fa-stop", ColorScheme::Error),
             PowerAction::Resume => ("fa fa-fw fa-play", ColorScheme::Warning),
         };
-        Tooltip::new(
+        let missing_privilege = (!may_manage).then_some("Resource.Manage");
+        let blocked = blocked_reason(missing_privilege, None);
+        let enabled = blocked.is_none() && self.is_possible(guest);
+        action_tooltip(
             ActionIcon::new(icon)
                 .disabled(!enabled)
                 .class(enabled.then_some(scheme))
-                .aria_label(self.label())
                 .on_activate(on_activate),
+            self.label(),
+            blocked,
         )
-        .tip(self.label())
     }
 
     /// Runs this action on the guest on `node` of `remote` and returns its task.
@@ -153,6 +169,25 @@ impl PowerActionExt for PowerAction {
     }
 }
 
+/// Returns why a guest action is blocked by something other than the guest state: a privilege the
+/// user lacks, or else a config lock of the guest.
+pub fn blocked_reason(missing_privilege: Option<&str>, lock: Option<&str>) -> Option<String> {
+    match (missing_privilege, lock) {
+        (Some(privilege), _) => Some(tr!("Requires the {0} privilege", privilege)),
+        (None, Some(lock)) => Some(tr!("Config locked ({0})", lock)),
+        (None, None) => None,
+    }
+}
+
+/// Wraps an action icon with its label as accessible name and tooltip, adding the reason to the
+/// tooltip if the action is blocked.
+pub fn action_tooltip(icon: ActionIcon, label: String, blocked: Option<String>) -> Tooltip {
+    let tooltip = Tooltip::new(icon.aria_label(label.clone()));
+    match blocked {
+        Some(reason) => tooltip.rich_tip(lines([label, reason])),
+        None => tooltip.tip(label),
+    }
+}
 /// A dialog to confirm a power action on a guest. For a stop, it offers to abort active shutdown
 /// tasks of the guest first, unless HA manages the guest.
 #[derive(Clone, PartialEq, Properties)]

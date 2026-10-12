@@ -47,8 +47,8 @@ use crate::pve::utils::{
     guest_status_label, render_guest_lock, render_guest_tags, resource_matches_filter,
 };
 use crate::pve::{
-    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, check_guest_privs,
-    is_ha_managed,
+    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
+    blocked_reason, check_guest_privs, is_ha_managed,
 };
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
@@ -769,7 +769,7 @@ fn guest_actions(
         let link = link.clone();
         let key = key.clone();
         let remote = remote.clone();
-        action.icon(may_manage && action.is_possible(&guest), move |_| {
+        action.icon(&guest, may_manage, move |_| {
             link.change_view(Some(ViewState::Confirm(
                 action,
                 key.clone(),
@@ -807,10 +807,10 @@ fn guest_actions(
             let remote = remote.clone();
             let node = node.clone();
             let name = entry.resource.name().to_string();
-            Tooltip::new(
+            let blocked = blocked_reason((!may_migrate).then_some("Resource.Migrate"), None);
+            action_tooltip(
                 ActionIcon::new("fa fa-fw fa-paper-plane-o")
-                    .disabled(!may_migrate)
-                    .aria_label(tr!("Migrate"))
+                    .disabled(blocked.is_some())
                     .on_activate({
                         let link = link.clone();
                         move |_| {
@@ -822,8 +822,9 @@ fn guest_actions(
                             )))
                         }
                     }),
+                tr!("Migrate"),
+                blocked,
             )
-            .tip(tr!("Migrate"))
         })
         .with_child(
             Tooltip::new(

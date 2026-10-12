@@ -36,8 +36,8 @@ use crate::{
 };
 
 use super::{
-    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, check_guest_privs,
-    is_ha_managed, utils,
+    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
+    blocked_reason, check_guest_privs, is_ha_managed, utils,
 };
 
 #[derive(Clone, PartialEq)]
@@ -683,7 +683,7 @@ fn columns(
                 let action_icon = |action: PowerAction, guest: &ResourceView| {
                     let id = id.to_string();
                     let link = link.clone();
-                    action.icon(may_manage && action.is_possible(guest), move |_| {
+                    action.icon(guest, may_manage, move |_| {
                         link.change_view(Some(ViewState::Confirm(action, id.clone())))
                     })
                 };
@@ -713,24 +713,24 @@ fn columns(
                             }
                             PveTreeNode::Root => String::new(),
                         };
-                        Some(
-                            Tooltip::new(
-                                ActionIcon::new("fa fa-fw fa-paper-plane-o")
-                                    .disabled(!may_migrate)
-                                    .aria_label(tr!("Migrate"))
-                                    .on_activate({
-                                        let link = link.clone();
-                                        move |_| {
-                                            link.change_view(Some(ViewState::MigrateWindow(
-                                                guest_info,
-                                                source_node.clone(),
-                                                name.clone(),
-                                            )))
-                                        }
-                                    }),
-                            )
-                            .tip(tr!("Migrate")),
-                        )
+                        let missing_privilege = (!may_migrate).then_some("Resource.Migrate");
+                        let blocked = blocked_reason(missing_privilege, None);
+                        Some(action_tooltip(
+                            ActionIcon::new("fa fa-fw fa-paper-plane-o")
+                                .disabled(blocked.is_some())
+                                .on_activate({
+                                    let link = link.clone();
+                                    move |_| {
+                                        link.change_view(Some(ViewState::MigrateWindow(
+                                            guest_info,
+                                            source_node.clone(),
+                                            name.clone(),
+                                        )))
+                                    }
+                                }),
+                            tr!("Migrate"),
+                            blocked,
+                        ))
                     }))
                     .with_child(
                         Tooltip::new(

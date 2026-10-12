@@ -84,7 +84,8 @@ enabled according to its current state:
   a new tab.
 
 While a task such as a backup, migration, or snapshot holds the configuration
-lock of a guest, a badge with the lock shows next to its name.
+lock of a guest, a badge with the lock shows next to its name. The tooltip of a
+disabled action names a missing privilege if one blocks it.
 
 Snapshots
 ---------

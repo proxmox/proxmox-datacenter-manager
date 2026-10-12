@@ -21,6 +21,7 @@ use pdm_api_types::subscription::PdmSubscriptionInfo;
 
 use crate::LoadResult;
 use crate::dashboard::view::{EditingMessage, LayoutEditState};
+use crate::pve::action_tooltip;
 
 #[widget(comp=PdmDashboardStatusRow)]
 #[derive(Properties, PartialEq, Clone)]
@@ -218,19 +219,18 @@ impl Component for PdmDashboardStatusRow {
             .with_optional_child(props.layout_edit.and_then(|state| {
                 (state != LayoutEditState::Editing).then_some({
                     let blocked = props.layout_edit_blocked.clone();
-                    let tip = blocked.clone().unwrap_or_else(|| tr!("Edit"));
-                    Tooltip::new(
+                    action_tooltip(
                         ActionIcon::new("fa fa-pencil")
                             .tabindex(0)
                             // a previous edit is still being loaded or saved
                             .disabled(state != LayoutEditState::Idle || blocked.is_some())
-                            .aria_label(tr!("Edit"))
                             .on_activate({
                                 ctx.link()
                                     .callback(move |_| Msg::Edit(EditingMessage::Start))
                             }),
+                        tr!("Edit"),
+                        blocked,
                     )
-                    .tip(tip)
                 })
             }))
             .with_optional_child(props.layout_edit.and_then(|state| {
