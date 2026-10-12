@@ -38,7 +38,9 @@ use pwt::widget::{
 };
 
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
-use pdm_api_types::{PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid};
+use pdm_api_types::{
+    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, RemoteUpid,
+};
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{
@@ -259,6 +261,7 @@ pub struct GuestPanelComp {
     remote_count: usize,
     /// Remotes that could not be queried, surfaced as a non-blocking banner.
     failed_remotes: Vec<String>,
+    acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
 }
 
@@ -310,13 +313,14 @@ impl LoadableComponent for GuestPanelComp {
             store: Store::with_extract_key(|entry: &GuestEntry| entry.key()),
             tree_columns: tree_columns(ctx.link().clone(), tree_store.clone(), acl_context.clone()),
             tree_store,
-            flat_columns: flat_columns(ctx.link().clone(), acl_context),
+            flat_columns: flat_columns(ctx.link().clone(), acl_context.clone()),
             selection: Selection::new(),
             filter: String::new(),
             view_mode: PersistentState::new(StorageLocation::local("VirtualGuestsViewMode")),
             tree_built: false,
             remote_count: 0,
             failed_remotes: Vec::new(),
+            acl_context,
             _acl_context_handle,
         }
     }
@@ -375,7 +379,9 @@ impl LoadableComponent for GuestPanelComp {
             Msg::UpdateAcl(acl_context) => {
                 let link = ctx.link().clone();
                 self.flat_columns = flat_columns(link.clone(), acl_context.clone());
-                self.tree_columns = tree_columns(link, self.tree_store.clone(), acl_context);
+                self.tree_columns =
+                    tree_columns(link, self.tree_store.clone(), acl_context.clone());
+                self.acl_context = acl_context;
             }
             Msg::ShowTask(upid) => {
                 // derive the base URL from the UPID's own remote, so an action on
@@ -535,11 +541,21 @@ impl LoadableComponent for GuestPanelComp {
             // DataTable has no placeholder in this toolkit version, so render an
             // explicit, centered empty state that tells the three cases apart.
             let state = if self.remote_count == 0 {
-                empty_state(
-                    "server",
-                    tr!("No remotes configured yet"),
-                    tr!("Add a Proxmox VE remote on the Configuration tab to see its guests here."),
-                )
+                // only the remotes the user may see count, so a user who may not add remotes
+                // could not act on a hint to add one
+                let hint = if self
+                    .acl_context
+                    .check_privs(&["resource"], PRIV_RESOURCE_MODIFY)
+                {
+                    tr!(
+                        "Add a Proxmox VE remote under Remotes > Configuration to see its guests here."
+                    )
+                } else {
+                    tr!(
+                        "Ask an administrator to add a Proxmox VE remote or to grant you access to one, or log in as a user who may add remotes."
+                    )
+                };
+                empty_state("server", tr!("No remotes available"), hint)
             } else if total == 0 {
                 empty_state(
                     "desktop",
