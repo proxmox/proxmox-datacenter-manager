@@ -207,8 +207,8 @@ itself provides different tabs to provide a unified view of your entire data cen
   :align: right
   :alt: The Firewall tab shows all firewall rules and options across a data center
 
-* **Configuration**: Shows a list of configured remotes and some basic information on them. It also
-  allows configuring new remotes.
+* **Configuration**: Shows a list of configured remotes with their connection status and version,
+  see :ref:`remote_status`. It also allows configuring new remotes.
 * **Tasks**: An overview of all tasks across the entire data center that can be filtered.
 * **Updates**: Allows managing updates and package versions for all remotes.
 * **Firewall**: Shows a list of configured firewall rules and settings for each Proxmox VE remote

@@ -27,6 +27,44 @@ This allows for introspection into the server fleet, providing a central overvie
 you to explore specific remotes or resources. Dashboards and RRD graphs visualize this data to
 assist in detecting trends, optimizing resource allocation, and planning future capacity.
 
+.. _remote_status:
+
+Remote Status
+-------------
+
+The list of remotes under "Remotes > Configuration" shows the connection status and the version of
+each remote next to its configuration. It is based on the data that Proxmox Datacenter Manager
+collects in the background, so the remotes are not contacted to show the list. The list refreshes
+every 30 seconds.
+
+* **Connection**: Whether Proxmox Datacenter Manager can collect metrics from the remote and reach
+  its configured endpoints. This differs from the status on the dashboard, which reflects problems
+  within the remote, like offline cluster nodes.
+
+  * ``OK``: The last metric collection succeeded and all endpoints are reachable.
+  * ``Degraded``: The last metric collection succeeded, but the last connection attempt to some of
+    the endpoints failed, for example because a cluster node is down. Requests use the other
+    endpoints.
+  * ``Failed``: The last metric collection failed, or none of the endpoints is reachable. The
+    endpoints of Proxmox VE remotes are checked about once a minute, so an unreachable remote shows
+    up before the next collection fails.
+  * ``Unknown``: No metrics have been collected from the remote yet.
+
+  The information icon next to the connection status opens its details: the check the status is
+  based on, the error of the last metric collection, the time of the last successful one, the
+  unreachable endpoints with their errors, and the version of each node. Their text can be
+  selected and copied.
+* **Version**: The installed version of Proxmox VE or Proxmox Backup Server, as found by the last
+  update check. Update checks run every six hours and when using "Refresh all" under "Remotes >
+  Updates". If the nodes of a cluster run different versions, the highest one is shown with an
+  information icon, which opens the same details with the version of each node.
+
+The column **Last Collection**, the time since metrics were last collected successfully, can be
+shown through the "Columns" entry in the menu of any column header.
+
+On the command line, ``proxmox-datacenter-manager-client remote status`` shows the same
+information.
+
 Proxmox VE Remote
 -----------------
 
