@@ -200,6 +200,14 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
+    /// Get the status of each remote, from the data that was last collected from it.
+    pub async fn remote_status(
+        &self,
+    ) -> Result<Vec<pdm_api_types::remotes::RemoteStatusSummary>, Error> {
+        let path = "/api2/extjs/remotes/status";
+        Ok(self.0.get(path).await?.expect_json()?.data)
+    }
+
     /// Re-probe a configured node's TLS certificate (ignoring the pinned fingerprint),
     /// so a rotated certificate can be detected and the stored fingerprint updated.
     pub async fn remote_probe_certificate(
