@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use http::Uri;
@@ -8,7 +9,8 @@ use proxmox_schema::{ApiStringFormat, ApiType, Schema, StringSchema, Updater, ap
 use proxmox_section_config::typed::ApiSectionDataEntry;
 use proxmox_section_config::{SectionConfig, SectionConfigPlugin};
 
-use crate::{Authid, HOST_OPTIONAL_PORT_FORMAT};
+use crate::resource::RemoteStatus;
+use crate::{Authid, HOST_OPTIONAL_PORT_FORMAT, RemoteMetricCollectionStatus};
 
 pub const REMOTE_ID_SCHEMA: Schema = StringSchema::new("Remote ID.")
     .format(&crate::PROXMOX_SAFE_ID_FORMAT)
@@ -281,4 +283,58 @@ pub enum TlsProbeOutcome {
 pub struct RemoteListEntry {
     /// An id for this entry.
     pub remote: String,
+}
+
+#[api(
+    properties: {
+        hostname: {
+            format: &HOST_OPTIONAL_PORT_FORMAT,
+        },
+    },
+)]
+/// A configured endpoint of a remote that could not be reached.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub struct UnreachableEndpoint {
+    /// The endpoint's hostname or address, as configured.
+    pub hostname: String,
+    /// The error of the last failed connection attempt.
+    pub error: String,
+}
+
+#[api(
+    properties: {
+        collection: {
+            type: RemoteMetricCollectionStatus,
+            flatten: true,
+        },
+        "unreachable-endpoints": {
+            type: Array,
+            optional: true,
+            items: { type: UnreachableEndpoint },
+        },
+        versions: {
+            type: Object,
+            properties: {},
+            additional_properties: true,
+            optional: true,
+        },
+    },
+)]
+/// The status of a remote, from the data that was last collected from it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub struct RemoteStatusSummary {
+    /// The connection status, from the last metric collection and the reachability of the
+    /// endpoints, not the health of the remote.
+    pub status: RemoteStatus,
+    /// Metric collection state (`remote`, `error`, `last-collection`).
+    #[serde(flatten)]
+    pub collection: RemoteMetricCollectionStatus,
+    /// Endpoints whose last connection attempt failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable_endpoints: Vec<UnreachableEndpoint>,
+    /// The product version of each node, as of the last update check.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub versions: BTreeMap<String, String>,
 }

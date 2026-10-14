@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use proxmox_schema::api;
 
 #[api]
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 /// Per-remote collection status.
 pub struct RemoteMetricCollectionStatus {

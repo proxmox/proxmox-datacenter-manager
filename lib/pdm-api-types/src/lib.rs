@@ -798,5 +798,15 @@ mod tests {
             "number-of-updates": 0, "last-refresh": 0, "status": "success",
         })));
         assert_schema_accepts(&subscription::RemoteNodeStatus::default());
+        assert_schema_accepts(&from_json::<remotes::RemoteStatusSummary>(json!({
+            "remote": "remote",
+            "status": resource::RemoteStatus::Unknown,
+        })));
+        assert_schema_accepts(&from_json::<remotes::RemoteStatusSummary>(json!({
+            "remote": "remote",
+            "status": resource::RemoteStatus::Good,
+            "last-collection": 1000,
+            "versions": { "node1": "9.0.1" },
+        })));
     }
 }

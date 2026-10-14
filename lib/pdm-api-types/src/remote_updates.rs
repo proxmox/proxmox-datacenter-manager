@@ -168,6 +168,21 @@ pub struct NodeUpdateSummary {
     pub repository_status: ProductRepositoryStatus,
 }
 
+impl NodeUpdateSummary {
+    /// Returns the installed product version (`pve-manager` or `proxmox-backup-server`) if
+    /// present and non-empty.
+    pub fn product_version(&self, remote_type: RemoteType) -> Option<&str> {
+        let package = match remote_type {
+            RemoteType::Pve => "pve-manager",
+            RemoteType::Pbs => "proxmox-backup-server",
+        };
+        self.versions
+            .iter()
+            .find(|entry| entry.package == package && !entry.version.is_empty())
+            .map(|entry| entry.version.as_str())
+    }
+}
+
 #[api(
     properties: {
         versions: {
