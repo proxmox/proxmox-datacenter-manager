@@ -47,6 +47,7 @@ use proxmox_yew_comp::{
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
+use crate::renderer::empty_state;
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
 /// Reload interval, so that the status and the time since the last collection stay current.
@@ -148,6 +149,8 @@ pub struct PbsRemoteConfigPanel {
     selection: Selection,
     remote_list_columns: Rc<Vec<DataTableHeader<RemoteEntry>>>,
     load_error: Option<String>,
+    /// Whether the list of remotes loaded once, so that an empty store means there are none.
+    loaded: bool,
     status_error: Option<String>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
@@ -205,6 +208,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             selection,
             remote_list_columns,
             load_error: None,
+            loaded: false,
             status_error: None,
             acl_context,
             _acl_context_handle,
@@ -248,6 +252,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 match remotes {
                     Ok(remotes) => {
                         self.load_error = None;
+                        self.loaded = true;
                         self.store.write().set_data(
                             remotes
                                 .into_iter()
@@ -373,7 +378,13 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     .map(|err| error_message(err).padding(2)),
             )
             .with_optional_child(status_error)
-            .with_child(
+            .with_child(if self.loaded && self.store.read().is_empty() {
+                let hint = crate::renderer::no_remotes_hint(
+                    &self.acl_context,
+                    tr!("Add a Proxmox VE or Proxmox Backup Server remote to list it here."),
+                );
+                empty_state("server", tr!("No remotes available"), hint)
+            } else {
                 DataTable::new(columns, self.store.clone())
                     .class(pwt::css::FlexFit)
                     .selection(self.selection.clone())
@@ -381,8 +392,9 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                         if may_edit_remote(&acl_context, &event.record_key) {
                             link.change_view(Some(ViewState::Edit));
                         }
-                    }),
-            )
+                    })
+                    .into()
+            })
             .into()
     }
 
