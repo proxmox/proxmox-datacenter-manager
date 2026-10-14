@@ -12,6 +12,7 @@ use pdm_api_types::remotes::{
     CREATE_TOKEN_SCHEMA, DeletableRemoteProperty, NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType,
     RemoteUpdater, TlsProbeOutcome,
 };
+use pdm_api_types::resource::RemoteStatus;
 
 use crate::{client, env};
 
@@ -34,6 +35,7 @@ pub fn cli() -> CommandLineInterface {
             "version",
             CliCommand::new(&API_METHOD_REMOTE_VERSION).arg_param(&["id"]),
         )
+        .insert("status", CliCommand::new(&API_METHOD_REMOTE_STATUS))
         .insert(
             "probe-certificate",
             CliCommand::new(&API_METHOD_PROBE_CERTIFICATE).arg_param(&["id", "node"]),
@@ -267,5 +269,62 @@ async fn remote_version(id: String) -> Result<(), Error> {
         &env().format_args.output_format.to_string(),
         &Default::default(),
     );
+    Ok(())
+}
+
+#[api]
+/// Show the status of each remote, from the data that was last collected from it.
+async fn remote_status() -> Result<(), Error> {
+    let entries = client()?.remote_status().await?;
+
+    let output_format = env().format_args.output_format;
+    if output_format != OutputFormat::Text {
+        format_and_print_result(&entries, &output_format.to_string());
+        return Ok(());
+    }
+
+    if entries.is_empty() {
+        println!("No remotes configured");
+        return Ok(());
+    }
+
+    for entry in entries {
+        let connection = match entry.status {
+            RemoteStatus::Good => "OK",
+            RemoteStatus::Warning => "degraded",
+            RemoteStatus::Error => "failed",
+            RemoteStatus::Unknown => "unknown",
+        };
+        println!("{}: connection {connection}", entry.collection.remote);
+
+        if let Some(error) = &entry.collection.error {
+            println!("    last metric collection failed: {error}");
+        }
+        for endpoint in &entry.unreachable_endpoints {
+            println!(
+                "    unreachable endpoint {}: {}",
+                endpoint.hostname, endpoint.error
+            );
+        }
+
+        let last_collection = match entry.collection.last_collection {
+            Some(time) => crate::time::format_epoch_lossy(time),
+            None => "never".to_string(),
+        };
+        println!("    last collection: {last_collection}");
+
+        let mut versions = entry.versions.iter();
+        if let Some((_, first)) = versions.next() {
+            if versions.all(|(_, version)| version == first) {
+                println!("    version: {first}");
+            } else {
+                println!("    versions:");
+                for (node, version) in &entry.versions {
+                    println!("        {node}: {version}");
+                }
+            }
+        }
+    }
+
     Ok(())
 }
