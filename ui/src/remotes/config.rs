@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -9,11 +10,14 @@ use proxmox_schema::property_string::PropertyString;
 use crate::remotes::RemoteCertCheck;
 use crate::remotes::edit_remote::EditRemote;
 use crate::remotes::remove_remote::RemoveRemote;
+use crate::remotes::{remote_status_display, updates};
 //use pwt::widget::form::{Field, FormContext, InputType};
 
-use pdm_api_types::remotes::Remote;
+use pdm_api_types::remotes::{Remote, RemoteStatusSummary};
+use pdm_api_types::resource::RemoteStatus;
 //use proxmox_schema::{property_string::PropertyString, ApiType};
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
+use proxmox_yew_comp::utils::{format_duration_human, render_epoch};
 
 //use pbs_api_types::CERT_FINGERPRINT_SHA256_SCHEMA;
 
@@ -27,21 +31,34 @@ use pwt::state::{Selection, Store};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
 //use pwt::widget::form::{delete_empty_values, Field, FormContext, InputType};
 use pwt::widget::{
-    Button, Column, Toolbar, Tooltip,
+    Button, Column, Fa, Row, Toolbar, Tooltip, error_message,
     menu::{Menu, MenuButton, MenuItem},
 };
 //use pwt::widget::InputPanel;
 
 //use proxmox_yew_comp::EditWindow;
 use proxmox_yew_comp::{
-    LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
+    LoadableComponent, LoadableComponentContext, LoadableComponentMaster, LoadableComponentScope,
     LoadableComponentScopeExt, LoadableComponentState,
 };
 
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
+use crate::compare_package_versions;
+use crate::widget::{DetailsSection, details_action, details_dialog};
+
+/// Reload interval, so that the status and the time since the last collection stay current.
+const RELOAD_INTERVAL_MS: u32 = 30_000;
+
 async fn load_remotes() -> Result<Vec<Remote>, Error> {
     proxmox_yew_comp::http_get("/remotes/remote", None).await
+}
+
+/// A configured remote with its status, if that could be loaded.
+#[derive(Clone, PartialEq)]
+struct RemoteEntry {
+    remote: Remote,
+    status: Option<RemoteStatusSummary>,
 }
 
 async fn delete_item(key: Key, delete_token: bool) -> Result<(), Error> {
@@ -109,17 +126,26 @@ pub enum ViewState {
     Edit,
     Remove,
     CheckCertificate,
+    /// The details of the connection to a remote.
+    Details(Key),
 }
 
 pub enum Msg {
     RemoveItem(bool),
+    /// The loaded remotes and their status.
+    Loaded(
+        Result<Vec<Remote>, String>,
+        Result<Vec<RemoteStatusSummary>, String>,
+    ),
 }
 
 pub struct PbsRemoteConfigPanel {
     state: LoadableComponentState<ViewState>,
-    store: Store<Remote>,
+    store: Store<RemoteEntry>,
     selection: Selection,
-    remote_list_columns: Rc<Vec<DataTableHeader<Remote>>>,
+    remote_list_columns: Rc<Vec<DataTableHeader<RemoteEntry>>>,
+    load_error: Option<String>,
+    status_error: Option<String>,
 }
 
 pwt::impl_deref_mut_property!(
@@ -135,31 +161,41 @@ impl LoadableComponent for PbsRemoteConfigPanel {
 
     fn load(
         &self,
-        _ctx: &LoadableComponentContext<Self>,
+        ctx: &LoadableComponentContext<Self>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
-        let store = self.store.clone();
+        let link = ctx.link().clone();
         Box::pin(async move {
-            let data = load_remotes().await?;
-            store.write().set_data(data);
+            let client = crate::pdm_client();
+            let (remotes, status) = futures::join!(load_remotes(), client.remote_status());
+            // Errors are shown inline, as a failed load would replace an open dialog.
+            link.send_message(Msg::Loaded(
+                remotes.map_err(|err| crate::error_text(&err)),
+                status.map_err(|err| crate::error_text(&err)),
+            ));
             Ok(())
         })
     }
 
     fn create(ctx: &LoadableComponentContext<Self>) -> Self {
-        let store = Store::with_extract_key(|record: &Remote| Key::from(record.id.clone()));
+        ctx.link().repeated_load(RELOAD_INTERVAL_MS);
+
+        let store =
+            Store::with_extract_key(|record: &RemoteEntry| Key::from(record.remote.id.clone()));
 
         let selection = Selection::new().on_select({
             let link = ctx.link().clone();
             move |_| link.send_redraw()
         });
 
-        let remote_list_columns = remote_list_columns();
+        let remote_list_columns = remote_list_columns(ctx.link().clone());
 
         Self {
             state: LoadableComponentState::new(),
             store,
             selection,
             remote_list_columns,
+            load_error: None,
+            status_error: None,
         }
     }
 
@@ -180,6 +216,39 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     })
                 }
                 false
+            }
+            Msg::Loaded(remotes, status) => {
+                // The configuration stays usable if the status cannot be loaded.
+                let mut status: HashMap<String, RemoteStatusSummary> = match status {
+                    Ok(status) => {
+                        self.status_error = None;
+                        status
+                            .into_iter()
+                            .map(|status| (status.collection.remote.clone(), status))
+                            .collect()
+                    }
+                    Err(err) => {
+                        self.status_error = Some(err);
+                        HashMap::new()
+                    }
+                };
+
+                match remotes {
+                    Ok(remotes) => {
+                        self.load_error = None;
+                        self.store.write().set_data(
+                            remotes
+                                .into_iter()
+                                .map(|remote| RemoteEntry {
+                                    status: status.remove(&remote.id),
+                                    remote,
+                                })
+                                .collect(),
+                        );
+                    }
+                    Err(err) => self.load_error = Some(err),
+                }
+                true
             }
         }
     }
@@ -240,12 +309,26 @@ impl LoadableComponent for PbsRemoteConfigPanel {
     fn main_view(&self, ctx: &LoadableComponentContext<Self>) -> Html {
         let columns = Rc::clone(&self.remote_list_columns);
         let link = ctx.link().clone();
-        DataTable::new(columns, self.store.clone())
+        let status_error = self.status_error.as_ref().map(|err| {
+            error_message(&tr!("Could not load the status of the remotes: {0}", err)).padding(2)
+        });
+
+        Column::new()
             .class(pwt::css::FlexFit)
-            .selection(self.selection.clone())
-            .on_row_dblclick(move |_: &mut _| {
-                link.change_view(Some(ViewState::Edit));
-            })
+            .with_optional_child(
+                self.load_error
+                    .as_deref()
+                    .map(|err| error_message(err).padding(2)),
+            )
+            .with_optional_child(status_error)
+            .with_child(
+                DataTable::new(columns, self.store.clone())
+                    .class(pwt::css::FlexFit)
+                    .selection(self.selection.clone())
+                    .on_row_dblclick(move |_: &mut _| {
+                        link.change_view(Some(ViewState::Edit));
+                    }),
+            )
             .into()
     }
 
@@ -265,16 +348,23 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .selected_key()
                 .map(|key| self.create_remove_remote_dialog(ctx, key)),
             ViewState::CheckCertificate => self.selection.selected_key().and_then(|key| {
-                self.store
-                    .read()
-                    .lookup_record(&key)
-                    .cloned()
-                    .map(|remote| {
-                        RemoteCertCheck::new(remote)
-                            .on_close(ctx.link().change_view_callback(|_| None))
-                            .into()
-                    })
+                self.store.read().lookup_record(&key).cloned().map(|entry| {
+                    RemoteCertCheck::new(entry.remote)
+                        .on_close(ctx.link().change_view_callback(|_| None))
+                        .into()
+                })
             }),
+            ViewState::Details(key) => {
+                let store = self.store.read();
+                let entry = store.lookup_record(key)?;
+                let status = entry.status.as_ref()?;
+                let dialog = details_dialog(
+                    tr!("Remote {0}", key.to_string()),
+                    &status_details(status, entry.remote.nodes.len() == 1),
+                    ctx.link().change_view_callback(|_| None),
+                );
+                Some(dialog.into())
+            }
         }
     }
 }
@@ -357,39 +447,95 @@ impl From<RemoteConfigPanel> for VNode {
     }
 }
 
-fn remote_list_columns() -> Rc<Vec<DataTableHeader<Remote>>> {
+fn remote_list_columns(
+    link: LoadableComponentScope<PbsRemoteConfigPanel>,
+) -> Rc<Vec<DataTableHeader<RemoteEntry>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Remote ID"))
             .width("200px")
-            .render(|item: &Remote| {
+            .render(|item: &RemoteEntry| {
                 html! {
-                    &item.id
+                    &item.remote.id
                 }
             })
-            .sorter(|a: &Remote, b: &Remote| a.id.cmp(&b.id))
+            .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.id.cmp(&b.remote.id))
             .sort_order(true)
             .into(),
         DataTableColumn::new(tr!("Type"))
             .width("60px")
-            .render(|item: &Remote| {
+            .render(|item: &RemoteEntry| {
                 html! {
-                    &item.ty
+                    &item.remote.ty
                 }
             })
-            .sorter(|a: &Remote, b: &Remote| a.ty.cmp(&b.ty))
+            .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.ty.cmp(&b.remote.ty))
+            .into(),
+        DataTableColumn::new(tr!("Connection"))
+            .width("140px")
+            .render({
+                let link = link.clone();
+                move |item: &RemoteEntry| match &item.status {
+                    Some(status) => {
+                        let key = Key::from(item.remote.id.clone());
+                        let on_details = link
+                            .change_view_callback(move |_| Some(ViewState::Details(key.clone())));
+                        render_status(status, on_details)
+                    }
+                    None => html! {},
+                }
+            })
+            .sorter(|a: &RemoteEntry, b: &RemoteEntry| status_severity(a).cmp(&status_severity(b)))
+            .into(),
+        DataTableColumn::new(tr!("Version"))
+            .width("110px")
+            .render({
+                let link = link.clone();
+                move |item: &RemoteEntry| match &item.status {
+                    Some(status) => {
+                        let key = Key::from(item.remote.id.clone());
+                        let on_details = link
+                            .change_view_callback(move |_| Some(ViewState::Details(key.clone())));
+                        render_versions(status, on_details)
+                    }
+                    None => html! {},
+                }
+            })
+            .sorter(
+                |a: &RemoteEntry, b: &RemoteEntry| match (entry_version(a), entry_version(b)) {
+                    (Some(a), Some(b)) => compare_package_versions(a, b),
+                    (a, b) => a.is_some().cmp(&b.is_some()),
+                },
+            )
+            .into(),
+        DataTableColumn::new(tr!("Last Collection"))
+            .width("140px")
+            .hidden(true)
+            .render(|item: &RemoteEntry| match &item.status {
+                Some(status) => render_last_collection(status),
+                None => html! {},
+            })
+            .sorter(|a: &RemoteEntry, b: &RemoteEntry| {
+                let last_collection = |item: &RemoteEntry| {
+                    item.status
+                        .as_ref()
+                        .and_then(|s| s.collection.last_collection)
+                };
+                last_collection(a).cmp(&last_collection(b))
+            })
             .into(),
         DataTableColumn::new(tr!("AuthId"))
             .width("minmax(200px, 1fr)")
-            .render(|item: &Remote| {
+            .render(|item: &RemoteEntry| {
                 html! {
-                    &item.authid
+                    &item.remote.authid
                 }
             })
-            .sorter(|a: &Remote, b: &Remote| a.authid.cmp(&b.authid))
+            .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.authid.cmp(&b.remote.authid))
             .into(),
         DataTableColumn::new(tr!("Nodes"))
             .flex(2)
-            .render(|item: &Remote| {
+            .render(|item: &RemoteEntry| {
+                let item = &item.remote;
                 if item.nodes.is_empty() {
                     html! {tr!("None")}
                 } else {
@@ -437,4 +583,238 @@ fn remote_list_columns() -> Rc<Vec<DataTableHeader<Remote>>> {
             .into()
             */
     ])
+}
+
+fn render_status(status: &RemoteStatusSummary, on_details: Callback<()>) -> Html {
+    let (icon, text) = remote_status_display(&status.status);
+
+    Row::new()
+        .gap(2)
+        .class(pwt::css::AlignItems::Center)
+        .with_child(Fa::from(icon))
+        .with_child(text)
+        .with_child(details_action(tr!("Details"), None, on_details))
+        .into()
+}
+
+/// The details of the connection to a remote: the checks its status is based on, as the dashboard
+/// derives a status of its own, and the version of each node.
+fn status_details(status: &RemoteStatusSummary, single_endpoint: bool) -> Vec<DetailsSection> {
+    let result = match (&status.status, &status.collection.error) {
+        (_, Some(_)) => tr!("The last metric collection failed."),
+        (RemoteStatus::Good, None) => {
+            tr!("The last metric collection succeeded and all endpoints are reachable.")
+        }
+        (RemoteStatus::Warning, None) => {
+            tr!("The last metric collection succeeded, but some endpoints are unreachable.")
+        }
+        (RemoteStatus::Error, None) => tr!("No endpoint is reachable."),
+        (RemoteStatus::Unknown, None) => {
+            tr!("No metrics have been collected from this remote yet.")
+        }
+    };
+    let last_collection = match status.collection.last_collection {
+        Some(time) => {
+            let age = (proxmox_time::epoch_i64() - time).max(0);
+            tr!(
+                "{0} ({1} ago)",
+                render_epoch(time),
+                format_duration_human(age as f64)
+            )
+        }
+        None => tr!("Never"),
+    };
+    let mut sections = vec![
+        DetailsSection::new(tr!("Connection"))
+            .row(tr!("Result"), result)
+            .optional_row(tr!("Error"), status.collection.error.clone())
+            .row(tr!("Last successful metric collection"), last_collection),
+    ];
+
+    // The "Error" row of a remote with a single endpoint already says why it is unreachable. The
+    // endpoints of a cluster can fail with the same text, which need not name the endpoint, so all
+    // of them are listed.
+    let endpoints: Vec<_> = status
+        .unreachable_endpoints
+        .iter()
+        .filter(|endpoint| {
+            !single_endpoint || status.collection.error.as_ref() != Some(&endpoint.error)
+        })
+        .collect();
+    if !endpoints.is_empty() {
+        let mut section = DetailsSection::new(tr!("Unreachable Endpoints"));
+        for endpoint in endpoints {
+            section = section.row(endpoint.hostname.clone(), endpoint.error.clone());
+        }
+        sections.push(section);
+    }
+
+    if !status.versions.is_empty() {
+        let mut versions = DetailsSection::new(tr!("Versions"));
+        for (node, version) in &status.versions {
+            versions = versions.row(node.clone(), version.clone());
+        }
+        sections.push(versions);
+    }
+
+    sections
+}
+
+/// Severity rank for sorting, higher is worse. Unknown ranks above good, so that a remote without
+/// collected data is not mistaken for one with a working connection.
+fn status_severity(item: &RemoteEntry) -> u8 {
+    match item.status.as_ref().map(|s| &s.status) {
+        None => 0,
+        Some(RemoteStatus::Good) => 1,
+        Some(RemoteStatus::Unknown) => 2,
+        Some(RemoteStatus::Warning) => 3,
+        Some(RemoteStatus::Error) => 4,
+    }
+}
+
+fn highest_version(versions: &BTreeMap<String, String>) -> Option<&str> {
+    updates::highest_product_version(versions.values().map(String::as_str))
+}
+
+fn entry_version(item: &RemoteEntry) -> Option<&str> {
+    highest_version(&item.status.as_ref()?.versions)
+}
+
+/// Renders the highest version of the nodes, marked if the nodes run different versions, with an
+/// action to open the details, which list the version of each node.
+fn render_versions(status: &RemoteStatusSummary, on_details: Callback<()>) -> Html {
+    let summary = updates::summarize_product_versions(status.versions.values().map(String::as_str));
+    let Some(highest) = summary.highest else {
+        return html! {};
+    };
+
+    if summary.oldest.is_none() {
+        return highest.into();
+    }
+
+    let label = tr!("The nodes run different versions");
+    Row::new()
+        .gap(2)
+        .class(pwt::css::AlignItems::Center)
+        .with_child(highest)
+        .with_child(details_action(label, None, on_details))
+        .into()
+}
+
+fn render_last_collection(status: &RemoteStatusSummary) -> Html {
+    match status.collection.last_collection {
+        Some(time) => {
+            let age = (proxmox_time::epoch_i64() - time).max(0);
+            Tooltip::new(tr!("{0} ago", format_duration_human(age as f64)))
+                .tip(render_epoch(time))
+                .into()
+        }
+        None => tr!("Never").into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::RemoteMetricCollectionStatus;
+    use pdm_api_types::remotes::UnreachableEndpoint;
+
+    use super::*;
+
+    #[test]
+    fn details_of_the_connection() {
+        let endpoint = |hostname: &str| UnreachableEndpoint {
+            hostname: hostname.to_string(),
+            error: "connection refused".to_string(),
+        };
+        let status = RemoteStatusSummary {
+            status: RemoteStatus::Warning,
+            collection: RemoteMetricCollectionStatus {
+                remote: "pve".to_string(),
+                error: None,
+                last_collection: None,
+            },
+            unreachable_endpoints: vec![endpoint("192.0.2.2")],
+            versions: BTreeMap::from([
+                ("node1".to_string(), "9.1.4".to_string()),
+                ("node2".to_string(), "9.1.2".to_string()),
+            ]),
+        };
+
+        let sections = status_details(&status, false);
+        let rows: Vec<Vec<(&str, &str)>> = sections
+            .iter()
+            .map(|section| {
+                let rows = section.rows.iter();
+                rows.map(|(label, value)| (label.as_str(), value.as_str()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                vec![
+                    (
+                        "Result",
+                        "The last metric collection succeeded, but some endpoints are unreachable."
+                    ),
+                    ("Last successful metric collection", "Never"),
+                ],
+                vec![("192.0.2.2", "connection refused")],
+                vec![("node1", "9.1.4"), ("node2", "9.1.2")],
+            ]
+        );
+
+        // the error of a failed collection is a row of its own
+        let failed = RemoteStatusSummary {
+            status: RemoteStatus::Error,
+            collection: RemoteMetricCollectionStatus {
+                remote: "pve".to_string(),
+                error: Some("timeout".to_string()),
+                last_collection: None,
+            },
+            unreachable_endpoints: Vec::new(),
+            versions: BTreeMap::new(),
+        };
+        let sections = status_details(&failed, false);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(
+            sections[0].rows[..2],
+            [
+                (
+                    "Result".to_string(),
+                    "The last metric collection failed.".to_string()
+                ),
+                ("Error".to_string(), "timeout".to_string()),
+            ]
+        );
+
+        // the error of the one endpoint of a remote is said once
+        let refused = || Some("connection refused".to_string());
+        let single = RemoteStatusSummary {
+            collection: RemoteMetricCollectionStatus {
+                remote: "pve".to_string(),
+                error: refused(),
+                last_collection: None,
+            },
+            unreachable_endpoints: vec![endpoint("192.0.2.2")],
+            ..failed.clone()
+        };
+        let sections = status_details(&single, true);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].rows[1].1, "connection refused");
+        // every unreachable endpoint of a cluster is listed, also with the text of the error row
+        let cluster = RemoteStatusSummary {
+            unreachable_endpoints: vec![endpoint("192.0.2.2"), endpoint("192.0.2.3")],
+            ..single
+        };
+        let sections = status_details(&cluster, false);
+        let rows = &sections[1].rows;
+        assert_eq!(
+            *rows,
+            [
+                ("192.0.2.2".to_string(), "connection refused".to_string()),
+                ("192.0.2.3".to_string(), "connection refused".to_string()),
+            ]
+        );
+    }
 }

@@ -28,6 +28,7 @@ use pwt::widget::{ActionIcon, Column, Container, Fa, Panel, Row, Tooltip, error_
 use pwt_macros::{builder, widget};
 
 use crate::dashboard::loading_column;
+use crate::remotes::remote_status_display;
 use crate::{LoadResult, RemoteList, navigate_to};
 
 use pdm_api_types::CachedLocationInfo;
@@ -436,12 +437,7 @@ impl DashboardMapComp {
         let remote_item = |link: &Scope<Self>, remote: &str, status: &RemoteStatus| {
             let link = link.clone();
             let name = remote.to_string();
-            let status = match status {
-                RemoteStatus::Good => Status::Success,
-                RemoteStatus::Warning => Status::Warning,
-                RemoteStatus::Error => Status::Error,
-                RemoteStatus::Unknown => Status::Unknown,
-            };
+            let (status, _) = remote_status_display(status);
             MenuItem::new(remote.to_string())
                 .icon_class(classes!("fa", Classes::from(status)))
                 .on_select(move |_| navigate_to(&link, &name, None))
@@ -696,12 +692,8 @@ impl Component for PoiInfoComp {
 
         let link = ctx.link().clone();
         let remote_name = props.remote.name.clone();
-        let (status, status_icon) = match props.remote.status {
-            RemoteStatus::Good => (tr!("Good"), Fa::from(Status::Success)),
-            RemoteStatus::Warning => (tr!("Warning"), Fa::from(Status::Warning)),
-            RemoteStatus::Error => (tr!("Error"), Fa::from(Status::Error)),
-            RemoteStatus::Unknown => (tr!("Unknown"), Fa::from(Status::Unknown)),
-        };
+        let (status_icon, status) = remote_status_display(&props.remote.status);
+        let status_icon = Fa::from(status_icon);
         let mut nodes = props.nodes.clone();
         nodes.sort();
         let (node_count, node_hint) =

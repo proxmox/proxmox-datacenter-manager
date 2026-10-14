@@ -54,9 +54,20 @@ use pwt::{
     widget::{MiniScrollMode, TabBarItem, TabPanel},
 };
 
-use proxmox_yew_comp::AclContext;
+use proxmox_yew_comp::{AclContext, Status};
 
+use pdm_api_types::resource::RemoteStatus;
 use pdm_api_types::{PRIV_RESOURCE_MODIFY, PRIV_SYS_AUDIT};
+
+/// Icon status and label for a remote's state, shared across the dashboard map and remote list.
+pub(crate) fn remote_status_display(status: &RemoteStatus) -> (Status, String) {
+    match status {
+        RemoteStatus::Good => (Status::Success, tr!("OK")),
+        RemoteStatus::Warning => (Status::Warning, tr!("Degraded")),
+        RemoteStatus::Error => (Status::Error, tr!("Failed")),
+        RemoteStatus::Unknown => (Status::Unknown, tr!("Unknown")),
+    }
+}
 
 #[function_component(RemotesPanel)]
 pub fn system_configuration() -> Html {

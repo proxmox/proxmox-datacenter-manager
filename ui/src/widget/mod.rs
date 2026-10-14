@@ -16,6 +16,9 @@ pub use pve_storage_selector::PveStorageSelector;
 mod pve_migrate_mapping;
 pub use pve_migrate_mapping::PveMigrateMap;
 
+mod details;
+pub use details::{DetailsSection, details_action, details_dialog};
+
 mod remote_realm_selector;
 pub use remote_realm_selector::RemoteRealmSelector;
 

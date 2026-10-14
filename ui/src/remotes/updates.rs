@@ -58,12 +58,75 @@ impl From<UpdateTree> for VNode {
     }
 }
 
-#[derive(Clone, PartialEq, Debug, PartialOrd)]
-enum MixedVersions {
+#[derive(Clone, PartialEq, Debug, PartialOrd, Default)]
+pub(super) enum MixedVersions {
+    #[default]
     None,
     DifferentMajor,
     DifferentMinor,
     DifferentPatch,
+}
+
+#[derive(Default)]
+pub(super) struct ProductVersionSummary {
+    pub highest: Option<String>,
+    pub oldest: Option<String>,
+    pub mixed: MixedVersions,
+    pub counts: Vec<(String, u32)>,
+}
+
+pub(super) fn highest_product_version<'a>(
+    versions: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    versions
+        .into_iter()
+        .max_by(|a, b| compare_package_versions(a, b))
+}
+
+pub(super) fn summarize_product_versions<'a>(
+    versions: impl IntoIterator<Item = &'a str>,
+) -> ProductVersionSummary {
+    let mut versions: Vec<&str> = versions.into_iter().collect();
+    if versions.is_empty() {
+        return ProductVersionSummary::default();
+    }
+    versions.sort_by(|a, b| compare_package_versions(a, b));
+
+    let highest = versions.last().map(|v| (*v).to_string());
+    let mut oldest = None;
+    let mut mixed = MixedVersions::None;
+    if versions.len() > 1 {
+        let lowest_version = versions.first().unwrap();
+        let highest_version = versions.last().unwrap();
+        if lowest_version != highest_version {
+            oldest = Some((*lowest_version).to_string());
+        }
+
+        let mut lowest = lowest_version.split('.');
+        let mut highest_parts = highest_version.split('.');
+        if lowest.next().unwrap_or("~") != highest_parts.next().unwrap_or("~") {
+            mixed = MixedVersions::DifferentMajor;
+        } else if lowest.next().unwrap_or("~") != highest_parts.next().unwrap_or("~") {
+            mixed = MixedVersions::DifferentMinor;
+        } else if lowest.next().unwrap_or("~") != highest_parts.next().unwrap_or("~") {
+            mixed = MixedVersions::DifferentPatch;
+        }
+    }
+
+    let mut counts: Vec<(String, u32)> = Vec::new();
+    for version in versions.into_iter().rev() {
+        match counts.last_mut() {
+            Some((last, count)) if last == version => *count += 1,
+            _ => counts.push((version.to_string(), 1)),
+        }
+    }
+
+    ProductVersionSummary {
+        highest,
+        oldest,
+        mixed,
+        counts,
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -265,7 +328,6 @@ fn build_store_from_response(update_summary: UpdateSummary) -> SlabTree<UpdateTr
         remote_entry.set_expanded(false);
 
         let mut product_versions: Vec<String> = vec![];
-        let mut mixed_versions = MixedVersions::None;
         let number_of_nodes = remote_summary.nodes.len();
         let mut number_of_updatable_nodes = 0;
         let mut number_of_failed_nodes = 0;
@@ -302,55 +364,23 @@ fn build_store_from_response(update_summary: UpdateSummary) -> SlabTree<UpdateTr
                 flat: false,
             };
 
-            if let Some(version) = get_product_version(&entry) {
-                product_versions.push(version);
+            if let Some(version) = entry.summary.product_version(entry.ty) {
+                product_versions.push(version.to_string());
             }
 
             remote_entry.append(UpdateTreeEntry::Node(entry));
         }
 
-        let mut product_version = None;
-        let mut oldest_version = None;
-        if product_versions.len() == 1 {
-            product_version = Some(product_versions[0].clone());
-        } else if product_versions.len() > 1 {
-            product_versions.sort_by(|a, b| compare_package_versions(a, b));
-            product_version = product_versions.last().cloned();
-            if product_versions.first() != product_versions.last() {
-                oldest_version = product_versions.first().cloned();
-            }
-
-            let lowest_version = product_versions.first().unwrap();
-            let highest_version = product_versions.last().unwrap();
-
-            let mut lowest = lowest_version.split('.');
-            let mut highest = highest_version.split('.');
-
-            if lowest.next().unwrap_or("~") != highest.next().unwrap_or("~") {
-                mixed_versions = MixedVersions::DifferentMajor;
-            } else if lowest.next().unwrap_or("~") != highest.next().unwrap_or("~") {
-                mixed_versions = MixedVersions::DifferentMinor;
-            } else if lowest.next().unwrap_or("~") != highest.next().unwrap_or("~") {
-                mixed_versions = MixedVersions::DifferentPatch;
-            }
-        }
-
-        let mut version_counts: Vec<(String, u32)> = Vec::new();
-        for version in product_versions.into_iter().rev() {
-            match version_counts.last_mut() {
-                Some((last, count)) if *last == version => *count += 1,
-                _ => version_counts.push((version, 1)),
-            }
-        }
+        let versions = summarize_product_versions(product_versions.iter().map(String::as_str));
 
         if let UpdateTreeEntry::Remote(info) = remote_entry.record_mut() {
             info.number_of_updatable_nodes = number_of_updatable_nodes;
             info.number_of_nodes = number_of_nodes as u32;
             info.number_of_failed_nodes = number_of_failed_nodes as u32;
-            info.product_version = product_version;
-            info.mixed_versions = mixed_versions;
-            info.oldest_version = oldest_version;
-            info.version_counts = version_counts;
+            info.product_version = versions.highest;
+            info.mixed_versions = versions.mixed;
+            info.oldest_version = versions.oldest;
+            info.version_counts = versions.counts;
             info.repo_status = repo_status;
         }
     }
@@ -933,9 +963,11 @@ fn render_repo_status(status: ProductRepositoryStatus) -> Html {
 
 fn render_version_column(tree_entry: &UpdateTreeEntry, expanded: bool) -> Html {
     match tree_entry {
-        UpdateTreeEntry::Node(node_entry) => {
-            get_product_version(node_entry).unwrap_or_default().into()
-        }
+        UpdateTreeEntry::Node(node_entry) => node_entry
+            .summary
+            .product_version(node_entry.ty)
+            .unwrap_or_default()
+            .into(),
         UpdateTreeEntry::Remote(remote_entry) => {
             let (icon, extra) = match remote_entry.mixed_versions {
                 MixedVersions::None => ("", "".to_string()),
@@ -990,23 +1022,11 @@ fn shell_supported(node_entry: &NodeEntry) -> bool {
     if node_entry.ty != RemoteType::Pve {
         return true;
     }
-    get_product_version(node_entry)
-        .and_then(|version| version.parse::<proxmox_deb_version::Version>().ok())
-        .is_none_or(|version| version >= proxmox_deb_version::Version::new("9.1.0", None))
-}
-
-fn get_product_version(node_entry: &NodeEntry) -> Option<String> {
-    let package = match node_entry.ty {
-        RemoteType::Pve => "pve-manager",
-        RemoteType::Pbs => "proxmox-backup-server",
-    };
-
     node_entry
         .summary
-        .versions
-        .iter()
-        .find(|p| p.package == package)
-        .map(|p| p.version.to_string())
+        .product_version(node_entry.ty)
+        .and_then(|version| version.parse::<proxmox_deb_version::Version>().ok())
+        .is_none_or(|version| version >= proxmox_deb_version::Version::new("9.1.0", None))
 }
 
 enum StatusIcon {
