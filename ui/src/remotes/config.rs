@@ -522,10 +522,10 @@ fn remote_list_columns(
             .into(),
         DataTableColumn::new(tr!("Type"))
             .width("60px")
-            .render(|item: &RemoteEntry| {
-                html! {
-                    &item.remote.ty
-                }
+            // the short product names, as in "Add PVE Remote" on the dashboard
+            .render(|item: &RemoteEntry| match item.remote.ty {
+                RemoteType::Pve => html! { "PVE" },
+                RemoteType::Pbs => html! { "PBS" },
             })
             .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.ty.cmp(&b.remote.ty))
             .into(),
@@ -582,7 +582,7 @@ fn remote_list_columns(
                 last_collection(a).cmp(&last_collection(b))
             })
             .into(),
-        DataTableColumn::new(tr!("AuthId"))
+        DataTableColumn::new(tr!("Auth ID"))
             .width("minmax(200px, 1fr)")
             .render(|item: &RemoteEntry| {
                 html! {
