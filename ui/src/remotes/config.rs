@@ -15,7 +15,9 @@ use crate::remotes::{remote_status_display, updates};
 
 use pdm_api_types::remotes::{Remote, RemoteStatusSummary};
 use pdm_api_types::resource::RemoteStatus;
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
 //use proxmox_schema::{property_string::PropertyString, ApiType};
+use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::utils::{format_duration_human, render_epoch};
 
@@ -28,7 +30,7 @@ use yew::virtual_dom::{Key, VComp, VNode};
 
 use pwt::prelude::*;
 use pwt::state::{Selection, Store};
-use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
+use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader, DataTableMouseEvent};
 //use pwt::widget::form::{delete_empty_values, Field, FormContext, InputType};
 use pwt::widget::{
     Button, Column, Fa, Row, Toolbar, Tooltip, error_message,
@@ -137,6 +139,7 @@ pub enum Msg {
         Result<Vec<Remote>, String>,
         Result<Vec<RemoteStatusSummary>, String>,
     ),
+    UpdateAcl(AclContext),
 }
 
 pub struct PbsRemoteConfigPanel {
@@ -146,6 +149,8 @@ pub struct PbsRemoteConfigPanel {
     remote_list_columns: Rc<Vec<DataTableHeader<RemoteEntry>>>,
     load_error: Option<String>,
     status_error: Option<String>,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 pwt::impl_deref_mut_property!(
@@ -189,6 +194,11 @@ impl LoadableComponent for PbsRemoteConfigPanel {
 
         let remote_list_columns = remote_list_columns(ctx.link().clone());
 
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+
         Self {
             state: LoadableComponentState::new(),
             store,
@@ -196,6 +206,8 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             remote_list_columns,
             load_error: None,
             status_error: None,
+            acl_context,
+            _acl_context_handle,
         }
     }
 
@@ -250,51 +262,90 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 }
                 true
             }
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
+                true
+            }
         }
     }
 
     fn toolbar(&self, ctx: &LoadableComponentContext<Self>) -> Option<Html> {
         let link = ctx.link();
 
-        let disabled = self.selection.is_empty();
+        let selected = self.selection.selected_key().map(|key| key.to_string());
+        // adding and removing remotes is checked on /resource itself
+        let may_add_or_remove = self
+            .acl_context
+            .check_privs(&["resource"], PRIV_RESOURCE_MODIFY);
+        let may_edit = selected
+            .as_deref()
+            .is_some_and(|id| may_edit_remote(&self.acl_context, id));
+        // probing the certificates needs less than storing a changed fingerprint
+        let may_check = selected.as_deref().is_some_and(|id| {
+            self.acl_context
+                .check_privs(&["resource", id], PRIV_RESOURCE_AUDIT)
+        });
+        let blocked = |allowed: bool, privilege: &str| {
+            (selected.is_some() && !allowed).then(|| tr!("Requires the {0} privilege", privilege))
+        };
 
         let toolbar = Toolbar::new()
             .class("pwt-overflow-hidden")
             .class("pwt-border-bottom")
-            .with_child({
-                MenuButton::new(tr!("Add")).show_arrow(true).menu(
-                    Menu::new()
-                        .with_item(
-                            MenuItem::new("Proxmox VE")
-                                .icon_class("fa fa-building")
-                                .on_select(link.change_view_callback(|_| {
-                                    Some(ViewState::Add(RemoteType::Pve))
-                                })),
-                        )
-                        .with_item(
-                            MenuItem::new("Proxmox Backup Server")
-                                .icon_class("fa fa-floppy-o")
-                                .on_select(link.change_view_callback(|_| {
-                                    Some(ViewState::Add(RemoteType::Pbs))
-                                })),
+            .with_child(
+                Tooltip::new(
+                    MenuButton::new(tr!("Add"))
+                        .show_arrow(true)
+                        .disabled(!may_add_or_remove)
+                        .menu(
+                            Menu::new()
+                                .with_item(
+                                    MenuItem::new("Proxmox VE")
+                                        .icon_class("fa fa-building")
+                                        .on_select(link.change_view_callback(|_| {
+                                            Some(ViewState::Add(RemoteType::Pve))
+                                        })),
+                                )
+                                .with_item(
+                                    MenuItem::new("Proxmox Backup Server")
+                                        .icon_class("fa fa-floppy-o")
+                                        .on_select(link.change_view_callback(|_| {
+                                            Some(ViewState::Add(RemoteType::Pbs))
+                                        })),
+                                ),
                         ),
                 )
-            })
+                .tip(
+                    (!may_add_or_remove)
+                        .then(|| tr!("Requires the {0} privilege", "Resource.Modify")),
+                ),
+            )
             .with_spacer()
             .with_child(
-                Button::new(tr!("Edit"))
-                    .disabled(disabled)
-                    .onclick(link.change_view_callback(|_| Some(ViewState::Edit))),
+                Tooltip::new(
+                    Button::new(tr!("Edit"))
+                        .disabled(!may_edit)
+                        .on_activate(link.change_view_callback(|_| Some(ViewState::Edit))),
+                )
+                .tip(blocked(may_edit, "Resource.Modify")),
             )
             .with_child(
-                Button::new(tr!("Remove"))
-                    .disabled(disabled)
-                    .on_activate(link.change_view_callback(|_| Some(ViewState::Remove))),
+                Tooltip::new(
+                    Button::new(tr!("Remove"))
+                        .disabled(selected.is_none() || !may_add_or_remove)
+                        .on_activate(link.change_view_callback(|_| Some(ViewState::Remove))),
+                )
+                .tip(blocked(may_add_or_remove, "Resource.Modify")),
             )
             .with_child(
-                Button::new(tr!("Check Certificate"))
-                    .disabled(disabled)
-                    .on_activate(link.change_view_callback(|_| Some(ViewState::CheckCertificate))),
+                Tooltip::new(
+                    Button::new(tr!("Check Certificate"))
+                        .disabled(!may_check)
+                        .on_activate(
+                            link.change_view_callback(|_| Some(ViewState::CheckCertificate)),
+                        ),
+                )
+                .tip(blocked(may_check, "Resource.Audit")),
             )
             .with_flex_spacer()
             .with_child({
@@ -309,6 +360,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
     fn main_view(&self, ctx: &LoadableComponentContext<Self>) -> Html {
         let columns = Rc::clone(&self.remote_list_columns);
         let link = ctx.link().clone();
+        let acl_context = self.acl_context.clone();
         let status_error = self.status_error.as_ref().map(|err| {
             error_message(&tr!("Could not load the status of the remotes: {0}", err)).padding(2)
         });
@@ -325,8 +377,10 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 DataTable::new(columns, self.store.clone())
                     .class(pwt::css::FlexFit)
                     .selection(self.selection.clone())
-                    .on_row_dblclick(move |_: &mut _| {
-                        link.change_view(Some(ViewState::Edit));
+                    .on_row_dblclick(move |event: &mut DataTableMouseEvent| {
+                        if may_edit_remote(&acl_context, &event.record_key) {
+                            link.change_view(Some(ViewState::Edit));
+                        }
                     }),
             )
             .into()
@@ -438,6 +492,11 @@ impl PbsRemoteConfigPanel {
             }))
             .into()
     }
+}
+
+/// Whether the user may change the configuration of the remote.
+fn may_edit_remote(acl_context: &AclContext, id: &str) -> bool {
+    acl_context.check_privs(&["resource", id], PRIV_RESOURCE_MODIFY)
 }
 
 impl From<RemoteConfigPanel> for VNode {
