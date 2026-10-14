@@ -530,4 +530,9 @@ impl HostInfo {
     pub fn is_reachable(&self) -> bool {
         self.back_off.is_none()
     }
+
+    /// Returns the error of the last connection attempt if the host is marked as unreachable.
+    pub fn unreachable_error(&self) -> Option<String> {
+        self.back_off.as_ref().map(BackOffState::last_error)
+    }
 }

@@ -39,6 +39,7 @@ use super::rrd_common::DataPoint;
 
 pub(crate) mod metric_collection;
 pub(crate) mod shell;
+mod status;
 pub(crate) mod tasks;
 pub(crate) mod updates;
 
@@ -49,6 +50,10 @@ pub const ROUTER: Router = Router::new()
 #[sortable]
 const SUBDIRS: SubdirMap = &sorted!([
     ("remote", &REMOTE_ROUTER),
+    (
+        "status",
+        &Router::new().get(&status::API_METHOD_GET_REMOTE_STATUS)
+    ),
     ("updates", &updates::ROUTER),
     ("tasks", &tasks::ROUTER),
     ("metric-collection", &metric_collection::ROUTER),
