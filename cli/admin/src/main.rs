@@ -16,6 +16,7 @@ use server::context::PdmApplication;
 
 mod acme;
 mod cert;
+mod node;
 mod remotes;
 mod support_status;
 mod tasks;
@@ -44,6 +45,7 @@ async fn run() -> Result<(), Error> {
     let cmd_def = CliCommandMap::new()
         .insert("acme", acme::acme_mgmt_cli())
         .insert("cert", cert::cert_mgmt_cli())
+        .insert("node", node::cli())
         .insert("remote", remotes::cli())
         .insert(
             "report",
