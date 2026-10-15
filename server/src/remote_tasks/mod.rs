@@ -21,9 +21,6 @@ const JOURNAL_MAX_SIZE: u64 = 5 * 1024 * 1024;
 /// Rotate once the most recent archive file is at least 24 hour old.
 pub const ROTATE_AFTER: u64 = 24 * 3600;
 
-/// Keep 7 days worth of tasks.
-pub const KEEP_OLD_FILES: u32 = 7;
-
 /// Number of uncompressed archive files. These will be be the most recent ones.
 const NUMBER_OF_UNCOMPRESSED_FILES: u32 = 2;
 
@@ -244,7 +241,6 @@ pub fn get_cache() -> &'static TaskCache {
         TaskCache::new(
             REMOTE_TASKS_DIR,
             file_options,
-            KEEP_OLD_FILES,
             NUMBER_OF_UNCOMPRESSED_FILES,
             ROTATE_AFTER,
             JOURNAL_MAX_SIZE,
@@ -252,4 +248,13 @@ pub fn get_cache() -> &'static TaskCache {
     });
 
     &CACHE
+}
+
+/// Get the number of days for which the history of remote tasks is kept, from the node config.
+///
+/// As an archive file is started every [`ROTATE_AFTER`] seconds, this is also the number of archive
+/// files to keep.
+pub fn history_days() -> Result<u32, Error> {
+    let (config, _) = pdm_config::node::config()?;
+    Ok(config.remote_task_max_days())
 }

@@ -50,6 +50,8 @@ pub enum DeletableProperty {
     CiphersTls1_2,
     /// Delete the default-lang property.
     DefaultLang,
+    /// Delete the remote-task-max-days property.
+    RemoteTaskMaxDays,
 }
 
 #[api(
@@ -108,6 +110,9 @@ pub fn update_node_config(
                 DeletableProperty::DefaultLang => {
                     config.default_lang = None;
                 }
+                DeletableProperty::RemoteTaskMaxDays => {
+                    config.remote_task_max_days = None;
+                }
             }
         }
     }
@@ -126,6 +131,9 @@ pub fn update_node_config(
     }
     if update.default_lang.is_some() {
         config.default_lang = update.default_lang;
+    }
+    if update.remote_task_max_days.is_some() {
+        config.remote_task_max_days = update.remote_task_max_days;
     }
 
     pdm_config::node::save_config(&config)?;

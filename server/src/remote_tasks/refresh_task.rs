@@ -5,16 +5,18 @@ use std::time::{Duration, Instant};
 use anyhow::Error;
 use tokio::{sync::Semaphore, task::JoinSet};
 
-use pdm_api_types::RemoteUpid;
 use pdm_api_types::remotes::{Remote, RemoteType};
+use pdm_api_types::{REMOTE_TASK_MAX_DAYS_DEFAULT, RemoteUpid};
 use proxmox_section_config::typed::SectionConfigData;
 
 use crate::connection;
 use crate::parallel_fetcher::{ParallelFetcher, ParallelFetcherArgs};
 use crate::pbs_client;
 use crate::remote_tasks::{
-    KEEP_OLD_FILES, ROTATE_AFTER,
-    task_cache::{GetTasks, NodeFetchSuccessMap, State, TaskCache, TaskCacheItem},
+    ROTATE_AFTER, history_days,
+    task_cache::{
+        GetTasks, NodeFetchSuccessMap, State, TaskCache, TaskCacheItem, WritableTaskCache,
+    },
 };
 use crate::{api, context};
 
@@ -278,11 +280,12 @@ pub async fn refresh_taskcache(remotes: Vec<Remote>) -> Result<(), Error> {
 /// without any prior task archive rotation.
 pub async fn init_cache() -> Result<(), Error> {
     tokio::task::spawn_blocking(|| {
+        let max_files = history_days_or_default();
         let cache = super::get_cache();
-        cache.write()?.init(align_timestamp(
-            proxmox_time::epoch_i64(),
-            ROTATE_AFTER as i64,
-        ))?;
+        cache.write()?.init(
+            align_timestamp(proxmox_time::epoch_i64(), ROTATE_AFTER as i64),
+            max_files,
+        )?;
         Ok(())
     })
     .await?
@@ -353,7 +356,7 @@ async fn fetch_tasks_from_single_node(
         .context()
         .cutoff_timestamp(args.remote().id.as_str(), args.node())
         .unwrap_or_else(|| {
-            proxmox_time::epoch_i64() - (KEEP_OLD_FILES as u64 * ROTATE_AFTER) as i64
+            proxmox_time::epoch_i64() - (history_days_or_default() as u64 * ROTATE_AFTER) as i64
         });
 
     match args.remote().ty {
@@ -428,17 +431,46 @@ fn get_remotes_with_finished_tasks(
         .collect()
 }
 
-/// Rotate the task cache if necessary.
+/// Get the configured history for uses that only add files or fetch tasks, falling back to the
+/// default if the node config cannot be read.
+fn history_days_or_default() -> u32 {
+    history_days().unwrap_or_else(|err| {
+        log::error!("could not read node config, using the default remote task history - {err:#}");
+        REMOTE_TASK_MAX_DAYS_DEFAULT
+    })
+}
+
+/// Rotate the task cache if necessary, and drop the archive files beyond the configured history.
 ///
 /// Returns Ok(true) the cache's files were rotated.
 async fn rotate_cache(cache: &'static TaskCache) -> Result<bool, Error> {
     tokio::task::spawn_blocking(move || {
-        cache.write()?.rotate(align_timestamp(
-            proxmox_time::epoch_i64(),
-            super::ROTATE_AFTER as i64,
-        ))
+        let history_days = history_days();
+        rotate_archive(&cache.write()?, history_days)
     })
     .await?
+}
+
+/// Rotate the task archive and drop the archive files beyond `history_days`.
+///
+/// If the configured history is unknown, no files are dropped, as the default could be shorter
+/// than the configured history and dropped files are not fetched again.
+fn rotate_archive(
+    cache: &WritableTaskCache,
+    history_days: Result<u32, Error>,
+) -> Result<bool, Error> {
+    let max_files = history_days
+        .inspect_err(|err| {
+            log::error!(
+                "could not read node config, keeping all remote task archive files - {err:#}"
+            )
+        })
+        .ok();
+
+    cache.rotate(
+        align_timestamp(proxmox_time::epoch_i64(), ROTATE_AFTER as i64),
+        max_files,
+    )
 }
 
 /// Apply the task cache journal.
@@ -662,6 +694,8 @@ fn align_timestamp(now: i64, interval: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::format_err;
+
     use proxmox_section_config::typed::ApiSectionDataEntry;
     use proxmox_sys::fs::CreateOptions;
 
@@ -694,7 +728,7 @@ mod tests {
 
         for current in [removed, readded] {
             let dir = tempfile::tempdir()?;
-            let cache = TaskCache::new(dir.path(), CreateOptions::new(), 3, 1, 0, 10000);
+            let cache = TaskCache::new(dir.path(), CreateOptions::new(), 1, 0, 10000);
             let cache = cache.write()?;
 
             let mut tasks = vec![running_task("removed"), running_task("other")];
@@ -716,6 +750,35 @@ mod tests {
                 .collect();
             assert_eq!(active, ["other"]);
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_config_keeps_the_history() -> Result<(), Error> {
+        let dir = tempfile::tempdir()?;
+        let cache = TaskCache::new(dir.path(), CreateOptions::new(), 1, ROTATE_AFTER, 10000);
+        let cache = cache.write()?;
+
+        let archive_files = || {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter(|entry| {
+                    let name = entry.as_ref().unwrap().file_name();
+                    name.to_string_lossy().starts_with("archive.")
+                })
+                .count()
+        };
+
+        let today = align_timestamp(proxmox_time::epoch_i64(), ROTATE_AFTER as i64);
+        cache.init(today, 30)?;
+        assert_eq!(archive_files(), 30);
+
+        rotate_archive(&cache, Err(format_err!("invalid node config")))?;
+        assert_eq!(archive_files(), 30);
+
+        rotate_archive(&cache, Ok(7))?;
+        assert_eq!(archive_files(), 7);
 
         Ok(())
     }

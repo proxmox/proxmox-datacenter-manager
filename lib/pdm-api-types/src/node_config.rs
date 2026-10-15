@@ -1,11 +1,25 @@
 use serde::{Deserialize, Serialize};
 
-use proxmox_schema::{Updater, api};
+use proxmox_schema::{IntegerSchema, Schema, Updater, api};
 
 use crate::{
     EMAIL_SCHEMA, HTTP_PROXY_SCHEMA, OPENSSL_CIPHERS_TLS_1_2_SCHEMA,
     OPENSSL_CIPHERS_TLS_1_3_SCHEMA, Translation,
 };
+
+/// Default number of days for which the history of remote tasks is kept.
+pub const REMOTE_TASK_MAX_DAYS_DEFAULT: u32 = 7;
+
+// The history is kept in one archive file per day, so a single day would be emptied at each
+// rotation.
+pub const REMOTE_TASK_MAX_DAYS_SCHEMA: Schema = IntegerSchema::new(
+    "Number of days for which the history of remote tasks is kept, counting the current day. Days \
+    start at 00:00 UTC.",
+)
+.minimum(2)
+.maximum(365)
+.default(REMOTE_TASK_MAX_DAYS_DEFAULT as i64)
+.schema();
 
 #[api(
     properties: {
@@ -27,6 +41,10 @@ use crate::{
         },
         "default-lang" : {
             schema: Translation::API_SCHEMA,
+            optional: true,
+        },
+        "remote-task-max-days": {
+            schema: REMOTE_TASK_MAX_DAYS_SCHEMA,
             optional: true,
         },
     },
@@ -52,4 +70,15 @@ pub struct NodeConfig {
     /// Default language used in the GUI
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_lang: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_task_max_days: Option<u32>,
+}
+
+impl NodeConfig {
+    /// Number of days for which the history of remote tasks is kept, counting the current day.
+    pub fn remote_task_max_days(&self) -> u32 {
+        self.remote_task_max_days
+            .unwrap_or(REMOTE_TASK_MAX_DAYS_DEFAULT)
+    }
 }

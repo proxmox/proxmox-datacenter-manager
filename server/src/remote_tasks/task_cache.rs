@@ -165,10 +165,6 @@ pub struct TaskCache {
     /// tasks have been added, it will be applied immediately.
     journal_max_size: u64,
 
-    /// Maximum number of archive files. If the archive is rotated and `max_files` is exceeded, the
-    /// oldest fill we dropped
-    max_files: u32,
-
     /// Number of uncompressed archive files to keep. These will be the most recent ones.
     uncompressed_files: u32,
 
@@ -263,13 +259,13 @@ impl<'a> ReadableTaskCache<'a> {
 }
 
 impl<'a> WritableTaskCache<'a> {
-    /// Create initial task archive files that can be backfilled with the
-    /// recent task history from a remote.
+    /// Create `max_files` initial task archive files that can be backfilled with the recent task
+    /// history from a remote.
     ///
     /// This function only has an effect if there are no archive files yet.
-    pub fn init(&self, now: i64) -> Result<(), Error> {
+    pub fn init(&self, now: i64, max_files: u32) -> Result<(), Error> {
         if self.cache.archive_files(&self.lock)?.is_empty() {
-            for i in 0..self.cache.max_files {
+            for i in 0..max_files {
                 self.new_file(
                     now - (i as u64 * self.cache.rotate_after) as i64,
                     i >= self.cache.uncompressed_files,
@@ -300,11 +296,12 @@ impl<'a> WritableTaskCache<'a> {
     /// Rotate task archive if the newest archive file is older than `rotate_after`.
     ///
     /// The oldest archive files are removed if the total number of archive files exceeds
-    /// `max_files`. `now` is supposed to be a UNIX timestamp (seconds).
+    /// `max_files`, also without a rotation. With `None`, no files are removed. `now` is supposed
+    /// to be a UNIX timestamp (seconds).
     ///
     /// If there are any duplicate archive files (can happen if `compress` is interrupted at the
     /// wrong time), the uncompressed version is deleted.
-    pub fn rotate(&self, now: i64) -> Result<bool, Error> {
+    pub fn rotate(&self, now: i64, max_files: Option<u32>) -> Result<bool, Error> {
         let mut did_rotate = false;
 
         let archive_files_with_dupes = self.cache.archive_files_with_dupes(&self.lock)?;
@@ -354,11 +351,13 @@ impl<'a> WritableTaskCache<'a> {
             None => start_new_file(&mut archive_files)?,
         }
 
-        while archive_files.len() > self.cache.max_files as usize {
-            // Unwrap is safe because of the length check above
-            let to_remove = archive_files.pop().unwrap();
-            std::fs::remove_file(&to_remove.path)
-                .with_context(|| format!("failed to remove {}", to_remove.path.display()))?;
+        if let Some(max_files) = max_files {
+            while archive_files.len() > max_files as usize {
+                // Unwrap is safe because of the length check above
+                let to_remove = archive_files.pop().unwrap();
+                std::fs::remove_file(&to_remove.path)
+                    .with_context(|| format!("failed to remove {}", to_remove.path.display()))?;
+            }
         }
 
         let mut corrupted = Vec::new();
@@ -928,7 +927,6 @@ impl TaskCache {
     pub fn new<P: Into<PathBuf>>(
         path: P,
         create_options: CreateOptions,
-        max_files: u32,
         uncompressed: u32,
         rotate_after: u64,
         journal_max_size: u64,
@@ -948,7 +946,6 @@ impl TaskCache {
             lock_path,
             create_options,
             journal_max_size,
-            max_files,
             rotate_after,
             uncompressed_files: uncompressed,
         }
@@ -1740,17 +1737,11 @@ mod tests {
     }
 
     const DEFAULT_MAX_SIZE: u64 = 10000;
+    const DEFAULT_MAX_FILES: u32 = 3;
 
     fn make_cache() -> Result<(tempfile::TempDir, TaskCache), Error> {
         let tmp_dir = tempfile::tempdir()?;
-        let cache = TaskCache::new(
-            tmp_dir.path(),
-            CreateOptions::new(),
-            3,
-            1,
-            0,
-            DEFAULT_MAX_SIZE,
-        );
+        let cache = TaskCache::new(tmp_dir.path(), CreateOptions::new(), 1, 0, DEFAULT_MAX_SIZE);
 
         Ok((tmp_dir, cache))
     }
@@ -1775,7 +1766,7 @@ mod tests {
 
         assert_eq!(get_cutoff(&cache), 1001);
 
-        cache.rotate(1500)?;
+        cache.rotate(1500, Some(DEFAULT_MAX_FILES))?;
 
         assert_eq!(cache.cache.archive_files(&cache.lock)?.len(), 2);
 
@@ -1784,7 +1775,7 @@ mod tests {
 
         assert_eq!(get_cutoff(&cache), 1501);
 
-        cache.rotate(2000)?;
+        cache.rotate(2000, Some(DEFAULT_MAX_FILES))?;
         assert_eq!(cache.cache.archive_files(&cache.lock)?.len(), 3);
 
         add_tasks(&cache, vec![task(2000, Some(2010))])?;
@@ -1802,13 +1793,13 @@ mod tests {
             &[2000, 1502, 1501, 1500, 1300, 1200, 1002, 1001, 1000],
         );
 
-        cache.rotate(2500)?;
+        cache.rotate(2500, Some(DEFAULT_MAX_FILES))?;
 
         assert_eq!(cache.cache.archive_files(&cache.lock)?.len(), 3);
 
         assert_starttimes(&cache, &[2000, 1502, 1501, 1500]);
 
-        cache.rotate(3000)?;
+        cache.rotate(3000, Some(DEFAULT_MAX_FILES))?;
         assert_eq!(cache.cache.archive_files(&cache.lock)?.len(), 3);
 
         assert_starttimes(&cache, &[2000]);
@@ -1881,7 +1872,7 @@ mod tests {
         cache.new_file(1000, false)?;
         add_tasks(&cache, vec![task(2500, Some(2510))])?;
         cache.apply_journal()?;
-        cache.rotate(2000)?;
+        cache.rotate(2000, Some(DEFAULT_MAX_FILES))?;
 
         let since = |mode| {
             cache
@@ -1903,7 +1894,7 @@ mod tests {
         cache.rotate_after = 100;
         let cache = cache.write().unwrap();
 
-        cache.init(1000)?;
+        cache.init(1000, DEFAULT_MAX_FILES)?;
         assert_eq!(cache.cache.archive_files(&cache.lock)?.len(), 3);
 
         add_tasks(
@@ -1936,7 +1927,7 @@ mod tests {
         cache.rotate_after = 100;
         let cache = cache.write().unwrap();
 
-        cache.init(1000)?;
+        cache.init(1000, DEFAULT_MAX_FILES)?;
 
         cache.add_tracked_task(task(1050, Some(1060)))?;
 
@@ -2022,7 +2013,7 @@ mod tests {
         let (_tmp_dir, cache) = make_cache().unwrap();
         let cache = cache.write().unwrap();
 
-        cache.init(500).unwrap();
+        cache.init(500, DEFAULT_MAX_FILES).unwrap();
 
         // Establish the baseline cutoff with a single, finished task
         add_tasks(&cache, vec![task(900, Some(910))]).unwrap();
@@ -2057,15 +2048,14 @@ mod tests {
         let (_tmp_dir, mut cache) = make_cache().unwrap();
         cache.rotate_after = 100;
         cache.uncompressed_files = 1;
-        cache.max_files = 2;
 
         let cache = cache.write().unwrap();
-        cache.init(1000).unwrap();
+        cache.init(1000, 2).unwrap();
 
         add_tasks(&cache, vec![task(1010, Some(1011)), task(1020, Some(1021))]).unwrap();
         cache.apply_journal().unwrap();
 
-        cache.rotate(1100).unwrap();
+        cache.rotate(1100, Some(2)).unwrap();
 
         let files = cache.cache.archive_files(&cache.lock).unwrap();
         assert_eq!(files.len(), 2);
@@ -2083,7 +2073,7 @@ mod tests {
         add_tasks(&cache, vec![task(1110, Some(1111))]).unwrap();
         cache.apply_journal().unwrap();
 
-        cache.rotate(1200).unwrap();
+        cache.rotate(1200, Some(2)).unwrap();
 
         add_tasks(&cache, vec![task(1210, Some(1211))]).unwrap();
         cache.apply_journal().unwrap();
@@ -2101,7 +2091,7 @@ mod tests {
         assert_eq!(first.iter().unwrap().unwrap().count(), 1);
         assert_eq!(second.iter().unwrap().unwrap().count(), 1);
 
-        cache.rotate(1300).unwrap();
+        cache.rotate(1300, Some(2)).unwrap();
 
         let files = cache.cache.archive_files(&cache.lock).unwrap();
         assert_eq!(files.len(), 2);
@@ -2115,6 +2105,27 @@ mod tests {
 
         assert_eq!(first.iter().unwrap().unwrap().count(), 0);
         assert_eq!(second.iter().unwrap().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn lowering_max_files_removes_the_oldest_files() {
+        let (_tmp_dir, mut cache) = make_cache().unwrap();
+        cache.rotate_after = 100;
+
+        let cache = cache.write().unwrap();
+        cache.init(1000, 3).unwrap();
+
+        // Not due for a rotation, but over the new limit.
+        assert!(!cache.rotate(1050, Some(2)).unwrap());
+
+        let starttimes: Vec<i64> = cache
+            .cache
+            .archive_files(&cache.lock)
+            .unwrap()
+            .iter()
+            .map(|file| file.starttime)
+            .collect();
+        assert_eq!(starttimes, [1000, 900]);
     }
 
     #[test]
@@ -2143,10 +2154,9 @@ mod tests {
         let (_tmp_dir, mut cache) = make_cache().unwrap();
         cache.rotate_after = 100;
         cache.uncompressed_files = 1;
-        cache.max_files = 2;
 
         let cache = cache.write().unwrap();
-        cache.init(1000).unwrap();
+        cache.init(1000, 2).unwrap();
 
         let files = cache.cache.archive_files(&cache.lock).unwrap();
 
@@ -2194,7 +2204,7 @@ mod tests {
             cache.rotate_after = 100;
             let cache = cache.write().unwrap();
 
-            cache.init(1000).unwrap();
+            cache.init(1000, DEFAULT_MAX_FILES).unwrap();
 
             add_tasks(&cache, initial_tasks).unwrap();
 
@@ -2232,7 +2242,7 @@ mod tests {
         // writable cache so its exclusive lock is released before we read.
         {
             let writable = cache.write().unwrap();
-            writable.init(1000).unwrap();
+            writable.init(1000, DEFAULT_MAX_FILES).unwrap();
 
             add_tasks(
                 &writable,
@@ -2289,10 +2299,9 @@ mod tests {
         let (_tmp_dir, mut cache) = make_cache().unwrap();
         cache.rotate_after = 100;
         cache.uncompressed_files = 1;
-        cache.max_files = 2;
 
         let cache = cache.write().unwrap();
-        cache.init(1000).unwrap();
+        cache.init(1000, 2).unwrap();
 
         add_tasks(&cache, vec![task(1010, Some(1011)), task(1020, Some(1021))]).unwrap();
         cache.apply_journal().unwrap();
@@ -2304,7 +2313,7 @@ mod tests {
 
         std::fs::write(&first.path, "some invalid\nthis is no valid json").unwrap();
 
-        cache.rotate(1100).unwrap();
+        cache.rotate(1100, Some(2)).unwrap();
 
         assert_eq!(
             get_cutoff(&cache),
@@ -2322,7 +2331,6 @@ mod tests {
         let (_tmp_dir, mut cache) = make_cache().unwrap();
         cache.rotate_after = 100;
         cache.uncompressed_files = 1;
-        cache.max_files = 3;
 
         let cache = cache.write().unwrap();
 
@@ -2346,7 +2354,7 @@ mod tests {
         let files = cache.cache.archive_files_with_dupes(&cache.lock).unwrap();
         assert_eq!(files.len(), 4);
 
-        cache.rotate(2050).unwrap();
+        cache.rotate(2050, Some(DEFAULT_MAX_FILES)).unwrap();
 
         let files = cache.cache.archive_files_with_dupes(&cache.lock).unwrap();
         assert_eq!(files.len(), 2);

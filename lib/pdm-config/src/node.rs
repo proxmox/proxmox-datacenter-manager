@@ -58,3 +58,25 @@ fn validate_node_config(config: &NodeConfig) -> Result<(), Error> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(content: &str) -> Result<NodeConfig, Error> {
+        proxmox_simple_config::from_str(content, &NodeConfig::API_SCHEMA)
+    }
+
+    #[test]
+    fn remote_task_max_days() {
+        assert_eq!(parse("").unwrap().remote_task_max_days(), 7);
+        assert_eq!(
+            parse("remote-task-max-days: 30\n")
+                .unwrap()
+                .remote_task_max_days(),
+            30
+        );
+        assert!(parse("remote-task-max-days: 1\n").is_err());
+        assert!(parse("remote-task-max-days: 366\n").is_err());
+    }
+}
