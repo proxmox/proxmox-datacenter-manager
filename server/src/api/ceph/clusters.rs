@@ -4,7 +4,7 @@
 //! the cluster (see [`crate::ceph::dispatch`]); access is enforced per cluster
 //! via the registry, derived from the underlying remote's `Resource.Audit`.
 
-use anyhow::{Context, Error};
+use anyhow::{Context, Error, format_err};
 use serde_json::Value;
 
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
@@ -153,7 +153,7 @@ async fn cached_or_fetch_status(
         .client
         .cluster_ceph_status()
         .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to read status"))?;
+        .map_err(|err| format_err!("ceph cluster {cluster}: failed to read status - {err}"))?;
     cache::store_status(cluster, &status).await?;
     Ok(status)
 }
@@ -291,7 +291,7 @@ pub async fn list_flags(
     conn.client
         .cluster_ceph_flags()
         .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to read flags"))
+        .map_err(|err| format_err!("ceph cluster {cluster}: failed to read flags - {err}"))
 }
 
 #[api(
@@ -317,7 +317,7 @@ pub async fn list_mon(
     conn.client
         .list_ceph_mon(node)
         .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to list monitors"))
+        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list monitors - {err}"))
 }
 
 #[api(
@@ -343,7 +343,7 @@ pub async fn list_mgr(
     conn.client
         .list_ceph_mgr(node)
         .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to list managers"))
+        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list managers - {err}"))
 }
 
 #[api(
@@ -366,10 +366,9 @@ pub async fn list_mds(
         .node
         .as_deref()
         .context("pve ceph member has no node")?;
-    conn.client
-        .list_ceph_mds(node)
-        .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to list metadata servers"))
+    conn.client.list_ceph_mds(node).await.map_err(|err| {
+        format_err!("ceph cluster {cluster}: failed to list metadata servers - {err}")
+    })
 }
 
 #[api(
@@ -395,7 +394,7 @@ pub async fn list_fs(
     conn.client
         .list_ceph_fs(node)
         .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to list file systems"))
+        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list file systems - {err}"))
 }
 
 #[api(
@@ -421,7 +420,7 @@ pub async fn list_pools(
     conn.client
         .list_ceph_pools(node)
         .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to list pools"))
+        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list pools - {err}"))
 }
 
 #[api(
@@ -443,7 +442,7 @@ pub async fn get_osd_tree(
     conn.client
         .get_ceph_osd_tree(node)
         .await
-        .with_context(|| format!("ceph cluster {cluster}: failed to read OSD tree"))
+        .map_err(|err| format_err!("ceph cluster {cluster}: failed to read OSD tree - {err}"))
 }
 
 #[sortable]
