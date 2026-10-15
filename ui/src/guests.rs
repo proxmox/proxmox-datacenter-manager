@@ -694,6 +694,10 @@ fn guest_label(entry: &GuestEntry) -> Html {
 }
 
 fn status_html(entry: &GuestEntry) -> Html {
+    // like the resource tree, which shows a template icon instead of the status
+    if entry.template() {
+        return tr!("Template").into();
+    }
     guest_status_label(entry.resource.status()).into()
 }
 
@@ -860,7 +864,9 @@ fn flat_columns(
         DataTableColumn::new(tr!("Status"))
             .width("110px")
             .render(|entry: &GuestEntry| status_html(entry))
-            .sorter(|a: &GuestEntry, b: &GuestEntry| a.resource.status().cmp(b.resource.status()))
+            .sorter(|a: &GuestEntry, b: &GuestEntry| {
+                (a.template(), a.resource.status()).cmp(&(b.template(), b.resource.status()))
+            })
             .into(),
         DataTableColumn::new(tr!("Remote"))
             .width("minmax(80px, 1fr)")
