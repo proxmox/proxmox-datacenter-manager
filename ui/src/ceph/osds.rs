@@ -412,7 +412,7 @@ fn columns(store: TreeStore<OsdTreeEntry>) -> Rc<Vec<DataTableHeader<OsdTreeEntr
     Rc::new(vec![
         DataTableColumn::new(tr!("Name / Host"))
             .tree_column(store)
-            .flex(2)
+            .width("minmax(150px, 2fr)")
             .render(|e: &OsdTreeEntry| {
                 let (icon, text) = match e {
                     OsdTreeEntry::Root => ("sitemap", String::new()),
@@ -491,7 +491,7 @@ fn columns(store: TreeStore<OsdTreeEntry>) -> Rc<Vec<DataTableHeader<OsdTreeEntr
 fn flat_columns() -> Rc<Vec<DataTableHeader<OsdData>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Name"))
-            .flex(1)
+            .width("minmax(100px, 1fr)")
             .render(|o: &OsdData| {
                 render_tree_column(Fa::new("hdd-o").into(), o.name.clone()).into()
             })
