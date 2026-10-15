@@ -195,18 +195,16 @@ and the md5sum, with the expected output below:
    ``Signed-By:`` lines in your repository stanzas from above.
 
 
-.. todo
- .. _node_options_http_proxy:
- 
- Repository Access Behind HTTP Proxy
- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
- 
- Some setups have restricted access to the internet, sometimes only through a central proxy. You can
- setup a HTTP proxy through the Proxmox Datacenter Manager's web-interface in the `Configuration ->
- Authentication` tab.
- 
- Once configured this proxy will be used for apt network requests and for checking a Proxmox Datacenter Manager
- Server support subscription.
- 
- Standard HTTP proxy configurations are accepted, `[http://]<host>[:port]` where the `<host>` part
- may include an authorization, for example: `http://user:pass@proxy.example.org:12345`
+.. _node_options_http_proxy:
+
+Repository Access Behind HTTP Proxy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Some setups have restricted access to the internet and require a central proxy. You can configure an
+HTTP proxy in the Proxmox Datacenter Manager web interface under "Configuration > Options", or with
+``proxmox-datacenter-manager-admin node update --http-proxy <proxy>``.
+
+Once configured, this proxy is used for APT network requests.
+
+Standard HTTP proxy URLs are accepted in the form ``[http://]<host>[:port]``, where ``<host>`` may
+include credentials, for example ``http://user:pass@proxy.example.org:12345``.

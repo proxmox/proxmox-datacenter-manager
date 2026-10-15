@@ -27,6 +27,9 @@ This allows for introspection into the server fleet, providing a central overvie
 you to explore specific remotes or resources. Dashboards and RRD graphs visualize this data to
 assist in detecting trends, optimizing resource allocation, and planning future capacity.
 
+By default, metrics are collected from the remotes every ten minutes, and the history of remote
+tasks is kept for seven days. Both can be changed, see :ref:`node_options`.
+
 .. _remote_status:
 
 Remote Status

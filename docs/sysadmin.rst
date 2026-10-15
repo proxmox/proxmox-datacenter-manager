@@ -27,6 +27,8 @@ standard Debian documentation.
 
 .. include:: certificate-management.rst
 
+.. include:: node-options.rst
+
 .. include:: services.rst
 
 .. include:: command-line-tools.rst

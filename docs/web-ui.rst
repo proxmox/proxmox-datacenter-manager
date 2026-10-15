@@ -146,7 +146,9 @@ Configuration
 
 To configure your Proxmox Datacenter Manager, navigate to the "Configuration" menu. It allows you to
 change the time and timezone, the DNS server and the its network interfaces. A second tab makes the
-WebAuthn Two Factor Authentication (TFA) settings available. There are also several sub-menus:
+WebAuthn Two Factor Authentication (TFA) settings available. The "Options" tab contains settings
+like the HTTP proxy, the metric collection interval and how long task history is kept, see
+:ref:`node_options`. There are also several sub-menus:
 
 * **Access Control**: Manage users, API tokens, TFA settings, token and user permissions as well as
   authentication realms.
