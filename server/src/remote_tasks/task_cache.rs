@@ -200,6 +200,10 @@ struct TaskCacheLock(File);
 pub enum GetTasks {
     /// Get all tasks, finished and running.
     All,
+    /// Get all tasks, but skip the archive files that only hold tasks that started before the
+    /// given time. The tasks of the other files and of the journal are not filtered by their start
+    /// time.
+    Since(i64),
     /// Only get running (active) tasks.
     Active,
     #[cfg(test)] // Used by tests, might be used by production code in the future
@@ -1006,24 +1010,34 @@ impl TaskCache {
         let journal_file = self.journal_path();
 
         match mode {
-            GetTasks::All => {
+            GetTasks::All | GetTasks::Since(_) => {
+                let since = match mode {
+                    GetTasks::Since(since) => Some(since),
+                    _ => None,
+                };
                 let mut archive_files = self.archive_files(lock)?;
                 archive_files.reverse();
                 archive_files.push(self.active_file());
 
-                TaskArchiveIterator::new(Some(journal_file.into()), archive_files, lock, corrupted)
+                TaskArchiveIterator::new(
+                    Some(journal_file.into()),
+                    archive_files,
+                    since,
+                    lock,
+                    corrupted,
+                )
             }
             GetTasks::Active => {
                 let archive_files = vec![self.active_file()];
 
-                TaskArchiveIterator::new(None, archive_files, lock, corrupted)
+                TaskArchiveIterator::new(None, archive_files, None, lock, corrupted)
             }
             #[cfg(test)]
             GetTasks::Archived => {
                 let mut files = self.archive_files(lock)?;
                 files.reverse();
 
-                TaskArchiveIterator::new(Some(journal_file.into()), files, lock, corrupted)
+                TaskArchiveIterator::new(Some(journal_file.into()), files, None, lock, corrupted)
             }
         }
     }
@@ -1162,14 +1176,16 @@ pub struct TaskArchiveIterator<'a> {
 impl<'a> TaskArchiveIterator<'a> {
     /// Create a new task archive iterator.
     ///
-    /// `files` should be sorted with the most recent archive file *last*.
+    /// `files` should be sorted with the most recent archive file *last*. If `since` is set, files
+    /// that only hold tasks that started before it are skipped.
     fn new(
         journal: Option<PathBuf>,
         files: Vec<ArchiveFile>,
+        since: Option<i64>,
         lock: &'a TaskCacheLock,
         corrupted: CorruptedArchiveFiles,
     ) -> Result<Self, Error> {
-        let inner = InnerTaskArchiveIterator::new(files, corrupted)
+        let inner = InnerTaskArchiveIterator::new(files, since, corrupted)
             .filter_map(|res| match res {
                 Ok(task) => Some(task),
                 Err(err) => {
@@ -1219,17 +1235,24 @@ impl Iterator for TaskArchiveIterator<'_> {
 struct InnerTaskArchiveIterator {
     /// Archive files to read.
     files: Vec<ArchiveFile>,
+    /// Skip files that only hold tasks that started before this time.
+    since: Option<i64>,
     /// Archive iterator we are currently using, and the corresponding archive file, if any.
-    current: Option<(ArchiveIterator, ArchiveFile)>,
+    current: Option<(Peekable<ArchiveIterator>, ArchiveFile)>,
     /// Archive files found to be corrupted while iterating.
     corrupted: CorruptedArchiveFiles,
 }
 
 impl InnerTaskArchiveIterator {
     /// Create a new task archive iterator.
-    pub fn new(files: Vec<ArchiveFile>, corrupted: CorruptedArchiveFiles) -> Self {
+    pub fn new(
+        files: Vec<ArchiveFile>,
+        since: Option<i64>,
+        corrupted: CorruptedArchiveFiles,
+    ) -> Self {
         Self {
             files,
+            since,
             current: None,
             corrupted,
         }
@@ -1270,6 +1293,15 @@ impl Iterator for InnerTaskArchiveIterator {
 
                     match next_file.iter() {
                         Ok(Some(iter)) => {
+                            let mut iter = iter.peekable();
+                            // The tasks of a file are sorted with the newest first. The file name
+                            // is no bound, as a task can be merged into the previous file before
+                            // the rotation starts the file it belongs to.
+                            if let (Some(since), Some(Ok(newest))) = (self.since, iter.peek()) {
+                                if newest.starttime < since {
+                                    continue 'inner;
+                                }
+                            }
                             self.current = Some((iter, next_file));
                             break 'inner;
                         }
@@ -1798,6 +1830,69 @@ mod tests {
         assert_starttimes(&cache, &[1001, 1000]);
 
         assert_eq!(cache.get_tasks(GetTasks::Active)?.count(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn archive_files_before_since_are_skipped() -> Result<(), Error> {
+        let (_tmp_dir, cache) = make_cache().unwrap();
+        let cache = cache.write().unwrap();
+
+        for starttime in [1000, 2000, 3000] {
+            cache.new_file(starttime, false)?;
+        }
+        add_tasks(
+            &cache,
+            vec![
+                task(1500, Some(1510)),
+                task(2500, Some(2510)),
+                task(3500, Some(3510)),
+            ],
+        )?;
+        cache.apply_journal()?;
+        add_tasks(&cache, vec![task(1600, Some(1610)), task(3600, None)])?;
+
+        let starttimes = |since| {
+            cache
+                .get_tasks(GetTasks::Since(since))
+                .unwrap()
+                .map(|task| task.starttime)
+                .collect::<Vec<i64>>()
+        };
+
+        // The journal is always included.
+        assert_eq!(starttimes(2000), [3600, 3500, 2500, 1600]);
+        assert_eq!(starttimes(2600), [3600, 3500, 1600]);
+        assert_eq!(starttimes(3000), [3600, 3500, 1600]);
+        assert_eq!(starttimes(3700), [1600]);
+        assert_eq!(starttimes(500), [3600, 3500, 2500, 1600, 1500]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn task_merged_before_the_rotation_is_not_skipped() -> Result<(), Error> {
+        let (_tmp_dir, cache) = make_cache().unwrap();
+        let cache = cache.write().unwrap();
+
+        // The task is applied while the file of 1000 is the newest, the rotation then starts the
+        // file of 2000 and compresses the older one.
+        cache.new_file(1000, false)?;
+        add_tasks(&cache, vec![task(2500, Some(2510))])?;
+        cache.apply_journal()?;
+        cache.rotate(2000)?;
+
+        let since = |mode| {
+            cache
+                .get_tasks(mode)
+                .unwrap()
+                .filter(|task| task.starttime >= 2000)
+                .map(|task| task.starttime)
+                .collect::<Vec<i64>>()
+        };
+        assert_eq!(since(GetTasks::Since(2000)), [2500]);
+        assert_eq!(since(GetTasks::All), [2500]);
 
         Ok(())
     }

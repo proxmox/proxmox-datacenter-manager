@@ -40,10 +40,10 @@ pub async fn get_tasks(
     tokio::task::spawn_blocking(move || {
         let cache = get_cache().read()?;
 
-        let which = if filters.running {
-            GetTasks::Active
-        } else {
-            GetTasks::All
+        let which = match filters.since {
+            _ if filters.running => GetTasks::Active,
+            Some(since) => GetTasks::Since(since),
+            None => GetTasks::All,
         };
 
         let limit = match filters.limit {
