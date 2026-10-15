@@ -11,6 +11,9 @@ use proxmox_yew_comp::{AclContext, AclEdit, AclView, AuthView, TokenPanel, UserP
 
 use pdm_api_types::{PRIV_ACCESS_MODIFY, PRIV_SYS_AUDIT};
 
+mod options;
+use options::OptionsPanel;
+
 mod permission_path_selector;
 mod webauthn;
 pub use webauthn::WebauthnPanel;
@@ -25,6 +28,10 @@ pub mod views;
 #[function_component(SystemConfiguration)]
 pub fn system_configuration() -> Html {
     let acl = use_context::<AclContext>();
+    // the server refuses the node configuration that the options show without the privilege
+    let may_audit_system = acl
+        .as_ref()
+        .is_some_and(|acl| acl.check_privs(&["system"], PRIV_SYS_AUDIT));
     let (may_audit_dns, may_audit_network) = network_audit_privs(acl.as_ref());
     let network_time_label = if may_audit_dns || may_audit_network {
         // TRANSLATORS: As in "Network and Time system configuration"
@@ -33,7 +40,7 @@ pub fn system_configuration() -> Html {
         tr!("Time")
     };
 
-    let panel = TabPanel::new()
+    let mut panel = TabPanel::new()
         .state_id(StorageLocation::session("SystemConfigurationState"))
         //.title(tr!("Configuration") + ": " + &tr!("System"))
         .class(pwt::css::FlexFit)
@@ -53,6 +60,16 @@ pub fn system_configuration() -> Html {
                 .icon_class("fa fa-sliders"),
             |_| html! { <WebauthnPanel/> },
         );
+
+    if may_audit_system {
+        panel.add_item_builder(
+            TabBarItem::new()
+                .key("options")
+                .label(tr!("Options"))
+                .icon_class("fa fa-gear"),
+            |_| html! { <OptionsPanel/> },
+        );
+    }
 
     NavigationContainer::new().with_child(panel).into()
 }
