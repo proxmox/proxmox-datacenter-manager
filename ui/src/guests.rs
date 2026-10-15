@@ -849,7 +849,7 @@ fn flat_columns(
 ) -> Rc<Vec<DataTableHeader<GuestEntry>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Name"))
-            .flex(2)
+            .width("minmax(150px, 2fr)")
             .render(|entry: &GuestEntry| guest_label(entry))
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.resource.name().cmp(b.resource.name()))
             .into(),
@@ -863,7 +863,7 @@ fn flat_columns(
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.resource.status().cmp(b.resource.status()))
             .into(),
         DataTableColumn::new(tr!("Remote"))
-            .flex(1)
+            .width("minmax(80px, 1fr)")
             .get_property(|entry: &GuestEntry| entry.remote.as_str())
             // override the get_property sorter to group by remote, then VMID
             .sorter(|a: &GuestEntry, b: &GuestEntry| {
@@ -872,11 +872,11 @@ fn flat_columns(
             .sort_order(true)
             .into(),
         DataTableColumn::new(tr!("Node"))
-            .flex(1)
+            .width("minmax(80px, 1fr)")
             .get_property(|entry: &GuestEntry| entry.node())
             .into(),
         DataTableColumn::new(tr!("Tags"))
-            .flex(1)
+            .width("minmax(80px, 1fr)")
             .render(|entry: &GuestEntry| render_guest_tags(entry.tags()).into())
             .into(),
         DataTableColumn::new(tr!("CPU Usage"))
@@ -907,7 +907,7 @@ fn tree_columns(
 ) -> Rc<Vec<DataTableHeader<GuestTreeNode>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Name"))
-            .flex(2)
+            .width("minmax(150px, 2fr)")
             .tree_column(store)
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => guest_label(entry),
@@ -932,14 +932,14 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("Node"))
-            .flex(1)
+            .width("minmax(80px, 1fr)")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => html! { {entry.node()} },
                 _ => html! {},
             })
             .into(),
         DataTableColumn::new(tr!("Tags"))
-            .flex(1)
+            .width("minmax(80px, 1fr)")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => render_guest_tags(entry.tags()).into(),
                 _ => html! {},
