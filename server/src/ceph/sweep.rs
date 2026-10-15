@@ -5,13 +5,14 @@
 //! when a remote is added and on a periodic sweep.
 //!
 //! A probe classifies each remote three ways: it `Found` a cluster (an fsid is present), the remote
-//! is `Reachable` but reports no Ceph, or it is `Unreachable` (the request never reached the
-//! server). A found cluster is upserted as `Detected`. The full [`sweep`] additionally reconciles
-//! clusters it did *not* find this cycle, using the outcomes of the remotes backing their members:
-//! all reachable but none reporting the fsid means `Gone` (the cluster was removed); any
-//! member-remote unreachable means `Unreachable` (a transient connection issue, not a removal). The
-//! one-shot [`detect_and_upsert`] used on remote-add only upserts - it lacks the full-fleet
-//! coverage needed to safely demote a cluster. A tombstoned (`forgotten`) cluster is never touched.
+//! is `Reachable` but reports that Ceph is not set up, or it is `Unreachable` (the request failed
+//! otherwise, also when the cluster cannot answer, for example without monitor quorum). A found
+//! cluster is upserted as `Detected`. The full [`sweep`] additionally reconciles clusters it did
+//! *not* find this cycle, using the outcomes of the remotes backing their members: all reachable
+//! but none reporting the fsid means `Gone` (the cluster was removed); any member-remote
+//! unreachable means `Unreachable` (a transient issue, not a removal). The one-shot
+//! [`detect_and_upsert`] used on remote-add only upserts - it lacks the full-fleet coverage needed
+//! to safely demote a cluster. A tombstoned (`forgotten`) cluster is never touched.
 //!
 //! Members are taken from the Ceph mon quorum (`quorum_names` in `ceph status`). By PVE convention
 //! a monitor is named after the node it runs on, so the mon name doubles as the PVE node name used
@@ -29,10 +30,27 @@ use pdm_config::ceph::CephClustersConfig;
 enum ProbeOutcome {
     /// A Ceph cluster is configured: its fsid and mon-quorum node names.
     Found { fsid: String, nodes: Vec<String> },
-    /// The remote answered but reports no Ceph cluster.
+    /// The remote answered that Ceph is not set up on it.
     Reachable,
-    /// The request never reached the remote (connection/transport failure).
+    /// The status of Ceph on the remote is not known: the request did not reach it, or failed for
+    /// another reason, like a timeout of the Ceph status while the monitors have no quorum.
     Unreachable,
+}
+
+/// The outcome of a failed status request. Only the answer that Ceph is not installed or not
+/// initialized on the node means that the remote has no Ceph cluster. The first is about the node
+/// that answered alone, which may lack the packages while other nodes run Ceph, but it is also the
+/// answer once the packages of a removed Ceph are gone.
+fn failed_probe(err: &proxmox_client::Error) -> ProbeOutcome {
+    match err {
+        proxmox_client::Error::Api(_, message)
+            if message.contains("binary not installed")
+                || message.contains("pveceph configuration not initialized") =>
+        {
+            ProbeOutcome::Reachable
+        }
+        _ => ProbeOutcome::Unreachable,
+    }
 }
 
 /// Probe one PVE remote for a configured Ceph cluster.
@@ -49,13 +67,7 @@ async fn probe_remote(remote_id: &str) -> ProbeOutcome {
 
     let status = match client.cluster_ceph_status().await {
         Ok(status) => status,
-        // An API-level error means we reached the server (it answered, e.g. "ceph not configured");
-        // only a transport failure is unreachable.
-        Err(proxmox_client::Error::Api(..))
-        | Err(proxmox_client::Error::Authentication(_))
-        | Err(proxmox_client::Error::Ticket(_))
-        | Err(proxmox_client::Error::TfaRequired(_)) => return ProbeOutcome::Reachable,
-        Err(_) => return ProbeOutcome::Unreachable,
+        Err(err) => return failed_probe(&err),
     };
 
     let Some(fsid) = status.get("fsid").and_then(|v| v.as_str()) else {
@@ -315,7 +327,35 @@ fn upsert_cluster(
 
 #[cfg(test)]
 mod tests {
+    use http::StatusCode;
+
     use super::*;
+
+    #[test]
+    fn failed_probes() {
+        let api = |message: &str| {
+            proxmox_client::Error::Api(StatusCode::INTERNAL_SERVER_ERROR, message.to_string())
+        };
+        let no_ceph = [
+            "binary not installed: /usr/bin/ceph-mon\n",
+            "pveceph configuration not initialized - missing '/etc/pve/ceph.conf'\n",
+        ];
+        for message in no_ceph {
+            assert!(matches!(
+                failed_probe(&api(message)),
+                ProbeOutcome::Reachable
+            ));
+        }
+        // a cluster without monitor quorum lets the status call time out
+        let unknown = [
+            api("got timeout\n"),
+            proxmox_client::Error::Client("connection refused".into()),
+            proxmox_client::Error::Unauthorized,
+        ];
+        for err in &unknown {
+            assert!(matches!(failed_probe(err), ProbeOutcome::Unreachable));
+        }
+    }
 
     const FSID: &str = "4b4f7f8e-1234-5678-abcd-ef0123456789";
 
