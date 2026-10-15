@@ -79,4 +79,17 @@ mod tests {
         assert!(parse("remote-task-max-days: 1\n").is_err());
         assert!(parse("remote-task-max-days: 366\n").is_err());
     }
+
+    #[test]
+    fn metric_collection_interval() {
+        assert_eq!(parse("").unwrap().metric_collection_interval(), 600);
+        assert_eq!(
+            parse("metric-collection-interval: 60\n")
+                .unwrap()
+                .metric_collection_interval(),
+            60
+        );
+        assert!(parse("metric-collection-interval: 59\n").is_err());
+        assert!(parse("metric-collection-interval: 901\n").is_err());
+    }
 }

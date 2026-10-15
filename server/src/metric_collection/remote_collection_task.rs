@@ -36,9 +36,7 @@ const METRIC_COLLECTION_STATE_FILE: &str = concat!(
 
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 20;
 
-/// Default metric collection interval.
-pub const DEFAULT_COLLECTION_INTERVAL: u64 = 600;
-/// Minimum metric collection interval.
+/// Minimum time between two collections from a remote.
 pub const MIN_COLLECTION_INTERVAL: u64 = 10;
 /// Minimum time between a failed collection attempt and a retry for a view.
 const FAILED_COLLECTION_RETRY_INTERVAL: u64 = 120;
@@ -83,16 +81,16 @@ impl RemoteMetricCollectionTask {
     /// This function never returns.
     #[tracing::instrument(skip_all, name = "metric_collection_task")]
     pub(super) async fn run(&mut self) {
-        let (mut timer, first_tick) = Self::setup_timer(DEFAULT_COLLECTION_INTERVAL);
+        let mut interval = collection_interval();
+        let (mut timer, first_tick) = Self::setup_timer(interval);
 
         log::debug!(
-            "metric collection starting up. Collection interval set to {} seconds.",
-            DEFAULT_COLLECTION_INTERVAL,
+            "metric collection starting up. Collection interval set to {interval} seconds."
         );
         // Check and fetch any remote which would be overdue by the time the
         // timer first fires.
         if let Some(remote_config) = Self::load_remote_config() {
-            self.fetch_overdue(&remote_config, first_tick, DEFAULT_COLLECTION_INTERVAL)
+            self.fetch_overdue(&remote_config, first_tick, interval)
                 .await;
         }
 
@@ -100,6 +98,15 @@ impl RemoteMetricCollectionTask {
             tokio::select! {
                 _ = timer.tick() => {
                     self.handle_tick().await;
+
+                    let configured_interval = collection_interval();
+                    if configured_interval != interval {
+                        log::info!(
+                            "metric collection interval changed to {configured_interval} seconds"
+                        );
+                        interval = configured_interval;
+                        (timer, _) = Self::setup_timer(interval);
+                    }
                 }
 
                 Some(message) = self.control_message_rx.recv() => {
@@ -417,6 +424,21 @@ impl RemoteMetricCollectionTask {
         status.last_attempt = Some(proxmox_time::epoch_i64());
 
         (remote.id, status)
+    }
+}
+
+/// Get the configured metric collection interval, falling back to the default if reading the node
+/// config fails.
+fn collection_interval() -> u64 {
+    match pdm_config::node::config() {
+        Ok((config, _)) => config.metric_collection_interval(),
+        Err(err) => {
+            let interval = pdm_api_types::METRIC_COLLECTION_INTERVAL_DEFAULT;
+            log::error!(
+                "could not read node config, collecting metrics every {interval} seconds - {err:#}"
+            );
+            interval
+        }
     }
 }
 

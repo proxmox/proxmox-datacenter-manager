@@ -21,6 +21,18 @@ pub const REMOTE_TASK_MAX_DAYS_SCHEMA: Schema = IntegerSchema::new(
 .default(REMOTE_TASK_MAX_DAYS_DEFAULT as i64)
 .schema();
 
+/// Default interval in seconds at which metrics are collected from the remotes.
+pub const METRIC_COLLECTION_INTERVAL_DEFAULT: u64 = 600;
+
+// Remotes keep about 30 minutes of metrics. The maximum leaves room for one missed scheduled
+// collection, but longer delays can still leave gaps.
+pub const METRIC_COLLECTION_INTERVAL_SCHEMA: Schema =
+    IntegerSchema::new("Interval in seconds at which metrics are collected from the remotes.")
+        .minimum(60)
+        .maximum(900)
+        .default(METRIC_COLLECTION_INTERVAL_DEFAULT as i64)
+        .schema();
+
 #[api(
     properties: {
        "http-proxy": {
@@ -45,6 +57,10 @@ pub const REMOTE_TASK_MAX_DAYS_SCHEMA: Schema = IntegerSchema::new(
         },
         "remote-task-max-days": {
             schema: REMOTE_TASK_MAX_DAYS_SCHEMA,
+            optional: true,
+        },
+        "metric-collection-interval": {
+            schema: METRIC_COLLECTION_INTERVAL_SCHEMA,
             optional: true,
         },
     },
@@ -73,6 +89,9 @@ pub struct NodeConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_task_max_days: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metric_collection_interval: Option<u64>,
 }
 
 impl NodeConfig {
@@ -80,5 +99,11 @@ impl NodeConfig {
     pub fn remote_task_max_days(&self) -> u32 {
         self.remote_task_max_days
             .unwrap_or(REMOTE_TASK_MAX_DAYS_DEFAULT)
+    }
+
+    /// Interval in seconds at which metrics are collected from the remotes.
+    pub fn metric_collection_interval(&self) -> u64 {
+        self.metric_collection_interval
+            .unwrap_or(METRIC_COLLECTION_INTERVAL_DEFAULT)
     }
 }
