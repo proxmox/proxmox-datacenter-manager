@@ -804,7 +804,7 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
             )
             .tip(tr!("Snapshots"))
         })
-        .with_optional_child((!template).then(|| {
+        .with_child({
             let remote = remote.clone();
             let node = node.clone();
             let name = entry.resource.name().to_string();
@@ -824,7 +824,7 @@ fn guest_actions(link: &LoadableComponentScope<GuestPanelComp>, entry: &GuestEnt
                     }),
             )
             .tip(tr!("Migrate"))
-        }))
+        })
         .with_child(
             Tooltip::new(
                 ActionIcon::new("fa fa-fw fa-external-link")

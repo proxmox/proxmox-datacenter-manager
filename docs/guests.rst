@@ -65,7 +65,7 @@ enabled according to its current state:
 * **Shutdown**: gracefully shut down a running guest.
 * **Snapshots**: open the snapshot management dialog for the guest (see below).
 * **Migrate**: migrate the guest to another node, within the same remote
-  (cluster) or across remotes. Not offered for templates.
+  (cluster) or across remotes.
 * **Open in PVE UI**: open the guest in the backing Proxmox VE web interface in
   a new tab.
 
