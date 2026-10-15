@@ -122,9 +122,8 @@ fn map_status(
             (
                 Status::Error.into(),
                 tr!(
-                    "{0} of {1} nodes are offline",
-                    offline,
-                    online + offline + unknown,
+                    "One of {0} nodes is offline" | "{n} of {0} nodes are offline" % *offline,
+                    online + offline + unknown
                 ),
             )
         }
@@ -132,7 +131,8 @@ fn map_status(
             search_terms.push(SearchTerm::new("unknown").category(Some("status")));
             (
                 Status::Warning.into(),
-                tr!("{0} nodes have an unknown status", unknown),
+                tr!("One node has an unknown status"
+                    | "{n} nodes have an unknown status" % *unknown),
             )
         }
         NodeStatusCount { online, .. } if failed_remotes > 0 => match remote_type {
@@ -148,7 +148,10 @@ fn map_status(
                 ),
             ),
         },
-        NodeStatusCount { online, .. } => (Status::Success.into(), tr!("{0} nodes online", online)),
+        NodeStatusCount { online, .. } => (
+            Status::Success.into(),
+            tr!("One node online" | "{n} nodes online" % *online),
+        ),
     };
 
     (icon, status_msg, search_terms)
