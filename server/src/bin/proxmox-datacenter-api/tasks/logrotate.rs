@@ -47,15 +47,24 @@ pub async fn schedule_task_log_rotate() {
                 let max_size = 512 * 1024 - 1; // an entry has ~ 100b, so > 5000 entries/file
                 let max_files = 20; // times twenty files gives > 100000 task entries
 
-                // TODO: Make this configurable
-                let max_days = None;
+                // Without the configured retention, keep all archive files rather than apply the
+                // default, which could remove archives that the configured retention keeps.
+                let (max_files, max_days) = match pdm_config::node::config() {
+                    Ok((config, _)) => (Some(max_files), config.task_log_max_days),
+                    Err(err) => {
+                        log::warn!(
+                            "could not read node config, keeping all task log archives - {err:#}"
+                        );
+                        (None, None)
+                    }
+                };
 
                 let options = proxmox_product_config::default_create_options();
 
                 let has_rotated = proxmox_rest_server::rotate_task_log_archive(
                     max_size,
                     true,
-                    Some(max_files),
+                    max_files,
                     max_days,
                     Some(options),
                 )?;

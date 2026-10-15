@@ -92,4 +92,14 @@ mod tests {
         assert!(parse("metric-collection-interval: 59\n").is_err());
         assert!(parse("metric-collection-interval: 901\n").is_err());
     }
+
+    #[test]
+    fn task_log_max_days() {
+        assert_eq!(parse("").unwrap().task_log_max_days, None);
+        assert_eq!(
+            parse("task-log-max-days: 90\n").unwrap().task_log_max_days,
+            Some(90)
+        );
+        assert!(parse("task-log-max-days: 0\n").is_err());
+    }
 }

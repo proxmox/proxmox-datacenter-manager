@@ -33,6 +33,13 @@ pub const METRIC_COLLECTION_INTERVAL_SCHEMA: Schema =
         .default(METRIC_COLLECTION_INTERVAL_DEFAULT as i64)
         .schema();
 
+pub const TASK_LOG_MAX_DAYS_SCHEMA: Schema = IntegerSchema::new(
+    "Retention period in days for the task archive of this host. Individual task logs may be kept \
+    longer. Without it, the number of archive files is limited instead.",
+)
+.minimum(1)
+.schema();
+
 #[api(
     properties: {
        "http-proxy": {
@@ -61,6 +68,10 @@ pub const METRIC_COLLECTION_INTERVAL_SCHEMA: Schema =
         },
         "metric-collection-interval": {
             schema: METRIC_COLLECTION_INTERVAL_SCHEMA,
+            optional: true,
+        },
+        "task-log-max-days": {
+            schema: TASK_LOG_MAX_DAYS_SCHEMA,
             optional: true,
         },
     },
@@ -92,6 +103,9 @@ pub struct NodeConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric_collection_interval: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_log_max_days: Option<usize>,
 }
 
 impl NodeConfig {

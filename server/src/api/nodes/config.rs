@@ -54,6 +54,8 @@ pub enum DeletableProperty {
     RemoteTaskMaxDays,
     /// Delete the metric-collection-interval property.
     MetricCollectionInterval,
+    /// Delete the task-log-max-days property.
+    TaskLogMaxDays,
 }
 
 #[api(
@@ -118,6 +120,9 @@ pub fn update_node_config(
                 DeletableProperty::MetricCollectionInterval => {
                     config.metric_collection_interval = None;
                 }
+                DeletableProperty::TaskLogMaxDays => {
+                    config.task_log_max_days = None;
+                }
             }
         }
     }
@@ -142,6 +147,9 @@ pub fn update_node_config(
     }
     if update.metric_collection_interval.is_some() {
         config.metric_collection_interval = update.metric_collection_interval;
+    }
+    if update.task_log_max_days.is_some() {
+        config.task_log_max_days = update.task_log_max_days;
     }
 
     pdm_config::node::save_config(&config)?;
