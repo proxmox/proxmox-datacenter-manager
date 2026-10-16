@@ -148,6 +148,8 @@ fn map_status(
                 ),
             ),
         },
+        // no remote of this type, or none in the view
+        NodeStatusCount { online: 0, .. } => (Status::Unknown.into(), tr!("No nodes available")),
         NodeStatusCount { online, .. } => (
             Status::Success.into(),
             tr!("One node online" | "{n} nodes online" % *online),
