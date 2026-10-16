@@ -354,7 +354,7 @@ impl LoadableComponent for ViewGridComp {
             ViewState::Remove => self.selection.selected_key().map(|key| {
                 ConfirmDialog::new(
                     tr!("Confirm"),
-                    tr!("Are you sure you want to remove '{0}'", key.to_string()),
+                    tr!("Are you sure you want to remove '{0}'?", key.to_string()),
                 )
                 .on_confirm({
                     let link = ctx.link().clone();
