@@ -218,6 +218,15 @@ impl RemoteIterator {
     pub fn into_names(self) -> impl Iterator<Item = String> {
         self.remotes.into_iter().map(|(name, _)| name)
     }
+
+    /// Consume the builder and return the remotes for a refresh of their cached state. Fails if
+    /// there are none, as the refresh would then do nothing.
+    pub fn into_remotes_to_refresh(self) -> Result<Vec<Remote>, Error> {
+        if self.remotes.is_empty() {
+            http_bail!(FORBIDDEN, "no remote that the user may refresh");
+        }
+        Ok(self.into_remotes().collect())
+    }
 }
 
 /// Consuming iteration yields `(String, Remote)` pairs.

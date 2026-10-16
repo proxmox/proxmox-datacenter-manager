@@ -189,6 +189,7 @@ async fn task_statistics(
                 description: "Optional list of remotes to fetch tasks from.",
                 optional: true,
                 type: Array,
+                min_length: 1,
                 items: {
                     schema: REMOTE_ID_SCHEMA,
                 },
@@ -235,24 +236,10 @@ pub fn refresh_remote_tasks(
 
         configs
     } else {
-        if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_MODIFY)? {
-            http_bail!(FORBIDDEN, "user has no access to resources");
-        }
-
-        config
-            .into_iter()
-            .filter_map(|(remote_name, remote)| {
-                user_info
-                    .check_privs(
-                        &auth_id,
-                        &["resource", &remote_name],
-                        PRIV_RESOURCE_MODIFY,
-                        false,
-                    )
-                    .is_ok()
-                    .then_some(remote)
-            })
-            .collect()
+        // a refresh queries a remote as a whole, so a privilege below it is not enough
+        super::RemoteIterator::from_config(config)
+            .all_privs(&user_info, &auth_id, PRIV_RESOURCE_MODIFY)
+            .into_remotes_to_refresh()?
     };
 
     let upid_str = WorkerTask::spawn(

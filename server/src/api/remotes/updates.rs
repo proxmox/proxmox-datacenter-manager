@@ -87,14 +87,9 @@ pub fn refresh_remote_update_summaries(rpcenv: &mut dyn RpcEnvironment) -> Resul
         .parse()?;
     let user_info = CachedUserInfo::new()?;
 
-    if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_MODIFY)? {
-        http_bail!(FORBIDDEN, "user has no access to resources");
-    }
-
     let remotes: Vec<Remote> = RemoteIterator::new(pdm_config::remotes::instance())?
         .all_privs(&user_info, &auth_id, PRIV_RESOURCE_MODIFY)
-        .into_remotes()
-        .collect();
+        .into_remotes_to_refresh()?;
 
     let upid_str = WorkerTask::spawn(
         "refresh-remote-updates",
