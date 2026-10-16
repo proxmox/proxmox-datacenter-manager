@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use yew::{
-    AttrValue, Component, Properties, html,
+    AttrValue, Callback, Component, Properties, html,
     html::IntoPropValue,
     virtual_dom::{VComp, VNode},
 };
@@ -18,8 +18,8 @@ use pwt::{
     props::{ContainerBuilder, FieldBuilder, WidgetBuilder},
     tr,
     widget::{
-        Column, Fa, Row,
-        data_table::{DataTableColumn, DataTableHeader},
+        ActionIcon, Column, Fa, Row, Tooltip,
+        data_table::{DataTableCellRenderArgs, DataTableColumn, DataTableHeader},
     },
 };
 use pwt_macros::builder;
@@ -46,7 +46,9 @@ pub struct PbsRemoteTaskList {
     upid: Option<(String, Option<i64>)>,
 }
 
-fn columns() -> Rc<Vec<DataTableHeader<TaskListItem>>> {
+fn columns(
+    on_show_task: Callback<(String, Option<i64>)>,
+) -> Rc<Vec<DataTableHeader<TaskListItem>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Start Time"))
             .width("130px")
@@ -99,6 +101,26 @@ fn columns() -> Rc<Vec<DataTableHeader<TaskListItem>>> {
                 Some(text) => html! {text},
             })
             .into(),
+        // as in Proxmox VE, so that it is clear that a task can be opened
+        DataTableColumn::new("")
+            .width("30px")
+            .justify("center")
+            .render_cell(move |args: &mut DataTableCellRenderArgs<TaskListItem>| {
+                // the icon has its own spacing and fills the column; the padding of a cell would
+                // clip it
+                args.add_class("pwt-px-0");
+                let item = args.record();
+                let task = (item.upid.clone(), item.endtime);
+                let on_show_task = on_show_task.clone();
+                Tooltip::new(
+                    ActionIcon::new("fa fa-chevron-right")
+                        .aria_label(tr!("Open Task"))
+                        .on_activate(move |_| on_show_task.emit(task.clone())),
+                )
+                .tip(tr!("Open Task"))
+                .into()
+            })
+            .into(),
     ])
 }
 
@@ -106,9 +128,9 @@ impl Component for PbsRemoteTaskList {
     type Message = Option<(String, Option<i64>)>;
     type Properties = RemoteTaskList;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
+    fn create(ctx: &yew::Context<Self>) -> Self {
         Self {
-            columns: columns(),
+            columns: columns(ctx.link().callback(Some)),
             upid: None,
         }
     }
