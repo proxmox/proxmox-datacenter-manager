@@ -5,6 +5,9 @@ use pwt::widget::{Column, Fa, Row};
 mod top_entities;
 pub use top_entities::create_top_entities_panel;
 
+mod ceph_panel;
+pub use ceph_panel::create_ceph_panel;
+
 mod subscription_info;
 pub use subscription_info::create_subscription_panel;
 

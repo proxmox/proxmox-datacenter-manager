@@ -28,11 +28,11 @@ use crate::dashboard::refresh_config_edit::{
 use crate::dashboard::subscription_info::create_subscriptions_dialog;
 use crate::dashboard::tasks::get_task_options;
 use crate::dashboard::{
-    DashboardStatusRow, RunningMigration, RunningMigrationCache, create_gauge_panel,
-    create_guest_panel, create_map_panel, create_node_panel, create_pbs_datastores_panel,
-    create_refresh_config_edit_window, create_remote_panel, create_resource_tree, create_sdn_panel,
-    create_subscription_panel, create_task_summary_panel, create_top_entities_panel,
-    create_updates_panel, load_running_migrations,
+    DashboardStatusRow, RunningMigration, RunningMigrationCache, create_ceph_panel,
+    create_gauge_panel, create_guest_panel, create_map_panel, create_node_panel,
+    create_pbs_datastores_panel, create_refresh_config_edit_window, create_remote_panel,
+    create_resource_tree, create_sdn_panel, create_subscription_panel, create_task_summary_panel,
+    create_top_entities_panel, create_updates_panel, load_running_migrations,
 };
 use crate::pve::blocked_reason;
 use crate::remotes::AddWizard;
@@ -40,6 +40,7 @@ use crate::renderer::empty_state;
 use crate::widget::RedrawController;
 use crate::{LoadResult, RemoteList, pdm_client};
 
+use pdm_api_types::ceph::CephClusterListEntry;
 use pdm_api_types::remote_updates::UpdateSummary;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::ResourcesStatus;
@@ -131,6 +132,7 @@ pub enum LoadingResult {
     Locations(Result<HashMap<String, CachedLocationInfo>, Error>),
     Migrations(Result<Vec<RunningMigration>, Error>),
     Updates(Result<UpdateSummary, Error>),
+    CephClusters(Result<Vec<CephClusterListEntry>, Error>),
     All,
 }
 
@@ -200,6 +202,7 @@ struct WidgetRenderArgs {
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
     migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
     updates: SharedState<LoadResult<UpdateSummary, Error>>,
+    ceph_clusters: SharedState<LoadResult<Vec<CephClusterListEntry>, Error>>,
     redraw_controller: RedrawController,
 }
 
@@ -219,6 +222,7 @@ fn render_widget(
         locations,
         migrations,
         updates,
+        ceph_clusters,
         redraw_controller,
     } = render_args;
 
@@ -259,8 +263,9 @@ fn render_widget(
             remote_type,
         } => create_gauge_panel(*resource, *remote_type, status),
         WidgetType::Map => create_map_panel(status, locations, migrations),
-        // the update overview needs access to the remotes, which a view does not grant
+        // their overview pages need access to the remotes, which a view does not grant
         WidgetType::Updates => create_updates_panel(updates, may_audit_remotes),
+        WidgetType::Ceph => create_ceph_panel(ceph_clusters, may_audit_remotes),
         WidgetType::UnknownWidget { widget_type, .. } => create_unknown_widget_panel(widget_type),
     };
 
@@ -465,13 +470,24 @@ impl ViewComp {
                     }
                 };
 
+                let ceph_future = async {
+                    if required.ceph_clusters {
+                        let res = pdm_client()
+                            .list_ceph_clusters(view.as_deref())
+                            .await
+                            .map_err(Error::from);
+                        link.send_message(Msg::LoadingResult(LoadingResult::CephClusters(res)));
+                    }
+                };
+
                 join!(
                     status_future,
                     entities_future,
                     tasks_future,
                     subs_future,
                     location_future,
-                    updates_future
+                    updates_future,
+                    ceph_future
                 );
                 link.send_message(Msg::LoadingResult(LoadingResult::All));
             }));
@@ -491,6 +507,7 @@ struct RequiredApiCalls {
     locations: bool,
     migrations: bool,
     updates: bool,
+    ceph_clusters: bool,
 }
 
 async fn load_subscriptions(
@@ -536,6 +553,7 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                             api_calls.migrations = true;
                         }
                         WidgetType::Updates => api_calls.updates = true,
+                        WidgetType::Ceph => api_calls.ceph_clusters = true,
                         WidgetType::UnknownWidget { .. } => {}
                     }
                 }
@@ -662,6 +680,7 @@ impl Component for ViewComp {
                 locations: SharedState::new(LoadResult::new()),
                 migrations: SharedState::new(LoadResult::new()),
                 updates: SharedState::new(LoadResult::new()),
+                ceph_clusters: SharedState::new(LoadResult::new()),
                 redraw_controller: RedrawController::new(),
             },
             running_migrations: Default::default(),
@@ -726,6 +745,9 @@ impl Component for ViewComp {
                 }
                 LoadingResult::Updates(updates) => {
                     self.render_args.updates.write().update(updates);
+                }
+                LoadingResult::CephClusters(clusters) => {
+                    self.render_args.ceph_clusters.write().update(clusters);
                 }
                 LoadingResult::All => {
                     self.loading = false;

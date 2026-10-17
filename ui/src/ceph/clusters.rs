@@ -34,7 +34,7 @@ use super::renderer::{
 /// Icon severity and label for the Health cell. A non-`Detected` cluster shows its detection state
 /// (the health overlay is stale or unknown then), so the list keeps surfacing unreachable/gone
 /// clusters without a separate column.
-fn health_cell(item: &CephClusterListEntry) -> (Status, String) {
+pub(crate) fn health_cell(item: &CephClusterListEntry) -> (Status, String) {
     match item.state {
         CephClusterState::Detected => (
             ceph_health_status(item.health.as_deref()),
