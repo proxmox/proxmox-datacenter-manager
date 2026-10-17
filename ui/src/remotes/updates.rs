@@ -9,7 +9,8 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use yew::{ContextHandle, Html, Properties, html};
 
 use pdm_api_types::remote_updates::{
-    NodeUpdateStatus, NodeUpdateSummary, ProductRepositoryStatus, RemoteUpdateStatus, UpdateSummary,
+    NodeUpdateStatus, NodeUpdateSummary, ProductRepositoryStatus, RemoteUpdateStatus,
+    RemoteUpdateSummary, UpdateSummary,
 };
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::{PRIV_RESOURCE_MODIFY, PRIV_SYS_CONSOLE};
@@ -339,15 +340,10 @@ fn build_store_from_response(update_summary: UpdateSummary) -> SlabTree<UpdateTr
         let nodes = BTreeMap::from_iter(remote_summary.nodes.deref());
 
         for (node_name, node_summary) in nodes {
-            match node_summary.status {
-                NodeUpdateStatus::Success => {
-                    if node_summary.number_of_updates > 0 {
-                        number_of_updatable_nodes += 1;
-                    }
-                }
-                NodeUpdateStatus::Error => {
-                    number_of_failed_nodes += 1;
-                }
+            match classify_node_update(node_summary) {
+                NodeUpdateState::Updatable => number_of_updatable_nodes += 1,
+                NodeUpdateState::Failed => number_of_failed_nodes += 1,
+                NodeUpdateState::UpToDate => {}
             }
 
             // A failed node carries no meaningful repository status, so only successfully polled
@@ -891,20 +887,24 @@ fn render_remote_update_status(entry: &RemoteEntry, expanded: bool) -> Row {
 fn render_node_update_status(entry: &NodeEntry) -> Html {
     let mut row = Row::new().class(css::AlignItems::Baseline).gap(2);
 
-    let tooltip = if entry.summary.status == NodeUpdateStatus::Error {
-        row = row.with_child(render_status_icon(StatusIcon::Error));
-        if let Some(status) = &entry.summary.status_message {
-            tr!("Failed to retrieve update status: {0}", status)
-        } else {
-            tr!("Unknown error")
+    let tooltip = match classify_node_update(&entry.summary) {
+        NodeUpdateState::Failed => {
+            row = row.with_child(render_status_icon(StatusIcon::Error));
+            if let Some(status) = &entry.summary.status_message {
+                tr!("Failed to retrieve update status: {0}", status)
+            } else {
+                tr!("Unknown error")
+            }
         }
-    } else if entry.summary.number_of_updates > 0 {
-        row = row.with_child(render_status_icon(StatusIcon::Updatable));
-        row = row.with_child(format!("{}", entry.summary.number_of_updates));
-        tr!("One update pending" | "{n} updates pending" % entry.summary.number_of_updates)
-    } else {
-        row = row.with_child(render_status_icon(StatusIcon::Ok));
-        tr!("Up-to-date")
+        NodeUpdateState::Updatable => {
+            row = row.with_child(render_status_icon(StatusIcon::Updatable));
+            row = row.with_child(format!("{}", entry.summary.number_of_updates));
+            tr!("One update pending" | "{n} updates pending" % entry.summary.number_of_updates)
+        }
+        NodeUpdateState::UpToDate => {
+            row = row.with_child(render_status_icon(StatusIcon::Ok));
+            tr!("Up-to-date")
+        }
     };
 
     let mut tip = Column::new().with_child(tooltip);
@@ -1058,7 +1058,43 @@ fn shell_supported(node_entry: &NodeEntry) -> bool {
         .is_none_or(|version| version >= proxmox_deb_version::Version::new("9.1.0", None))
 }
 
-enum StatusIcon {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeUpdateState {
+    UpToDate,
+    Updatable,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RemoteNodeUpdateCounts {
+    pub up_to_date: u64,
+    pub updatable: u64,
+    pub failed: u64,
+}
+
+pub(crate) fn classify_node_update(summary: &NodeUpdateSummary) -> NodeUpdateState {
+    if summary.status == NodeUpdateStatus::Error {
+        NodeUpdateState::Failed
+    } else if summary.number_of_updates > 0 {
+        NodeUpdateState::Updatable
+    } else {
+        NodeUpdateState::UpToDate
+    }
+}
+
+pub(crate) fn count_remote_node_updates(summary: &RemoteUpdateSummary) -> RemoteNodeUpdateCounts {
+    let mut counts = RemoteNodeUpdateCounts::default();
+    for node in summary.nodes.values() {
+        match classify_node_update(node) {
+            NodeUpdateState::UpToDate => counts.up_to_date += 1,
+            NodeUpdateState::Updatable => counts.updatable += 1,
+            NodeUpdateState::Failed => counts.failed += 1,
+        }
+    }
+    counts
+}
+
+pub(crate) enum StatusIcon {
     Ok,
     Updatable,
     Error,
@@ -1066,7 +1102,7 @@ enum StatusIcon {
     Unknown,
 }
 
-fn render_status_icon(icon: StatusIcon) -> Fa {
+pub(crate) fn render_status_icon(icon: StatusIcon) -> Fa {
     let (icon_class, icon_scheme) = match icon {
         StatusIcon::Ok => ("check", FontColor::Success),
         StatusIcon::Error => ("times-circle", FontColor::Error),

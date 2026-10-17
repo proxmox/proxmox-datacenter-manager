@@ -341,6 +341,8 @@ pub enum WidgetType {
     },
     /// A simple map
     Map,
+    /// The update status of the remote nodes
+    Updates,
     #[serde(untagged)]
     #[serde(rename_all = "kebab-case")]
     /// Catches all widgets for unknown types.
@@ -439,6 +441,19 @@ mod test {
 
         // saving the layout again must keep what this version does not understand
         assert_eq!(serde_json::to_value(&parsed).unwrap(), layout);
+    }
+
+    #[test]
+    fn known_widgets_round_trip() {
+        let widgets = [serde_json::json!({ "widget-type": "updates", "title": "Updates" })];
+        for widget in widgets {
+            let parsed: RowWidget = serde_json::from_value(widget.clone()).unwrap();
+            assert!(
+                !matches!(parsed.r#type, WidgetType::UnknownWidget { .. }),
+                "{widget}"
+            );
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), widget);
+        }
     }
 
     #[test]

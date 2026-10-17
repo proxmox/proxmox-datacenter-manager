@@ -6,14 +6,13 @@ use yew::virtual_dom::{VComp, VNode};
 use pdm_api_types::resource::{PbsDatastoreStatusCount, ResourceType, ResourcesStatus};
 use pdm_search::{Search, SearchTerm};
 use proxmox_yew_comp::Status;
-use pwt::css::{self, TextAlign};
 use pwt::prelude::*;
 use pwt::state::SharedState;
-use pwt::widget::{Container, Fa, List, ListTile, Panel, error_message};
+use pwt::widget::{Fa, ListTile, Panel, error_message};
 
 use crate::LoadResult;
-use crate::dashboard::create_title_with_icon;
 use crate::dashboard::view::add_current_view_to_search;
+use crate::dashboard::{count_tile, create_title_with_icon, tile_list};
 use crate::search_provider::get_search_provider;
 
 use super::loading_column;
@@ -85,14 +84,7 @@ impl yew::Component for PbsDatastoresPanelComponent {
             .filter_map(|row| create_list_tile(ctx.link(), row))
             .collect();
 
-        let list = List::new(tiles.len() as u64, move |idx: u64| {
-            tiles[idx as usize].clone()
-        })
-        .padding(4)
-        .class(css::Flex::Fill)
-        .grid_template_columns("auto auto 1fr auto");
-
-        list.into()
+        tile_list(tiles, "auto auto 1fr auto").into()
     }
 }
 
@@ -128,28 +120,12 @@ fn create_list_tile(
         StatusRow::All(count) => (Fa::new("database"), count, tr!("All"), None),
     };
 
-    Some(
-        ListTile::new()
-            .tabindex(0)
-            .interactive(true)
-            .with_child(icon)
-            .with_child(Container::new().padding_x(2).with_child(name))
-            .with_child(
-                Container::new()
-                    .class(TextAlign::Right)
-                    .padding_end(2)
-                    .with_child(count),
-            )
-            .with_child(Fa::new("search"))
-            .onclick(link.callback(move |_| create_pbs_datastores_status_search_term(search_term)))
-            .onkeydown(link.batch_callback(move |event: KeyboardEvent| {
-                matches!(event.key().as_str(), "Enter" | " ").then(|| {
-                    // Space would scroll the dashboard as well
-                    event.prevent_default();
-                    create_pbs_datastores_status_search_term(search_term)
-                })
-            })),
-    )
+    Some(count_tile(
+        icon,
+        name,
+        count,
+        link.callback(move |_| create_pbs_datastores_status_search_term(search_term)),
+    ))
 }
 
 fn create_pbs_datastores_status_search_term(search_term: Option<(&str, &str)>) -> Search {

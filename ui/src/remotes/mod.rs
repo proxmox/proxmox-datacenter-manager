@@ -34,7 +34,7 @@ pub use tasks::RemoteTaskList;
 mod package_versions;
 use package_versions::PackageVersions;
 
-mod updates;
+pub(crate) mod updates;
 pub use updates::UpdateTree;
 
 mod remove_remote;

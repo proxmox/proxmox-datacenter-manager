@@ -5,10 +5,9 @@ use anyhow::Error;
 use yew::Properties;
 use yew::virtual_dom::{VComp, VNode};
 
-use pwt::css::{self, TextAlign};
 use pwt::prelude::*;
 use pwt::state::SharedState;
-use pwt::widget::{Container, Fa, List, ListTile, Panel, error_message};
+use pwt::widget::{Fa, ListTile, Panel, error_message};
 
 use proxmox_yew_comp::GuestState;
 
@@ -16,8 +15,8 @@ use pdm_api_types::resource::{GuestStatusCount, ResourceType, ResourcesStatus};
 use pdm_search::{Search, SearchTerm};
 
 use crate::LoadResult;
-use crate::dashboard::create_title_with_icon;
 use crate::dashboard::view::add_current_view_to_search;
+use crate::dashboard::{count_tile, create_title_with_icon, tile_list};
 use crate::pve::GuestType;
 use crate::search_provider::get_search_provider;
 
@@ -98,14 +97,7 @@ impl yew::Component for PdmGuestPanel {
             .filter_map(|row| create_list_tile(ctx.link(), guest_type, row))
             .collect();
 
-        let list = List::new(tiles.len() as u64, move |idx: u64| {
-            tiles[idx as usize].clone()
-        })
-        .padding(4)
-        .class(css::Flex::Fill)
-        .grid_template_columns("auto auto 1fr auto");
-
-        list.into()
+        tile_list(tiles, "auto auto 1fr auto").into()
     }
 }
 
@@ -156,30 +148,12 @@ fn create_list_tile(
         ),
     };
 
-    Some(
-        ListTile::new()
-            .tabindex(0)
-            .interactive(true)
-            .with_child(icon)
-            .with_child(Container::new().padding_x(2).with_child(text))
-            .with_child(
-                Container::new()
-                    .class(TextAlign::Right)
-                    // FIXME: replace with `column_gap` to `List` when implemented
-                    .padding_end(2)
-                    .with_child(count),
-            )
-            .with_child(Fa::new("search"))
-            // FIXME: replace with on_activate for `ListTile` when implemented
-            .onclick(link.callback(move |_| create_guest_search_term(guest_type, status, template)))
-            .onkeydown(link.batch_callback(move |event: KeyboardEvent| {
-                matches!(event.key().as_str(), "Enter" | " ").then(|| {
-                    // Space would scroll the dashboard as well
-                    event.prevent_default();
-                    create_guest_search_term(guest_type, status, template)
-                })
-            })),
-    )
+    Some(count_tile(
+        icon,
+        text,
+        count,
+        link.callback(move |_| create_guest_search_term(guest_type, status, template)),
+    ))
 }
 
 fn create_guest_search_term(

@@ -32,7 +32,7 @@ use crate::dashboard::{
     create_guest_panel, create_map_panel, create_node_panel, create_pbs_datastores_panel,
     create_refresh_config_edit_window, create_remote_panel, create_resource_tree, create_sdn_panel,
     create_subscription_panel, create_task_summary_panel, create_top_entities_panel,
-    load_running_migrations,
+    create_updates_panel, load_running_migrations,
 };
 use crate::pve::blocked_reason;
 use crate::remotes::AddWizard;
@@ -40,6 +40,7 @@ use crate::renderer::empty_state;
 use crate::widget::RedrawController;
 use crate::{LoadResult, RemoteList, pdm_client};
 
+use pdm_api_types::remote_updates::UpdateSummary;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::ResourcesStatus;
 use pdm_api_types::subscription::RemoteSubscriptions;
@@ -129,6 +130,7 @@ pub enum LoadingResult {
     SubscriptionInfo(Result<Vec<RemoteSubscriptions>, Error>),
     Locations(Result<HashMap<String, CachedLocationInfo>, Error>),
     Migrations(Result<Vec<RunningMigration>, Error>),
+    Updates(Result<UpdateSummary, Error>),
     All,
 }
 
@@ -197,6 +199,7 @@ struct WidgetRenderArgs {
     statistics: SharedState<LoadResult<TaskStatistics, Error>>,
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
     migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
+    updates: SharedState<LoadResult<UpdateSummary, Error>>,
     redraw_controller: RedrawController,
 }
 
@@ -206,6 +209,7 @@ fn render_widget(
     render_args: WidgetRenderArgs,
     refresh_config: RefreshConfig,
     may_add_remotes: bool,
+    may_audit_remotes: bool,
 ) -> Html {
     let WidgetRenderArgs {
         status,
@@ -214,6 +218,7 @@ fn render_widget(
         statistics,
         locations,
         migrations,
+        updates,
         redraw_controller,
     } = render_args;
 
@@ -254,6 +259,8 @@ fn render_widget(
             remote_type,
         } => create_gauge_panel(*resource, *remote_type, status),
         WidgetType::Map => create_map_panel(status, locations, migrations),
+        // the update overview needs access to the remotes, which a view does not grant
+        WidgetType::Updates => create_updates_panel(updates, may_audit_remotes),
         WidgetType::UnknownWidget { widget_type, .. } => create_unknown_widget_panel(widget_type),
     };
 
@@ -448,12 +455,23 @@ impl ViewComp {
                     }
                 };
 
+                let updates_future = async {
+                    if required.updates {
+                        let res = pdm_client()
+                            .remote_update_summary(view.as_deref())
+                            .await
+                            .map_err(Error::from);
+                        link.send_message(Msg::LoadingResult(LoadingResult::Updates(res)));
+                    }
+                };
+
                 join!(
                     status_future,
                     entities_future,
                     tasks_future,
                     subs_future,
-                    location_future
+                    location_future,
+                    updates_future
                 );
                 link.send_message(Msg::LoadingResult(LoadingResult::All));
             }));
@@ -472,6 +490,7 @@ struct RequiredApiCalls {
     subscriptions: bool,
     locations: bool,
     migrations: bool,
+    updates: bool,
 }
 
 async fn load_subscriptions(
@@ -516,6 +535,7 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                             api_calls.locations = true;
                             api_calls.migrations = true;
                         }
+                        WidgetType::Updates => api_calls.updates = true,
                         WidgetType::UnknownWidget { .. } => {}
                     }
                 }
@@ -641,6 +661,7 @@ impl Component for ViewComp {
                 subscriptions: SharedState::new(LoadResult::new()),
                 locations: SharedState::new(LoadResult::new()),
                 migrations: SharedState::new(LoadResult::new()),
+                updates: SharedState::new(LoadResult::new()),
                 redraw_controller: RedrawController::new(),
             },
             running_migrations: Default::default(),
@@ -702,6 +723,9 @@ impl Component for ViewComp {
                     // The map follows the migrations on its own, and they are loaded much too
                     // often to render the whole view each time. Only their error is shown here.
                     return error_text(&self.render_args.migrations) != old_error;
+                }
+                LoadingResult::Updates(updates) => {
+                    self.render_args.updates.write().update(updates);
                 }
                 LoadingResult::All => {
                     self.loading = false;
@@ -920,6 +944,7 @@ impl Component for ViewComp {
         let may_add_remotes = self
             .acl_context
             .check_privs(&["resource"], PRIV_RESOURCE_MODIFY);
+        let may_audit_remotes = self.may_audit_remotes();
 
         let state = match props.view {
             Some(_) => DefaultDashboard::Widgets,
@@ -1023,6 +1048,7 @@ impl Component for ViewComp {
                                 args.clone(),
                                 refresh_config.clone(),
                                 may_add_remotes,
+                                may_audit_remotes,
                             )
                         }
                     })

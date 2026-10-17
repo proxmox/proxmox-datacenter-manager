@@ -644,6 +644,9 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
                 .on_select(create_callback(WidgetType::Subscription)),
         )
         .with_item(
+            MenuItem::new(tr!("Updates Panel")).on_select(create_callback(WidgetType::Updates)),
+        )
+        .with_item(
             MenuItem::new(tr!("PBS Datastores"))
                 .on_select(create_callback(WidgetType::PbsDatastores)),
         )

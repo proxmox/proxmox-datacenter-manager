@@ -5,10 +5,10 @@ use anyhow::Error;
 use pdm_api_types::resource::{ResourceType, ResourcesStatus, SdnStatus, SdnZoneCount};
 use pdm_search::{Search, SearchTerm};
 use pwt::{
-    css::{self, FontColor, TextAlign},
+    css::FontColor,
     prelude::*,
     state::SharedState,
-    widget::{Container, Fa, List, ListTile, Panel, error_message},
+    widget::{Fa, ListTile, Panel, error_message},
 };
 use yew::{
     Properties,
@@ -16,8 +16,8 @@ use yew::{
 };
 
 use crate::LoadResult;
-use crate::dashboard::create_title_with_icon;
 use crate::dashboard::view::add_current_view_to_search;
+use crate::dashboard::{count_tile, create_title_with_icon, tile_list};
 use crate::search_provider::get_search_provider;
 
 use super::loading_column;
@@ -105,14 +105,7 @@ impl yew::Component for SdnZonePanelComponent {
             .filter_map(|row| create_list_tile(ctx.link(), row))
             .collect();
 
-        let list = List::new(tiles.len() as u64, move |idx: u64| {
-            tiles[idx as usize].clone()
-        })
-        .padding(4)
-        .class(css::Flex::Fill)
-        .grid_template_columns("auto auto 1fr auto");
-
-        list.into()
+        tile_list(tiles, "auto auto 1fr auto").into()
     }
 }
 
@@ -134,28 +127,12 @@ fn create_list_tile(
         None => tr!("All"),
     };
 
-    Some(
-        ListTile::new()
-            .tabindex(0)
-            .interactive(true)
-            .with_child(icon)
-            .with_child(Container::new().padding_x(2).with_child(name))
-            .with_child(
-                Container::new()
-                    .class(TextAlign::Right)
-                    .padding_end(2)
-                    .with_child(count),
-            )
-            .with_child(Fa::new("search"))
-            .onclick(link.callback(move |_| create_sdn_zone_search_term(status)))
-            .onkeydown(link.batch_callback(move |event: KeyboardEvent| {
-                matches!(event.key().as_str(), "Enter" | " ").then(|| {
-                    // Space would scroll the dashboard as well
-                    event.prevent_default();
-                    create_sdn_zone_search_term(status)
-                })
-            })),
-    )
+    Some(count_tile(
+        icon,
+        name,
+        count,
+        link.callback(move |_| create_sdn_zone_search_term(status)),
+    ))
 }
 
 fn create_sdn_zone_search_term(status: Option<SdnStatus>) -> Search {
