@@ -80,6 +80,11 @@ The following widgets are available:
 - The `map` widget plots the remotes on an interactive world map at their
   configured geographic location. Markers are colored by the remote's status,
   and markers that are close together are clustered as you zoom out.
+- The `updates` widget shows how many nodes are up to date, have pending
+  updates, or could not be checked. It uses the update status last fetched from
+  the remotes, which happens every six hours and when refreshing it in the
+  "Updates" tab of the "Remotes" menu. In a view, it covers the nodes of the
+  view. If you have audit access to remotes, clicking a row opens that tab.
 
 Map Widget
 ^^^^^^^^^^
