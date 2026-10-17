@@ -139,6 +139,18 @@ pub(crate) fn get_remote_list<C: yew::Component>(link: &yew::html::Scope<C>) -> 
     Some(list)
 }
 
+/// Redraw a component when the list of remotes changes, for what depends on it but can arrive after
+/// the component was created. The component keeps the returned handle.
+pub(crate) fn watch_remotes<C: proxmox_yew_comp::LoadableComponent>(
+    link: &proxmox_yew_comp::LoadableComponentScope<C>,
+) -> Option<yew::context::ContextHandle<RemoteList>> {
+    use proxmox_yew_comp::LoadableComponentScopeExt;
+
+    let redraw = link.clone();
+    let on_change = yew::Callback::from(move |_: RemoteList| redraw.send_redraw());
+    link.context(on_change).map(|(_, handle)| handle)
+}
+
 /// Get the given remote from the global remote list if loaded
 pub(crate) fn get_remote<C: yew::Component>(
     link: &yew::html::Scope<C>,
@@ -151,6 +163,22 @@ pub(crate) fn get_remote<C: yew::Component>(
     }
 
     None
+}
+
+/// Whether the user may refresh the cached state of a remote, which needs Resource.Modify on the
+/// remote itself, not only on one of its resources.
+pub(crate) fn may_refresh_remotes<C: yew::Component>(
+    link: &yew::html::Scope<C>,
+    acl: &proxmox_yew_comp::AclContext,
+) -> bool {
+    get_remote_list(link).is_some_and(|remotes| {
+        remotes.iter().any(|remote| {
+            acl.check_privs(
+                &["resource", &remote.id],
+                pdm_api_types::PRIV_RESOURCE_MODIFY,
+            )
+        })
+    })
 }
 
 /// Get a deep link to the given remote/id pair

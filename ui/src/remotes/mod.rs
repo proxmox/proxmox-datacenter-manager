@@ -57,7 +57,7 @@ use pwt::{
 use proxmox_yew_comp::{AclContext, Status};
 
 use pdm_api_types::resource::RemoteStatus;
-use pdm_api_types::{PRIV_RESOURCE_MODIFY, PRIV_SYS_AUDIT};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_AUDIT};
 
 /// Icon status and label for a remote's state, shared across the dashboard map and remote list.
 pub(crate) fn remote_status_display(status: &RemoteStatus) -> (Status, String) {
@@ -95,7 +95,7 @@ pub fn system_configuration() -> Html {
         );
 
     // the server refuses the update summary without the privilege on any resource
-    if may(|acl| acl.any_privs_below(&["resource"], PRIV_RESOURCE_MODIFY)) {
+    if may(|acl| acl.any_privs_below(&["resource"], PRIV_RESOURCE_AUDIT)) {
         panel.add_item_builder(
             TabBarItem::new()
                 .key("updates")

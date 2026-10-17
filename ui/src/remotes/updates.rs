@@ -8,11 +8,11 @@ use futures::Future;
 use yew::virtual_dom::{Key, VComp, VNode};
 use yew::{ContextHandle, Html, Properties, html};
 
-use pdm_api_types::PRIV_SYS_CONSOLE;
 use pdm_api_types::remote_updates::{
     NodeUpdateStatus, NodeUpdateSummary, ProductRepositoryStatus, RemoteUpdateStatus, UpdateSummary,
 };
 use pdm_api_types::remotes::RemoteType;
+use pdm_api_types::{PRIV_RESOURCE_MODIFY, PRIV_SYS_CONSOLE};
 use pwt::css::{AlignItems, FlexFit, TextAlign};
 use pwt::widget::data_table::{DataTableCellRenderArgs, DataTableCellRenderer};
 
@@ -209,6 +209,7 @@ struct UpdateTreeComponent {
     refreshing: bool,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
+    _remote_list_handle: Option<ContextHandle<crate::RemoteList>>,
 }
 
 pwt::impl_deref_mut_property!(
@@ -413,6 +414,8 @@ impl LoadableComponent for UpdateTreeComponent {
         let (acl_context, _acl_context_handle) = link
             .context(link.callback(RemoteUpdateTreeMsg::UpdateAcl))
             .expect("acl context not present");
+        // decides with the privileges whether "Refresh all" is possible
+        let _remote_list_handle = crate::watch_remotes(link);
 
         Self {
             state: LoadableComponentState::new(),
@@ -423,6 +426,7 @@ impl LoadableComponent for UpdateTreeComponent {
             refreshing: false,
             acl_context,
             _acl_context_handle,
+            _remote_list_handle,
         }
     }
 
@@ -544,8 +548,10 @@ impl UpdateTreeComponent {
             .show_header(true)
             .class(css::FlexFit);
 
+        // the summary needs only Resource.Audit, querying the remotes again Resource.Modify
+        let may_refresh = crate::may_refresh_remotes(ctx.link(), &self.acl_context);
         let refresh_all_button = Button::new(tr!("Refresh all"))
-            .disabled(self.refreshing)
+            .disabled(self.refreshing || !may_refresh)
             .on_activate({
                 let link = ctx.link().clone();
                 move |_| {
@@ -564,9 +570,13 @@ impl UpdateTreeComponent {
             // with the navigation, both panels fit into a window of 1280 px
             .min_width(400)
             .title(title)
-            .with_tool(Tooltip::new(refresh_all_button).tip(tr!(
-                "Refresh the status of the repository and pending updates for all remotes"
-            )))
+            .with_tool(Tooltip::new(refresh_all_button).tip(if may_refresh {
+                tr!(
+                    "Refresh the status of the repository and pending updates for all remotes you may modify"
+                )
+            } else {
+                tr!("Requires the {0} privilege on a remote", "Resource.Modify")
+            }))
             .style("flex", "1 1 0")
             .class(FlexFit)
             .border(true)
@@ -651,6 +661,22 @@ impl UpdateTreeComponent {
                     .base_url(base_url.clone()),
             );
 
+            let may_list_packages = self.acl_context.check_privs(
+                &["resource", remote, "node", node, "system"],
+                PRIV_RESOURCE_MODIFY,
+            );
+            let packages: Html = if may_list_packages {
+                apt.into()
+            } else {
+                Container::new()
+                    .padding(4)
+                    .with_child(tr!(
+                        "Listing and refreshing the available updates requires the {0} privilege.",
+                        "Resource.Modify"
+                    ))
+                    .into()
+            };
+
             // Both widgets load only once for their URL, so recreate them whenever the
             // node's update summary was refreshed.
             Column::new()
@@ -658,7 +684,7 @@ impl UpdateTreeComponent {
                 .class(FlexFit)
                 .with_child(repo_status)
                 .with_child(html! {<div role="separator" class="pwt-w-100 pwt-horizontal-rule"/>})
-                .with_child(apt)
+                .with_child(packages)
                 .into()
         } else {
             pwt::widget::error_message(&tr!(
