@@ -28,7 +28,7 @@ pub fn cli() -> CommandLineInterface {
 ///
 /// The summary shows the state of the last refresh, see 'updates refresh'.
 async fn update_summary() -> Result<(), Error> {
-    let summary = client()?.remote_update_summary().await?;
+    let summary = client()?.remote_update_summary(None).await?;
 
     let output_format = env().format_args.output_format;
     if output_format != OutputFormat::Text {

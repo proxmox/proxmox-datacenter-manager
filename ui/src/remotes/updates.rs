@@ -439,7 +439,10 @@ impl LoadableComponent for UpdateTreeComponent {
         Box::pin(async move {
             let client = pdm_client();
 
-            let updates = client.remote_update_summary().await?;
+            let updates = client
+                .remote_update_summary(None)
+                .await
+                .map_err(crate::shown_error)?;
             link.send_message(Self::Message::LoadFinished(updates));
 
             Ok(())

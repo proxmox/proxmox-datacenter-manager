@@ -2039,16 +2039,15 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.post(&path, &params).await?.expect_json()?.data)
     }
 
-    /// Get remote update summary.
+    /// Get remote update summary, optionally limited to the nodes of a view.
     pub async fn remote_update_summary(
         &self,
+        view: Option<&str>,
     ) -> Result<pdm_api_types::remote_updates::UpdateSummary, Error> {
-        Ok(self
-            .0
-            .get("/api2/extjs/remotes/updates/summary")
-            .await?
-            .expect_json()?
-            .data)
+        let path = ApiPathBuilder::new("/api2/extjs/remotes/updates/summary")
+            .maybe_arg("view", &view)
+            .build();
+        Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
     /// Refresh remote update summary.
