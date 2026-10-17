@@ -85,6 +85,12 @@ The following widgets are available:
   the remotes, which happens every six hours and when refreshing it in the
   "Updates" tab of the "Remotes" menu. In a view, it covers the nodes of the
   view. If you have audit access to remotes, clicking a row opens that tab.
+- The `ceph` widget shows how many Ceph clusters report each health state, as
+  in the cluster list of the "Ceph" menu. Unreachable clusters count as
+  warnings, and clusters that are gone count as errors. In a view, it covers
+  the clusters with a member on a node of the view. A view does not grant
+  access to Ceph clusters, see :ref:`ceph` for the required privilege. Clicking
+  a row opens the "Ceph" menu.
 
 Map Widget
 ^^^^^^^^^^
