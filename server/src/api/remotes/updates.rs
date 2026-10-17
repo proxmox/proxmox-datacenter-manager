@@ -2,13 +2,13 @@
 
 use anyhow::{Context, Error};
 
-use pdm_api_types::PRIV_RESOURCE_AUDIT;
 use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::{
     APTRepositoriesResult, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, RemoteUpid, UPID,
-    remote_updates::{NodePackageVersions, UpdateSummary},
+    remote_updates::{NodePackageVersions, RemoteUpdateStatus, UpdateSummary},
     remotes::REMOTE_ID_SCHEMA,
 };
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, VIEW_ID_SCHEMA};
 use proxmox_access_control::CachedUserInfo;
 use proxmox_apt_api_types::{APTGetChangelogOptions, APTUpdateInfo};
 use proxmox_apt_history::{HistoryEntry, HistoryListOptions, TermLogFormat, TransactionChangelog};
@@ -21,6 +21,7 @@ use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
 use crate::api::remotes::RemoteIterator;
+use crate::views::{self, View};
 use crate::{connection, remote_updates};
 
 use super::{get_remote, get_remote_for_node};
@@ -39,38 +40,75 @@ const SUBDIRS: SubdirMap = &sorted!([
 ]);
 
 #[api(
+    input: {
+        properties: {
+            view: {
+                schema: VIEW_ID_SCHEMA,
+                optional: true,
+            },
+        },
+    },
     access: {
         permission: &Permission::Anybody,
-        description: "Resource.Audit privileges are needed on /resource/{remote}",
+        description: "Resource.Audit privileges are needed on /resource/{remote}, or on \
+            /view/{view} to get the nodes of a view.",
     },
     returns: { type: UpdateSummary }
 )]
 /// Return available update summary for managed remote nodes.
-pub async fn update_summary(rpcenv: &mut dyn RpcEnvironment) -> Result<UpdateSummary, Error> {
+pub async fn update_summary(
+    view: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<UpdateSummary, Error> {
     let auth_id = rpcenv
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
     let user_info = CachedUserInfo::new()?;
 
-    if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
+    if let Some(view) = &view {
+        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
+    } else if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
         http_bail!(FORBIDDEN, "user has no access to resources");
     }
 
+    let view = views::get_optional_view(view.as_deref())?;
+
     let mut update_summary = remote_updates::get_available_updates_summary().await?;
 
-    update_summary.remotes.retain(|remote_name, _| {
-        user_info
-            .check_privs(
-                &auth_id,
-                &["resource", remote_name],
-                PRIV_RESOURCE_AUDIT,
-                false,
-            )
-            .is_ok()
-    });
+    match view {
+        // like for resources, a view grants access to its nodes
+        Some(view) => limit_summary_to_view(&mut update_summary, &view),
+        None => update_summary.remotes.retain(|remote_name, _| {
+            user_info
+                .check_privs(
+                    &auth_id,
+                    &["resource", remote_name],
+                    PRIV_RESOURCE_AUDIT,
+                    false,
+                )
+                .is_ok()
+        }),
+    }
 
     Ok(update_summary)
+}
+
+/// Keep only the nodes of the view in the summary.
+///
+/// Like for the subscription status, a remote whose update status could not be fetched is kept only
+/// if the view includes the remote as a whole.
+fn limit_summary_to_view(summary: &mut UpdateSummary, view: &View) {
+    summary.remotes.retain(|remote, entry| {
+        entry
+            .nodes
+            .retain(|node, _| view.is_node_included(remote, node));
+        if entry.status == RemoteUpdateStatus::Success {
+            !entry.nodes.is_empty()
+        } else {
+            view.is_remote_explicitly_included(remote)
+        }
+    });
 }
 
 #[api(
@@ -533,3 +571,94 @@ const APT_SUBDIRS: SubdirMap = &sorted!([
 pub const APT_ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(APT_SUBDIRS))
     .subdirs(APT_SUBDIRS);
+
+#[cfg(test)]
+mod tests {
+    use proxmox_section_config::typed::ApiSectionDataEntry;
+
+    use pdm_api_types::remote_updates::{
+        NodeUpdateStatus, NodeUpdateSummary, ProductRepositoryStatus, RemoteUpdateStatus,
+        RemoteUpdateSummary, UpdateSummary,
+    };
+    use pdm_api_types::remotes::RemoteType;
+    use pdm_api_types::views::ViewConfigEntry;
+
+    use crate::views::View;
+
+    use super::limit_summary_to_view;
+
+    fn remote_summary(status: RemoteUpdateStatus, nodes: &[&str]) -> RemoteUpdateSummary {
+        let mut summary = RemoteUpdateSummary {
+            nodes: Default::default(),
+            remote_type: RemoteType::Pve,
+            status,
+            status_message: None,
+        };
+        for node in nodes {
+            summary.nodes.insert(
+                node.to_string(),
+                NodeUpdateSummary {
+                    number_of_updates: 1,
+                    last_refresh: 0,
+                    status: NodeUpdateStatus::Success,
+                    status_message: None,
+                    versions: Vec::new(),
+                    repository_status: ProductRepositoryStatus::Ok,
+                },
+            );
+        }
+        summary
+    }
+
+    #[test]
+    fn summary_in_view() {
+        let config = ViewConfigEntry::parse_section_config(
+            "views.cfg",
+            "
+view: test
+    include remote=a
+    include remote=failed
+    include resource-id=remote/b/node/b1
+    exclude resource-id=remote/a/node/a2
+    exclude resource-id=remote/failed/node/f2
+",
+        )
+        .unwrap();
+        let ViewConfigEntry::View(config) = config.get("test").unwrap();
+        let view = View::new(config.clone());
+
+        let mut summary = UpdateSummary::default();
+        let remotes = [
+            ("a", RemoteUpdateStatus::Success, &["a1", "a2"][..]),
+            ("b", RemoteUpdateStatus::Success, &["b1", "b2"]),
+            ("c", RemoteUpdateStatus::Success, &["c1"]),
+            // a node of a failed remote can still be listed from a refresh of just that node
+            ("failed", RemoteUpdateStatus::Error, &["f1", "f2"]),
+            ("other-failed", RemoteUpdateStatus::Error, &[]),
+            ("unknown", RemoteUpdateStatus::Unknown, &[]),
+        ];
+        for (name, status, nodes) in remotes {
+            summary
+                .remotes
+                .insert(name.to_string(), remote_summary(status, nodes));
+        }
+
+        limit_summary_to_view(&mut summary, &view);
+
+        let mut remaining: Vec<(&str, Vec<&str>)> = summary
+            .remotes
+            .iter()
+            .map(|(remote, entry)| {
+                let mut nodes: Vec<&str> = entry.nodes.keys().map(String::as_str).collect();
+                nodes.sort();
+                (remote.as_str(), nodes)
+            })
+            .collect();
+        remaining.sort();
+
+        assert_eq!(
+            remaining,
+            [("a", vec!["a1"]), ("b", vec!["b1"]), ("failed", vec!["f1"])]
+        );
+    }
+}
