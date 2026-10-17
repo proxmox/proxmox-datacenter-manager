@@ -413,6 +413,35 @@ mod test {
     }
 
     #[test]
+    fn unknown_widgets_round_trip() {
+        // a layout saved by a newer version, with a widget type and a leaderboard type unknown here
+        let layout = serde_json::json!({
+            "layout-type": "rows",
+            "rows": [[
+                { "widget-type": "sdn", "title": "Zones", "flex": 2.0 },
+                { "widget-type": "future-widget", "title": "Future", "option": 1 },
+                { "widget-type": "leaderboard", "leaderboard-type": "future-metric" },
+            ]],
+        });
+
+        let parsed: ViewLayout = serde_json::from_value(layout.clone()).unwrap();
+        let ViewLayout::Rows { rows } = &parsed;
+        assert!(matches!(rows[0][0].r#type, WidgetType::Sdn));
+        assert!(matches!(
+            &rows[0][1].r#type,
+            WidgetType::UnknownWidget { widget_type, .. } if widget_type == "future-widget"
+        ));
+        assert!(matches!(
+            &rows[0][2].r#type,
+            WidgetType::UnknownWidget { widget_type, .. } if widget_type == "leaderboard"
+        ));
+        assert!(parsed.has_unknown_widgets());
+
+        // saving the layout again must keep what this version does not understand
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), layout);
+    }
+
+    #[test]
     fn config_smoke_test() {
         let config = "
 view: some-view
