@@ -2079,6 +2079,18 @@ impl<T: HttpApiClient> PdmClient<T> {
             .data)
     }
 
+    /// List the Ceph clusters with their last known health, optionally limited to the clusters
+    /// with a member on a node of a view.
+    pub async fn list_ceph_clusters(
+        &self,
+        view: Option<&str>,
+    ) -> Result<Vec<pdm_api_types::ceph::CephClusterListEntry>, Error> {
+        let path = ApiPathBuilder::new("/api2/extjs/ceph/clusters")
+            .maybe_arg("view", &view)
+            .build();
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
     /// Get the list of views.
     pub async fn list_views(&self) -> Result<Vec<pdm_api_types::views::ViewConfig>, Error> {
         Ok(self
