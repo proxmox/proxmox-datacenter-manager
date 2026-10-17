@@ -7,19 +7,22 @@
 use anyhow::{Context, Error};
 use serde_json::Value;
 
+use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::ceph::{
     CEPH_CLUSTER_ID_SCHEMA, CephClusterListEntry, CephClusterMember, CephClusterStatus, CephMember,
+    CephMemberKind,
 };
-use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT};
+use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, VIEW_ID_SCHEMA};
 
 use pve_api_types::{CephFlagInfo, CephFs, CephMds, CephMgr, CephMon, CephPool};
 
 use crate::ceph::dispatch::{self, CephMemberClient};
 use crate::ceph::{cache, registry};
+use crate::views::{self, View};
 
 /// Default freshness window for the cluster status read when the caller does not pass `max-age`.
 const DEFAULT_STATUS_MAX_AGE: u64 = 30;
@@ -52,26 +55,52 @@ async fn connect(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Er
 }
 
 #[api(
+    input: {
+        properties: {
+            view: {
+                schema: VIEW_ID_SCHEMA,
+                optional: true,
+            },
+        },
+    },
     returns: {
         type: Array,
         description: "Registered Ceph clusters the caller can access.",
         items: { type: CephClusterListEntry },
     },
     access: {
-        description: "Returns only clusters with at least one auditable PVE member.",
+        description: "Returns only clusters with at least one auditable PVE member. Limiting the \
+            list to the clusters with a member on a node of a view needs Resource.Audit on \
+            /view/{view}.",
         permission: &Permission::Anybody,
     },
 )]
 /// List registered Ceph clusters, filtered to those the caller can audit.
 pub async fn list_clusters(
+    view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephClusterListEntry>, Error> {
     let auth_id = auth_id(rpcenv)?;
+    if let Some(view) = &view {
+        let user_info = CachedUserInfo::new()?;
+        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
+    }
+    let view = views::get_optional_view(view.as_deref())?;
+
     let (config, _) = pdm_config::ceph::config()?;
     let accessible = registry::accessible_clusters(&auth_id, &config, PRIV_RESOURCE_AUDIT)?;
 
     let mut out = Vec::with_capacity(accessible.len());
     for (cluster, members) in accessible {
+        // Unlike for resources, a view grants no access here: access derives from the remotes,
+        // and the state of a cluster also covers its members outside of the view.
+        if view
+            .as_ref()
+            .is_some_and(|view| !has_member_in_view(view, &members))
+        {
+            continue;
+        }
+
         // Overlay the cached status (populated by detection and status reads); never fetch live
         // here. Absent/stale cache -> unknown. The summary gives the at-a-glance triage signals
         // (health, capacity, problem count) without a per-cluster fetch.
@@ -137,6 +166,16 @@ pub async fn list_clusters(
         });
     }
     Ok(out)
+}
+
+/// Whether a PVE member of the cluster is on a node of the view.
+fn has_member_in_view(view: &View, members: &[CephMember]) -> bool {
+    members
+        .iter()
+        .any(|member| match (member.kind, &member.remote, &member.node) {
+            (CephMemberKind::Pve, Some(remote), Some(node)) => view.is_node_included(remote, node),
+            _ => false,
+        })
 }
 
 /// The raw `ceph status` for a cluster, served from the cache within `max_age` seconds or fetched
@@ -528,3 +567,60 @@ const CLUSTER_ROUTER: Router = Router::new()
 pub const ROUTER: Router = Router::new()
     .get(&API_METHOD_LIST_CLUSTERS)
     .match_all("cluster", &CLUSTER_ROUTER);
+
+#[cfg(test)]
+mod tests {
+    use proxmox_section_config::typed::ApiSectionDataEntry;
+
+    use pdm_api_types::ceph::{CephMember, CephMemberKind};
+    use pdm_api_types::views::ViewConfigEntry;
+
+    use crate::views::View;
+
+    use super::has_member_in_view;
+
+    fn member(kind: CephMemberKind, remote: Option<&str>, node: Option<&str>) -> CephMember {
+        CephMember {
+            id: "fsid-member".into(),
+            cluster: "fsid".into(),
+            kind,
+            remote: remote.map(String::from),
+            node: node.map(String::from),
+            address: None,
+            fingerprint: None,
+            authid: None,
+            site: None,
+        }
+    }
+
+    #[test]
+    fn cluster_in_view() {
+        let config = ViewConfigEntry::parse_section_config(
+            "views.cfg",
+            "
+view: test
+    include remote=a
+    include resource-id=remote/b/node/b1
+",
+        )
+        .unwrap();
+        let ViewConfigEntry::View(config) = config.get("test").unwrap();
+        let view = View::new(config.clone());
+
+        let pve = |remote, node| member(CephMemberKind::Pve, Some(remote), Some(node));
+        let cases = [
+            (vec![pve("a", "a1")], true),
+            (vec![pve("b", "b2")], false),
+            (vec![pve("b", "b2"), pve("b", "b1")], true),
+            (vec![pve("c", "c1")], false),
+            (vec![member(CephMemberKind::Pve, Some("a"), None)], false),
+            (
+                vec![member(CephMemberKind::Standalone, None, Some("a1"))],
+                false,
+            ),
+        ];
+        for (members, expected) in cases {
+            assert_eq!(has_member_in_view(&view, &members), expected, "{members:?}");
+        }
+    }
+}
