@@ -41,7 +41,7 @@ const SUBDIRS: SubdirMap = &sorted!([
 #[api(
     access: {
         permission: &Permission::Anybody,
-        description: "Resource.Modify privileges are needed on /resource/{remote}",
+        description: "Resource.Audit privileges are needed on /resource/{remote}",
     },
     returns: { type: UpdateSummary }
 )]
@@ -53,7 +53,7 @@ pub async fn update_summary(rpcenv: &mut dyn RpcEnvironment) -> Result<UpdateSum
         .parse()?;
     let user_info = CachedUserInfo::new()?;
 
-    if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_MODIFY)? {
+    if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
         http_bail!(FORBIDDEN, "user has no access to resources");
     }
 
@@ -64,7 +64,7 @@ pub async fn update_summary(rpcenv: &mut dyn RpcEnvironment) -> Result<UpdateSum
             .check_privs(
                 &auth_id,
                 &["resource", remote_name],
-                PRIV_RESOURCE_MODIFY,
+                PRIV_RESOURCE_AUDIT,
                 false,
             )
             .is_ok()
