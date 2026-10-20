@@ -62,7 +62,7 @@ pub fn calculate_top(
                     Resource::PveStorage(_) => {}
                     Resource::PveQemu(_) | Resource::PveLxc(_) => {
                         if let Some(entity) =
-                            get_entity(timeframe, remote_name, res, name, "cpu_current")
+                            get_entity(timeframe, remote_name, &res, &name, "cpu_current")
                         {
                             let coefficient = (entity.0 * 100.0).round() as usize;
                             insert_sorted(&mut guest_cpu, (coefficient, entity.1), num);
@@ -75,45 +75,18 @@ pub fn calculate_top(
                         } else {
                             name
                         };
-                        if let Some(entity) = get_entity(
-                            timeframe,
-                            remote_name,
-                            res.clone(),
-                            name.clone(),
-                            "cpu_current",
-                        ) {
+                        if let Some(entity) =
+                            get_entity(timeframe, remote_name, &res, &name, "cpu_current")
+                        {
                             let coefficient = (entity.0 * 100.0).round() as usize;
                             insert_sorted(&mut node_cpu, (coefficient, entity.1), num);
                         }
-                        // convert mem/mem_total into a single entity
-                        if let Some(mut mem) = get_entity(
-                            timeframe,
-                            remote_name,
-                            res.clone(),
-                            name.clone(),
-                            "mem_used",
-                        ) {
-                            if let Some(mem_total) =
-                                get_entity(timeframe, remote_name, res, name, "mem_total")
-                            {
-                                // skip if we don't have the same amount of data for used and total
-                                let mem_rrd = &mem.1.rrd_data.data;
-                                let mem_total_rrd = &mem_total.1.rrd_data.data;
-                                if mem_rrd.len() != mem_total_rrd.len() {
-                                    continue;
-                                }
-                                let coefficient = (100.0 * mem.0 / mem_total.0).round() as usize;
-                                let mut mem_usage = Vec::new();
-                                for i in 0..mem_rrd.len() {
-                                    let point = match (mem_rrd[i], mem_total_rrd[i]) {
-                                        (Some(mem), Some(total)) => Some(mem / total),
-                                        _ => None,
-                                    };
-                                    mem_usage.push(point)
-                                }
-                                mem.1.rrd_data.data = mem_usage;
-                                insert_sorted(&mut node_memory, (coefficient, mem.1), num);
-                            }
+                        if let Some((usage, rrd_data)) =
+                            get_usage(timeframe, &name, "mem_used", "mem_total")
+                        {
+                            let coefficient = (100.0 * usage).round() as usize;
+                            let entity = top_entity(remote_name, &res, rrd_data);
+                            insert_sorted(&mut node_memory, (coefficient, entity), num);
                         }
                     }
                     Resource::PveNetwork(_) => {}
@@ -130,37 +103,93 @@ pub fn calculate_top(
     }
 }
 
-fn get_entity(
+fn top_entity(remote_name: &str, res: &Resource, rrd_data: ResourceRrdData) -> TopEntity {
+    TopEntity {
+        remote: remote_name.to_string(),
+        resource: res.clone(),
+        rrd_data,
+    }
+}
+
+/// Read a metric over the timeframe, with the sum of its values. `None` if that sum is not
+/// positive.
+fn get_metric(
     timeframe: proxmox_rrd_api_types::RrdTimeframe,
-    remote_name: &String,
-    res: Resource,
-    name: String,
+    name: &str,
     metric: &str,
-) -> Option<(f64, TopEntity)> {
+) -> Option<(f64, ResourceRrdData)> {
     let cache = rrd_cache::get_cache();
 
-    if let Ok(Some(values)) = cache.extract_data(
-        &name,
-        metric,
-        timeframe,
-        proxmox_rrd_api_types::RrdMode::Average,
-    ) {
-        let coefficient = calculate_coefficient(&values);
-        if coefficient > 0.0 {
-            return Some((
-                coefficient,
-                TopEntity {
-                    remote: remote_name.to_string(),
-                    resource: res,
-                    rrd_data: ResourceRrdData {
-                        start: values.start,
-                        resolution: values.resolution,
-                        data: values.data,
-                    },
-                },
-            ));
-        }
-    }
+    let values = cache
+        .extract_data(
+            name,
+            metric,
+            timeframe,
+            proxmox_rrd_api_types::RrdMode::Average,
+        )
+        .ok()??;
+    let coefficient = calculate_coefficient(&values);
+    (coefficient > 0.0).then(|| {
+        let rrd_data = ResourceRrdData {
+            start: values.start,
+            resolution: values.resolution,
+            data: values.data,
+        };
+        (coefficient, rrd_data)
+    })
+}
 
-    None
+fn get_entity(
+    timeframe: proxmox_rrd_api_types::RrdTimeframe,
+    remote_name: &str,
+    res: &Resource,
+    name: &str,
+    metric: &str,
+) -> Option<(f64, TopEntity)> {
+    let (coefficient, rrd_data) = get_metric(timeframe, name, metric)?;
+    Some((coefficient, top_entity(remote_name, res, rrd_data)))
+}
+
+/// Get the usage as the ratio of a used and a total metric, both over the whole timeframe and for
+/// each data point.
+fn get_usage(
+    timeframe: proxmox_rrd_api_types::RrdTimeframe,
+    name: &str,
+    used_metric: &str,
+    total_metric: &str,
+) -> Option<(f64, ResourceRrdData)> {
+    let (used_sum, mut used) = get_metric(timeframe, name, used_metric)?;
+    let (total_sum, total) = get_metric(timeframe, name, total_metric)?;
+    used.data = usage_ratios(&used.data, &total.data)?;
+    Some((used_sum / total_sum, used))
+}
+
+/// Divide each used by the total value, `None` if the series have a different length.
+fn usage_ratios(used: &[Option<f64>], total: &[Option<f64>]) -> Option<Vec<Option<f64>>> {
+    if used.len() != total.len() {
+        return None;
+    }
+    let ratios = used
+        .iter()
+        .zip(total)
+        .map(|(used, total)| match (used, total) {
+            (Some(used), Some(total)) => Some(used / total),
+            _ => None,
+        })
+        .collect();
+    Some(ratios)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usage_ratios;
+
+    #[test]
+    fn usage_ratio_series() {
+        assert_eq!(
+            usage_ratios(&[Some(1.0), None, Some(3.0)], &[Some(4.0), Some(4.0), None]),
+            Some(vec![Some(0.25), None, None])
+        );
+        assert_eq!(usage_ratios(&[Some(1.0)], &[Some(4.0), Some(4.0)]), None);
+    }
 }
