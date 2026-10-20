@@ -68,8 +68,11 @@ The following widgets are available:
 - The `subscription` widget shows the subscription status of the remotes.
 - The `sdn` widget shows the status of the Software-Defined Networking (SDN)
   zones.
-- The `leaderboard` widget ranks resources by a metric, such as guest or node
-  CPU or node memory usage, and lists the top consumers.
+- The `leaderboard` widget lists the ten resources with the highest usage over
+  the last day and shows their usage history. Guests and nodes are ranked by CPU
+  usage or by used memory relative to total memory; Proxmox VE storages and
+  Proxmox Backup Server datastores are ranked by used space relative to total
+  space.
 - The `task-summary` widget summarizes recent tasks, grouped by a chosen
   criterion.
 - The `resource-tree` widget shows the selected resources in a hierarchical
