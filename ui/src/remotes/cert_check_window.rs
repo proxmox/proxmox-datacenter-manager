@@ -18,7 +18,7 @@ use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::{KVGrid, KVGridRow, Status};
 use pwt::AsyncPool;
-use pwt::css::{AlignItems, Flex, FlexFit, FontStyle, JustifyContent};
+use pwt::css::{AlignItems, Flex, FlexFit, FontStyle, JustifyContent, WhiteSpace};
 use pwt::prelude::*;
 use pwt::props::ExtractPrimaryKey;
 use pwt::state::{KeyedSlabTree, TreeStore};
@@ -632,6 +632,19 @@ fn columns(
             // Clone out of `record` so the immutable borrow ends before mutating `args.config`.
             let entry = args.record().clone();
             match entry {
+                // the status column only has room for the word
+                CertTreeEntry::Node {
+                    hostname,
+                    status: status @ NodeStatus::Failed(_),
+                    ..
+                } => Column::new()
+                    .with_child(html! { <b>{ hostname }</b> })
+                    .with_child(
+                        Container::new()
+                            .class(WhiteSpace::Normal)
+                            .with_child(status.description()),
+                    )
+                    .into(),
                 CertTreeEntry::Node { hostname, .. } => html! { <b>{ hostname }</b> },
                 CertTreeEntry::Detail {
                     pinned,
