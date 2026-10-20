@@ -18,6 +18,7 @@ use pdm_api_types::rrddata::{
     QemuDataPoint,
 };
 use pdm_api_types::sdn::{ListVnet, ListZone};
+use pdm_api_types::views::LeaderboardType;
 use pdm_api_types::{BasicRealmInfo, CertificateInfo, TaskFilters, TaskListItem, TaskStatistics};
 use pve_api_types::StartQemuMigrationType;
 use serde::{Deserialize, Serialize};
@@ -1853,9 +1854,17 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
-    pub async fn get_top_entities(&self, view: Option<&str>) -> Result<TopEntities, Error> {
-        let builder = ApiPathBuilder::new("/api2/extjs/resources/top-entities".to_string())
+    /// Get the resources with the highest usage, only for the given lists if set.
+    pub async fn get_top_entities(
+        &self,
+        view: Option<&str>,
+        lists: Option<&[LeaderboardType]>,
+    ) -> Result<TopEntities, Error> {
+        let mut builder = ApiPathBuilder::new("/api2/extjs/resources/top-entities".to_string())
             .maybe_arg("view", &view);
+        for list in lists.into_iter().flatten() {
+            builder = builder.arg("leaderboard-type", list);
+        }
 
         let path = builder.build();
 

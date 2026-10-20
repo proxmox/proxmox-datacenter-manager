@@ -418,7 +418,7 @@ impl ViewComp {
                         let client: pdm_client::PdmClient<Rc<proxmox_yew_comp::HttpClientWasm>> =
                             pdm_client();
                         let res = client
-                            .get_top_entities(view.as_ref().map(|view| view.as_str()))
+                            .get_top_entities(view.as_ref().map(|view| view.as_str()), None)
                             .await;
                         link.send_message(Msg::LoadingResult(LoadingResult::TopEntities(res)));
                     }
