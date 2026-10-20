@@ -100,6 +100,38 @@ fn main() {
     }
 }
 
+/// The command line prints the error of a command after "Error: ", so an error of the API is passed
+/// on as its message alone, without what the client puts around it, with the contexts around it,
+/// and the causes of other errors of the client.
+fn shown_error(err: Error) -> Error {
+    // a rejected ticket keeps its type for the login hint, and its text needs no change
+    if !err.chain().any(|cause| cause.is::<proxmox_client::Error>()) || unauthorized(&err) {
+        return err;
+    }
+    let mut texts: Vec<String> = Vec::new();
+    for cause in err.chain() {
+        let text = match cause.downcast_ref() {
+            Some(proxmox_client::Error::Api(_, message)) => message.trim_end().to_string(),
+            _ => cause.to_string(),
+        };
+        // some errors repeat the text of their cause
+        if !texts.last().is_some_and(|last| last.ends_with(&text)) {
+            texts.push(text);
+        }
+    }
+    format_err!("{}", texts.join(": "))
+}
+
+/// Whether the server rejected the request because the ticket is missing or expired.
+fn unauthorized(err: &Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref(),
+            Some(proxmox_client::Error::Unauthorized)
+        )
+    })
+}
+
 fn main_do() -> Result<(), Error> {
     let mut env = env::Env::new()?;
 
@@ -127,7 +159,7 @@ fn main_do() -> Result<(), Error> {
     let mut rpcenv = CliEnvironment::new();
 
     let cli_parser = proxmox_router::cli::CommandLine::new(cmd_def)
-        .with_async(|future| proxmox_async::runtime::main(future));
+        .with_async(|future| proxmox_async::runtime::main(future).map_err(shown_error));
     // The parser and the command handlers print their errors themselves.
     let Ok(invocation) = cli_parser.parse(&mut rpcenv, std::env::args()) else {
         std::process::exit(1);
@@ -154,13 +186,7 @@ fn main_do() -> Result<(), Error> {
 
     if let Err(err) = invocation.call(&mut rpcenv) {
         // the server answers with 401 without a valid ticket
-        let unauthorized = err.chain().any(|err| {
-            matches!(
-                err.downcast_ref(),
-                Some(proxmox_client::Error::Unauthorized)
-            )
-        });
-        if unauthorized {
+        if unauthorized(&err) {
             eprintln!(
                 "not logged in or the login expired, run 'proxmox-datacenter-manager-client login' first"
             );
@@ -239,4 +265,42 @@ fn try_create_local_ticket(
         Login::renew(client.api_url().to_string(), ticket)
             .expect("failed to parse generated ticket"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::{Error, format_err};
+    use http::StatusCode;
+
+    use super::{shown_error, unauthorized};
+
+    #[test]
+    fn errors_of_the_client_are_shown_with_their_contexts_and_causes() {
+        let api = || {
+            Error::new(proxmox_client::Error::Api(
+                StatusCode::BAD_GATEWAY,
+                "'pbs.example.com:8007' refused the connection".to_string(),
+            ))
+        };
+        assert_eq!(
+            shown_error(api()).to_string(),
+            "'pbs.example.com:8007' refused the connection"
+        );
+        assert_eq!(
+            shown_error(api().context("cannot check the status of guest 100")).to_string(),
+            "cannot check the status of guest 100: 'pbs.example.com:8007' refused the connection"
+        );
+        let connect = Error::new(proxmox_client::Error::Connect(
+            format_err!("error connecting to https://localhost:8443/ - Connection refused").into(),
+        ));
+        assert_eq!(
+            shown_error(connect).to_string(),
+            "connection failed: error connecting to https://localhost:8443/ - Connection refused"
+        );
+        let other = format_err!("no such remote").context("listing guests");
+        assert_eq!(shown_error(other).to_string(), "listing guests");
+        // the check for a missing login needs the type
+        let unauthorized_error = Error::new(proxmox_client::Error::Unauthorized).context("x");
+        assert!(unauthorized(&shown_error(unauthorized_error)));
+    }
 }
