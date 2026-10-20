@@ -164,7 +164,8 @@ fn get_usage(
     Some((used_sum / total_sum, used))
 }
 
-/// Divide each used by the total value, `None` if the series have a different length.
+/// Divide each used by the total value, `None` if the series have a different length. A point
+/// without a positive total has no ratio.
 fn usage_ratios(used: &[Option<f64>], total: &[Option<f64>]) -> Option<Vec<Option<f64>>> {
     if used.len() != total.len() {
         return None;
@@ -173,7 +174,7 @@ fn usage_ratios(used: &[Option<f64>], total: &[Option<f64>]) -> Option<Vec<Optio
         .iter()
         .zip(total)
         .map(|(used, total)| match (used, total) {
-            (Some(used), Some(total)) => Some(used / total),
+            (Some(used), Some(total)) if *total > 0.0 => Some(used / total),
             _ => None,
         })
         .collect();
@@ -189,6 +190,10 @@ mod tests {
         assert_eq!(
             usage_ratios(&[Some(1.0), None, Some(3.0)], &[Some(4.0), Some(4.0), None]),
             Some(vec![Some(0.25), None, None])
+        );
+        assert_eq!(
+            usage_ratios(&[Some(0.0), Some(1.0)], &[Some(0.0), Some(0.0)]),
+            Some(vec![None, None])
         );
         assert_eq!(usage_ratios(&[Some(1.0)], &[Some(4.0), Some(4.0)]), None);
     }
