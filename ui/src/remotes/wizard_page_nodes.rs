@@ -336,7 +336,7 @@ impl PdmWizardPageNodes {
                     .gap(2)
                     .class(FlexFit)
                     .with_child(Container::new().with_child(tr!(
-                        "The following certificates of remote servers are not trusted."
+                        "The following certificates of remote servers cannot be verified."
                     )))
                     .with_child(Container::new().with_child(tr!(
                         "Do you want to trust them by saving their fingerprint?"
@@ -594,7 +594,8 @@ impl Component for PdmWizardPageNodes {
             .padding(4)
             .with_child(Container::new().padding(4).with_child(tr!(
                 "Define a set of addresses that Proxmox Datacenter Manager can use to reach the \
-                cluster or single node. Fingerprints are only required for untrusted certificates."
+                cluster or single node. Fingerprints are only required for certificates that cannot be \
+                verified."
             )))
             .with_child(
                 NodeUrlList::new()
