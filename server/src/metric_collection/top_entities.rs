@@ -1,19 +1,28 @@
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use pdm_api_types::resource::{Resource, ResourceRrdData, TopEntities, TopEntity};
 
 use super::rrd_cache;
 
-fn insert_sorted<T>(vec: &mut Vec<(usize, T)>, value: (usize, T), limit: usize) {
-    let index = match vec.binary_search_by_key(&value.0, |(idx, _)| *idx) {
-        Ok(idx) | Err(idx) => idx,
-    };
+/// Compare the rank of two entries by their value. For the same value, the entry that comes first
+/// by remote and resource ID ranks higher, so that the result does not depend on the order in which
+/// remotes and resources are read.
+fn rank_order(a: (f64, &str, &Resource), b: (f64, &str, &Resource)) -> Ordering {
+    a.0.total_cmp(&b.0)
+        .then_with(|| b.1.cmp(a.1))
+        .then_with(|| b.2.global_id().cmp(a.2.global_id()))
+}
 
-    vec.insert(index, value);
-    if vec.len() > limit {
-        for _ in 0..(vec.len() - limit) {
-            vec.remove(0);
-        }
+/// Insert an entry into a list sorted by ascending rank, keeping only the `limit` highest ones.
+fn insert_sorted(list: &mut Vec<(f64, TopEntity)>, value: (f64, TopEntity), limit: usize) {
+    fn rank((value, entity): &(f64, TopEntity)) -> (f64, &str, &Resource) {
+        (*value, &entity.remote, &entity.resource)
+    }
+    let index = list.partition_point(|entry| rank_order(rank(entry), rank(&value)).is_lt());
+    list.insert(index, value);
+    if list.len() > limit {
+        list.remove(0);
     }
 }
 
@@ -64,8 +73,7 @@ pub fn calculate_top(
                         if let Some(entity) =
                             get_entity(timeframe, remote_name, &res, &name, "cpu_current")
                         {
-                            let coefficient = (entity.0 * 100.0).round() as usize;
-                            insert_sorted(&mut guest_cpu, (coefficient, entity.1), num);
+                            insert_sorted(&mut guest_cpu, entity, num);
                         }
                     }
                     Resource::PveNode(_) | Resource::PbsNode(_) => {
@@ -78,15 +86,13 @@ pub fn calculate_top(
                         if let Some(entity) =
                             get_entity(timeframe, remote_name, &res, &name, "cpu_current")
                         {
-                            let coefficient = (entity.0 * 100.0).round() as usize;
-                            insert_sorted(&mut node_cpu, (coefficient, entity.1), num);
+                            insert_sorted(&mut node_cpu, entity, num);
                         }
                         if let Some((usage, rrd_data)) =
                             get_usage(timeframe, &name, "mem_used", "mem_total")
                         {
-                            let coefficient = (100.0 * usage).round() as usize;
                             let entity = top_entity(remote_name, &res, rrd_data);
-                            insert_sorted(&mut node_memory, (coefficient, entity), num);
+                            insert_sorted(&mut node_memory, (usage, entity), num);
                         }
                     }
                     Resource::PveNetwork(_) => {}
@@ -183,7 +189,57 @@ fn usage_ratios(used: &[Option<f64>], total: &[Option<f64>]) -> Option<Vec<Optio
 
 #[cfg(test)]
 mod tests {
-    use super::usage_ratios;
+    use pdm_api_types::resource::{PveStorageResource, Resource, TopEntity};
+
+    use super::{insert_sorted, usage_ratios};
+
+    fn pve_storage(remote: &str, node: &str, storage: &str, disk: u64, shared: bool) -> Resource {
+        Resource::PveStorage(PveStorageResource {
+            disk,
+            maxdisk: 100,
+            id: format!("remote/{remote}/storage/{node}/{storage}"),
+            storage: storage.into(),
+            node: node.into(),
+            status: "available".into(),
+            shared,
+        })
+    }
+
+    #[test]
+    fn rank_ties_by_remote_and_id() {
+        let entry = |value, remote: &str, storage| {
+            let resource = pve_storage(remote, "node", storage, 0, false);
+            let entity = TopEntity {
+                remote: remote.into(),
+                resource,
+                rrd_data: Default::default(),
+            };
+            (value, entity)
+        };
+        let entries = [
+            entry(0.5, "b", "x"),
+            entry(0.9, "a", "y"),
+            entry(0.5, "a", "x"),
+            entry(0.5, "a", "z"),
+        ];
+
+        // the same result in any order, the highest rank last
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]] {
+            let mut list = Vec::new();
+            for index in order {
+                insert_sorted(&mut list, entries[index].clone(), 3);
+            }
+            let ids: Vec<&str> = list.iter().map(|(_, e)| e.resource.global_id()).collect();
+            assert_eq!(
+                ids,
+                [
+                    "remote/a/storage/node/z",
+                    "remote/a/storage/node/x",
+                    "remote/a/storage/node/y",
+                ]
+            );
+        }
+    }
 
     #[test]
     fn usage_ratio_series() {
