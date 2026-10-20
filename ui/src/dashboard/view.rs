@@ -913,6 +913,18 @@ impl Component for ViewComp {
                     .on_edit(ctx.link().callback(Msg::Edit)),
                 ),
         );
+        view.add_optional_child(
+            self.template
+                .error
+                .as_ref()
+                .map(|err| error_message(&crate::error_text(err))),
+        );
+        view.add_optional_child(
+            self.update_result
+                .error
+                .as_ref()
+                .map(|err| error_message(&crate::error_text(err))),
+        );
 
         match self.template.data.as_ref().map(|template| &template.layout) {
             Some(ViewLayout::Rows { rows }) => {
@@ -942,18 +954,6 @@ impl Component for ViewComp {
             Container::new()
                 .class(css::Flex::Fill)
                 .class("pwt-content-spacer"),
-        );
-        view.add_optional_child(
-            self.template
-                .error
-                .as_ref()
-                .map(|err| error_message(&crate::error_text(err))),
-        );
-        view.add_optional_child(
-            self.update_result
-                .error
-                .as_ref()
-                .map(|err| error_message(&crate::error_text(err))),
         );
         view.add_optional_child(self.show_config_window.then_some({
             let refresh_config_id = match &props.view {
