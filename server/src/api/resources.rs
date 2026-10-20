@@ -23,6 +23,7 @@ use pdm_api_types::resource::{
 use pdm_api_types::subscription::{
     NodeSubscriptionInfo, RemoteSubscriptionState, RemoteSubscriptions, SubscriptionLevel,
 };
+use pdm_api_types::views::LeaderboardType;
 use pdm_api_types::{Authid, CachedLocationInfo, PRIV_RESOURCE_AUDIT, VIEW_ID_SCHEMA};
 use pdm_search::{Search, SearchTerm};
 use proxmox_access_control::CachedUserInfo;
@@ -765,6 +766,15 @@ pub async fn get_subscription_status(
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
             },
+            "leaderboard-type": {
+                type: Array,
+                description: "Only calculate these lists. Without it, guest-cpu, node-cpu and \
+                    node-memory are calculated.",
+                items: {
+                    type: LeaderboardType,
+                },
+                optional: true,
+            },
         }
     },
     access: {
@@ -779,6 +789,7 @@ pub async fn get_subscription_status(
 fn get_top_entities(
     timeframe: Option<RrdTimeframe>,
     view: Option<String>,
+    leaderboard_type: Option<Vec<LeaderboardType>>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<TopEntities, Error> {
     let user_info = CachedUserInfo::new()?;
@@ -820,6 +831,9 @@ fn get_top_entities(
         &remotes_config,
         timeframe,
         10,
+        leaderboard_type
+            .as_deref()
+            .unwrap_or(LeaderboardType::DEFAULT_LISTS),
         check_remote_privs,
         is_resource_included,
     );

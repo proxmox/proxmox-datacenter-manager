@@ -356,12 +356,25 @@ pub enum WidgetType {
     },
 }
 
+#[api]
 #[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]
+/// A list of the resources with the highest usage
 pub enum LeaderboardType {
+    /// Guests by CPU usage
     GuestCpu,
+    /// Nodes by CPU usage
     NodeCpu,
+    /// Nodes by memory usage
     NodeMemory,
+}
+serde_plain::derive_display_from_serialize!(LeaderboardType);
+
+impl LeaderboardType {
+    /// The lists calculated without a selection, matching older servers that do not support
+    /// selecting lists. Clients showing only these lists omit the selection parameter; other lists
+    /// are only calculated when selected.
+    pub const DEFAULT_LISTS: &'static [Self] = &[Self::GuestCpu, Self::NodeCpu, Self::NodeMemory];
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]

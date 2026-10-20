@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use pdm_api_types::resource::{Resource, ResourceRrdData, TopEntities, TopEntity};
+use pdm_api_types::views::LeaderboardType;
 
 use super::rrd_cache;
 
@@ -39,15 +40,20 @@ fn calculate_coefficient(values: &proxmox_rrd::Entry) -> f64 {
     coefficient
 }
 
+/// Calculate the top `num` entities of the given lists.
 // FIXME: cache the values instead of calculate freshly every time?
 // FIXME: find better way to enumerate nodes/guests/etc.(instead of relying on the cache)
 pub fn calculate_top(
     remotes: &HashMap<String, pdm_api_types::remotes::Remote>,
     timeframe: proxmox_rrd_api_types::RrdTimeframe,
     num: usize,
+    lists: &[LeaderboardType],
     check_remote_privs: impl Fn(&str) -> bool,
     is_resource_included: impl Fn(&str, &Resource) -> bool,
 ) -> TopEntities {
+    // every list reads the metrics of each of its resources, so skip those not shown
+    let wanted = |list| lists.contains(&list);
+
     let mut guest_cpu = Vec::new();
     let mut node_cpu = Vec::new();
     let mut node_memory = Vec::new();
@@ -70,10 +76,12 @@ pub fn calculate_top(
                 match &res {
                     Resource::PveStorage(_) => {}
                     Resource::PveQemu(_) | Resource::PveLxc(_) => {
-                        if let Some(entity) =
-                            get_entity(timeframe, remote_name, &res, &name, "cpu_current")
-                        {
-                            insert_sorted(&mut guest_cpu, entity, num);
+                        if wanted(LeaderboardType::GuestCpu) {
+                            if let Some(entity) =
+                                get_entity(timeframe, remote_name, &res, &name, "cpu_current")
+                            {
+                                insert_sorted(&mut guest_cpu, entity, num);
+                            }
                         }
                     }
                     Resource::PveNode(_) | Resource::PbsNode(_) => {
@@ -83,16 +91,20 @@ pub fn calculate_top(
                         } else {
                             name
                         };
-                        if let Some(entity) =
-                            get_entity(timeframe, remote_name, &res, &name, "cpu_current")
-                        {
-                            insert_sorted(&mut node_cpu, entity, num);
+                        if wanted(LeaderboardType::NodeCpu) {
+                            if let Some(entity) =
+                                get_entity(timeframe, remote_name, &res, &name, "cpu_current")
+                            {
+                                insert_sorted(&mut node_cpu, entity, num);
+                            }
                         }
-                        if let Some((usage, rrd_data)) =
-                            get_usage(timeframe, &name, "mem_used", "mem_total")
-                        {
-                            let entity = top_entity(remote_name, &res, rrd_data);
-                            insert_sorted(&mut node_memory, (usage, entity), num);
+                        if wanted(LeaderboardType::NodeMemory) {
+                            if let Some((usage, rrd_data)) =
+                                get_usage(timeframe, &name, "mem_used", "mem_total")
+                            {
+                                let entity = top_entity(remote_name, &res, rrd_data);
+                                insert_sorted(&mut node_memory, (usage, entity), num);
+                            }
                         }
                     }
                     Resource::PveNetwork(_) => {}
