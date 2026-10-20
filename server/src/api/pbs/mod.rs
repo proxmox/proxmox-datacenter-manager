@@ -232,7 +232,8 @@ async fn probe_tls(
     fingerprint: Option<String>,
 ) -> Result<TlsProbeOutcome, Error> {
     let endpoint = hostname.clone();
-    connection::run_remote_operation(&endpoint, async move {
+    let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
+    connection::run_remote_operation(&endpoint, given, async move {
         probe_tls_connection(RemoteType::Pbs, hostname, fingerprint).await
     })
     .await
@@ -290,7 +291,8 @@ pub async fn scan_remote_pbs(
     token: String,
 ) -> Result<Remote, Error> {
     let endpoint = hostname.clone();
-    connection::run_remote_operation(&endpoint, async move {
+    let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
+    connection::run_remote_operation(&endpoint, given, async move {
         let remote = Remote {
             ty: RemoteType::Pbs,
             id: hostname.clone(),
@@ -303,13 +305,16 @@ pub async fn scan_remote_pbs(
             web_url: None,
         };
 
-        let client = connect_or_login(&remote)
-            .await
-            .map_err(|err| format_err!("could not login: {err}"))?;
+        let client = connect_or_login(&remote).await.map_err(|err| {
+            format_err!(
+                "could not login: {}",
+                crate::remote_error::describe_error(&err)
+            )
+        })?;
         if remote.authid.is_token() {
             validate_credentials(&client)
                 .await
-                .map_err(|err| format_err!("could not login: {err}"))?;
+                .context("could not login")?;
         }
 
         Ok(remote)
@@ -350,7 +355,8 @@ pub async fn list_realm_remote_pbs(
     fingerprint: Option<String>,
 ) -> Result<Vec<pbs_api_types::BasicRealmInfo>, Error> {
     let endpoint = hostname.clone();
-    connection::run_remote_operation(&endpoint, async move {
+    let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
+    connection::run_remote_operation(&endpoint, given, async move {
         // dummy remote to connect
         let remote = Remote {
             ty: RemoteType::Pbs,

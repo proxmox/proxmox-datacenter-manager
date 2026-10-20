@@ -760,7 +760,8 @@ pub fn update_remote(
 /// user confirmation.
 pub async fn probe_remote_certificate(id: String, node: String) -> Result<TlsProbeOutcome, Error> {
     let endpoint = node.clone();
-    connection::run_remote_operation(&endpoint, async move {
+    let fingerprint = crate::remote_error::Fingerprint::Unknown;
+    connection::run_remote_operation(&endpoint, fingerprint, async move {
         let (remotes, _) = pdm_config::remotes::config()?;
         let remote = get_remote(&remotes, &id)?;
 

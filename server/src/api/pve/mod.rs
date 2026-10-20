@@ -502,7 +502,8 @@ async fn probe_tls(
     fingerprint: Option<String>,
 ) -> Result<TlsProbeOutcome, Error> {
     let endpoint = hostname.clone();
-    connection::run_remote_operation(&endpoint, async move {
+    let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
+    connection::run_remote_operation(&endpoint, given, async move {
         probe_tls_connection(RemoteType::Pve, hostname, fingerprint).await
     })
     .await
@@ -544,7 +545,8 @@ pub async fn scan_remote_pve(
     token: String,
 ) -> Result<Remote, Error> {
     let endpoint = hostname.clone();
-    connection::run_remote_operation(&endpoint, async move {
+    let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
+    connection::run_remote_operation(&endpoint, given, async move {
         let mut remote = Remote {
             ty: RemoteType::Pve,
             id: String::new(),
@@ -557,9 +559,12 @@ pub async fn scan_remote_pve(
             web_url: None,
         };
 
-        let client = connect_or_login(&remote)
-            .await
-            .map_err(|err| format_err!("could not login: {err}"))?;
+        let client = connect_or_login(&remote).await.map_err(|err| {
+            format_err!(
+                "could not login: {}",
+                crate::remote_error::describe_error(&err)
+            )
+        })?;
 
         let nodes: Vec<_> = client
             .list_nodes()
@@ -634,7 +639,8 @@ pub async fn list_realm_remote_pve(
     fingerprint: Option<String>,
 ) -> Result<Vec<ListRealm>, Error> {
     let endpoint = hostname.clone();
-    connection::run_remote_operation(&endpoint, async move {
+    let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
+    connection::run_remote_operation(&endpoint, given, async move {
         // dummy remote to connect
         let remote = Remote {
             ty: RemoteType::Pve,

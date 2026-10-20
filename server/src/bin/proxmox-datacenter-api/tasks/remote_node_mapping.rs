@@ -26,6 +26,7 @@ use proxmox_section_config::typed::SectionConfigData;
 use pdm_api_types::remotes::{Remote, RemoteType};
 
 use server::remote_cache::{self, ConnectionState, RemoteMappingCache};
+use server::remote_error;
 use server::task_utils;
 
 const CONFIG_POLL_INTERVAL: u64 = 60;
@@ -193,7 +194,8 @@ impl CachingTask {
                             remote.id,
                             node.hostname
                         );
-                        (None, ConnectionState::Unreachable(err.to_string()))
+                        let reason = remote_error::describe_error(&err);
+                        (None, ConnectionState::Unreachable(reason))
                     }
                 };
 

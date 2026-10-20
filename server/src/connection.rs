@@ -32,18 +32,31 @@ use pve_api_types::client::PveClientImpl;
 use crate::context;
 use crate::pbs_client::PbsClient;
 use crate::remote_cache::ConnectionState;
+use crate::remote_error::{self, Endpoint, Fingerprint};
 
 /// Deadline for one complete remote onboarding operation.
 pub const ONBOARDING_TIMEOUT: Duration = Duration::from_secs(REMOTE_ONBOARDING_TIMEOUT_SECS);
 
 /// Run one complete operation against a remote that is being onboarded or probed, within the
 /// onboarding deadline.
+///
+/// The clients used for onboarding do not know the endpoint, so a failed request is described
+/// with it and the `fingerprint` it accepts here. Nothing after the operation checks the error of
+/// the request, it only goes to the person adding the remote.
 pub async fn run_remote_operation<T>(
     endpoint: &str,
+    fingerprint: Fingerprint,
     future: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
     match tokio::time::timeout(ONBOARDING_TIMEOUT, future).await {
-        Ok(result) => result,
+        Ok(result) => result.map_err(|err| {
+            if err.chain().any(|cause| cause.is::<proxmox_client::Error>()) {
+                let endpoint = Endpoint::new(endpoint, fingerprint);
+                format_err!("{}", endpoint.describe_error(&err))
+            } else {
+                err
+            }
+        }),
         Err(_) => {
             let limit = ONBOARDING_TIMEOUT.as_secs();
             Err(http_err!(
@@ -105,23 +118,37 @@ fn prepare_connect_client_to_node(
     Ok(client)
 }
 
-/// Returns a [`proxmox_client::Client`] and connection info required to set token authentication
-/// data for the [`pdm_api_types::Remote`].
-fn prepare_connect_client(
-    remote: &Remote,
-    target_endpoint: Option<&str>,
-) -> Result<(Client, ConnectInfo), Error> {
-    let node = remote
+/// The endpoint of `node` that `client` connects to, to describe failed requests with.
+fn endpoint(client: &Client, node: &NodeUrl, fingerprint: fn(bool) -> Fingerprint) -> Endpoint {
+    let authority = match client.api_url().authority() {
+        Some(authority) => authority.to_string(),
+        None => node.hostname.clone(),
+    };
+    Endpoint::new(authority, fingerprint(node.fingerprint.is_some()))
+}
+
+fn find_node<'a>(remote: &'a Remote, target_endpoint: Option<&str>) -> Result<&'a NodeUrl, Error> {
+    remote
         .nodes
         .iter()
         .find(|endpoint| match target_endpoint {
             Some(target) => target == endpoint.hostname,
             None => true,
         })
+        .map(|node| &**node)
         .ok_or_else(|| match target_endpoint {
             Some(endpoint) => format_err!("{endpoint} not configured for remote"),
             None => format_err!("no nodes configured for remote"),
-        })?;
+        })
+}
+
+/// Returns a [`proxmox_client::Client`] and connection info required to set token authentication
+/// data for the [`pdm_api_types::Remote`].
+fn prepare_connect_client(
+    remote: &Remote,
+    target_endpoint: Option<&str>,
+) -> Result<(Client, ConnectInfo), Error> {
+    let node = find_node(remote, target_endpoint)?;
 
     let info = ConnectInfo::for_remote(remote);
 
@@ -159,12 +186,10 @@ fn prepare_connect_multi_client(remote: &Remote) -> Result<(MultiClient, Connect
     let mut clients = Vec::new();
 
     for node in &remote.nodes {
+        let client = prepare_connect_client_to_node(node, info.default_port, info.pve_compat)?;
         clients.push(MultiClientEntry {
-            client: Arc::new(prepare_connect_client_to_node(
-                node,
-                info.default_port,
-                info.pve_compat,
-            )?),
+            endpoint: endpoint(&client, node, Fingerprint::Stored),
+            client: Arc::new(client),
             hostname: node.hostname.clone(),
         });
     }
@@ -215,16 +240,12 @@ async fn connect_or_login(
         {
             Ok(Some(_)) => bail!("two factor auth not supported"),
             Ok(None) => {}
-            Err(err) => match err {
-                // FIXME: check why Api with 401 is returned instead of an Authentication error
-                proxmox_client::Error::Api(code, _) if code.as_u16() == 401 => {
-                    bail!("authentication failed")
-                }
-                proxmox_client::Error::Authentication(_) => {
-                    bail!("authentication failed")
-                }
-                _ => return Err(err.into()),
-            },
+            Err(err) => {
+                // logins are only used for remotes that are being added
+                let node = find_node(remote, target_endpoint)?;
+                let endpoint = endpoint(&client, node, Fingerprint::Given);
+                return Err(endpoint.annotate(err, None).into());
+            }
         }
         Ok(client)
     }
@@ -404,7 +425,12 @@ impl ClientFactory for DefaultClientFactory {
         target_endpoint: Option<&str>,
     ) -> Result<Arc<PveClient>, Error> {
         let client = crate::connection::connect(remote, target_endpoint)?;
-        Ok(make_single_endpoint_pve_client(client))
+        let endpoint = endpoint(
+            &client,
+            find_node(remote, target_endpoint)?,
+            Fingerprint::Stored,
+        );
+        Ok(make_single_endpoint_pve_client(client, endpoint))
     }
 
     fn make_pve_client_with_node(
@@ -519,10 +545,11 @@ pub async fn make_pbs_client_and_login(remote: &Remote) -> Result<Box<PbsClient<
         .await
 }
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT_SECS: u64 = 60;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(REQUEST_TIMEOUT_SECS);
 
-fn request_timeout_error() -> proxmox_client::Error {
-    proxmox_client::Error::Other("failed to perform API request: timed out")
+fn request_timeout_error(endpoint: &Endpoint) -> proxmox_client::Error {
+    endpoint.timeout_error(REQUEST_TIMEOUT_SECS)
 }
 
 /// Limit each wait for body data, not counting time the consumer spends on the previous chunk.
@@ -553,6 +580,7 @@ fn with_body_idle_timeout(
 /// Adds request and streamed-body idle timeouts to one client without failover or retries.
 struct RequestTimeoutClient<C> {
     client: C,
+    endpoint: Endpoint,
 }
 
 impl<C> HttpApiClient for RequestTimeoutClient<C>
@@ -592,8 +620,10 @@ where
         let timeout = REQUEST_TIMEOUT;
         Box::pin(async move {
             match tokio::time::timeout(timeout, request).await {
-                Ok(result) => result,
-                Err(_) => Err(request_timeout_error()),
+                Ok(result) => {
+                    result.map_err(|err| self.endpoint.annotate(err, Some(path_and_query)))
+                }
+                Err(_) => Err(request_timeout_error(&self.endpoint)),
             }
         })
     }
@@ -613,20 +643,22 @@ where
         let timeout = REQUEST_TIMEOUT;
         Box::pin(async move {
             match tokio::time::timeout(timeout, request).await {
-                Ok(result) => result.map(|response| with_body_idle_timeout(response, timeout)),
-                Err(_) => Err(request_timeout_error()),
+                Ok(result) => result
+                    .map(|response| with_body_idle_timeout(response, timeout))
+                    .map_err(|err| self.endpoint.annotate(err, Some(path_and_query))),
+                Err(_) => Err(request_timeout_error(&self.endpoint)),
             }
         })
     }
 }
 
-fn make_single_endpoint_pve_client<C>(client: C) -> Arc<PveClient>
+fn make_single_endpoint_pve_client<C>(client: C, endpoint: Endpoint) -> Arc<PveClient>
 where
     C: HttpApiClient<Body = proxmox_http::Body> + Send + Sync + 'static,
     for<'a> C::ResponseFuture<'a>: Send,
     for<'a> C::ResponseStreamFuture<'a>: Send,
 {
-    Arc::new(PveClientImpl(RequestTimeoutClient { client }))
+    Arc::new(PveClientImpl(RequestTimeoutClient { client, endpoint }))
 }
 
 /// In order to allow the [`MultiClient`] to check the cached reachability state of a client, we
@@ -635,6 +667,7 @@ where
 struct MultiClientEntry {
     client: Arc<Client>,
     hostname: String,
+    endpoint: Endpoint,
 }
 
 /// This is another wrapper around the actual HTTP client responsible for dealing with connection
@@ -763,6 +796,7 @@ struct TryClient {
     client: Arc<Client>,
     reachable: bool,
     hostname: String,
+    endpoint: Endpoint,
 }
 
 impl TryClient {
@@ -771,6 +805,7 @@ impl TryClient {
         Self {
             client: Arc::clone(&entry.client),
             hostname: entry.hostname.clone(),
+            endpoint: entry.endpoint.clone(),
             reachable: true,
         }
     }
@@ -783,6 +818,7 @@ impl TryClient {
         Self {
             client: Arc::clone(&entry.client),
             hostname: entry.hostname.clone(),
+            endpoint: entry.endpoint.clone(),
             reachable: false,
         }
     }
@@ -893,7 +929,7 @@ macro_rules! try_request {
                             $self.remote,
                             back_off_time
                         );
-                        return Err(proxmox_client::Error::Connect(last_error.into()));
+                        return Err(remote_error::unreachable_error(&last_error));
                     }
                 }
             }
@@ -903,7 +939,8 @@ macro_rules! try_request {
                 .map_err(|err| proxmox_client::Error::Anyhow(err.into()))?;
 
             let mut last_err: Option<proxmox_client::Error> = None;
-            let mut timed_out = false;
+            // the endpoint that timed out last
+            let mut timed_out: Option<Endpoint> = None;
             // remember the first endpoint to retry once at the end if it only failed to connect
             let mut connect_retry = None;
             let mut first = true;
@@ -912,6 +949,7 @@ macro_rules! try_request {
                 client,
                 hostname,
                 reachable,
+                endpoint,
             } in $self.try_clients()
             {
                 // check if we're still in the back-off time frame of the host
@@ -936,19 +974,24 @@ macro_rules! try_request {
                     let path = $path_and_query;
                     log::error!("client error on request {path}, trying another remote - {err:?}");
                 }
-                if timed_out {
-                    timed_out = false;
+                if timed_out.take().is_some() {
                     let path = $path_and_query;
                     log::error!("client timed out on request {path}, trying another remote");
                 }
 
                 let request = client.$how($method.clone(), $path_and_query, params.as_ref());
-                match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+                let result = tokio::time::timeout(REQUEST_TIMEOUT, request)
+                    .await
+                    .map(|result| {
+                        result.map_err(|err| endpoint.annotate(err, Some($path_and_query)))
+                    });
+                match result {
                     // Connection error: the request never reached the server, so failing over to
                     // another node is safe for any method. Remember the first endpoint for retry.
                     Ok(Err(err @ proxmox_client::Error::Connect(_))) => {
                         if first {
-                            connect_retry = Some((Arc::clone(&client), hostname.clone()));
+                            connect_retry =
+                                Some((Arc::clone(&client), hostname.clone(), endpoint.clone()));
                         }
                         last_err = Some(err);
                     }
@@ -979,17 +1022,19 @@ macro_rules! try_request {
                     // A timeout cannot tell whether the request reached the server, so like a
                     // post-connect error it only fails over for idempotent methods, see below.
                     Err(_) => {
-                        timed_out = true;
+                        timed_out = Some(endpoint.clone());
                     }
                 }
                 first = false;
 
                 // if this client was not able to reach the remote, mark the current hostname as
                 // unreachable
-                let err = match (timed_out, last_err.as_ref()) {
-                    (true, _) => Some("request timed out".to_string()),
-                    (false, Some(err)) => Some(err.to_string()),
-                    (false, None) => None,
+                let err = match (&timed_out, last_err.as_ref()) {
+                    (Some(endpoint), _) => {
+                        Some(remote_error::describe(&request_timeout_error(endpoint)))
+                    }
+                    (None, Some(err)) => Some(remote_error::describe(err)),
+                    (None, None) => None,
                 };
                 if let Some(err) = err {
                     if let Ok(mut cache) = crate::remote_cache::RemoteMappingCache::write() {
@@ -1008,20 +1053,21 @@ macro_rules! try_request {
                 }
 
                 // The host stays marked as unreachable, so a repeated request goes elsewhere.
-                if timed_out && !$method.is_idempotent() {
+                if let Some(endpoint) = timed_out.as_ref().filter(|_| !$method.is_idempotent()) {
                     let path = $path_and_query;
                     log::error!("client timed out on request {path}, not retrying it elsewhere");
-                    return Err(request_timeout_error());
+                    return Err(request_timeout_error(endpoint));
                 }
             }
 
             // best-effort: give the first endpoint one more try after all others, but only on a
             // connect failure (the request never reached the server, so repeating is safe)
-            if let Some((client, hostname)) = connect_retry {
+            if let Some((client, hostname, endpoint)) = connect_retry {
                 let path = $path_and_query;
                 log::warn!("all endpoints failed, retrying {hostname:?} once - {path}");
                 let request = client.$how($method.clone(), $path_and_query, params.as_ref());
                 if let Ok(result) = tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+                    let result = result.map_err(|err| endpoint.annotate(err, Some(path)));
                     if result.is_ok() {
                         if let Ok(mut cache) = crate::remote_cache::RemoteMappingCache::write() {
                             cache.mark_host_reachable(
@@ -1040,10 +1086,10 @@ macro_rules! try_request {
                 let path = $path_and_query;
                 log::error!("client error on request {path}, giving up - {err:?}");
                 Err(err)
-            } else if timed_out {
+            } else if let Some(endpoint) = timed_out {
                 let path = $path_and_query;
                 log::error!("client timed out on request {path}, no remotes reachable, giving up");
-                Err(request_timeout_error())
+                Err(request_timeout_error(&endpoint))
             } else {
                 let path = $path_and_query;
                 log::error!("Unknown client error out on request {path}");
@@ -1166,7 +1212,15 @@ pub async fn probe_tls_connection(
         perl_compat: false,
     });
 
-    client.request(Method::GET, "/", None::<()>).await?;
+    let authority = match client.api_url().authority() {
+        Some(authority) => authority.to_string(),
+        None => hostname,
+    };
+    let endpoint = Endpoint::new(authority, Fingerprint::Given(fingerprint.is_some()));
+    client
+        .request(Method::GET, "/", None::<()>)
+        .await
+        .map_err(|err| endpoint.annotate(err, None))?;
 
     let cert = invalid_cert.lock().unwrap().take();
     let outcome = if let Some(cert) = cert {
@@ -1200,6 +1254,7 @@ mod tests {
         MultiClient, MultiClientEntry, ONBOARDING_TIMEOUT, RequestTimeoutClient,
         make_single_endpoint_pve_client, run_remote_operation,
     };
+    use crate::remote_error::{Endpoint, Fingerprint};
 
     #[derive(Debug)]
     struct CompletedError;
@@ -1369,6 +1424,7 @@ mod tests {
         MultiClientEntry {
             client: Arc::new(client),
             hostname: address.to_string(),
+            endpoint: Endpoint::new(address.to_string(), Fingerprint::Unknown),
         }
     }
 
@@ -1428,6 +1484,7 @@ mod tests {
             vec![MultiClientEntry {
                 client: Arc::new(client),
                 hostname: address.to_string(),
+                endpoint: Endpoint::new(address.to_string(), Fingerprint::Unknown),
             }],
         );
         let mut body = client
@@ -1468,6 +1525,7 @@ mod tests {
         let (sender, receiver) = mpsc::unbounded::<Result<Vec<u8>, Error>>();
         let client = RequestTimeoutClient {
             client: BodyClient(Mutex::new(Some(proxmox_http::Body::wrap_stream(receiver)))),
+            endpoint: test_endpoint(),
         };
         let mut body = client
             .streaming_request(Method::GET, "/", None::<()>)
@@ -1508,6 +1566,7 @@ mod tests {
             ));
             let client = RequestTimeoutClient {
                 client: BodyClient(Mutex::new(Some(body))),
+                endpoint: test_endpoint(),
             };
             let response = client
                 .streaming_request(Method::GET, "/", None::<()>)
@@ -1534,8 +1593,8 @@ mod tests {
 
     fn assert_request_timeout(error: ClientError) {
         match error {
-            ClientError::Other(message) => {
-                assert_eq!(message, "failed to perform API request: timed out")
+            ClientError::Client(_) => {
+                assert_eq!(error.to_string(), "'test' did not answer within 60 seconds")
             }
             error => panic!("unexpected timeout error: {error}"),
         }
@@ -1543,15 +1602,29 @@ mod tests {
 
     fn assert_completed_error(error: ClientError) {
         match error {
-            ClientError::Client(error) => assert!(error.downcast_ref::<CompletedError>().is_some()),
+            ClientError::Client(error) => {
+                assert_eq!(
+                    error.to_string(),
+                    "request to 'test' failed - completed error"
+                );
+                assert!(
+                    std::error::Error::source(&*error)
+                        .unwrap()
+                        .is::<CompletedError>()
+                );
+            }
             error => panic!("completed error changed: {error}"),
         }
+    }
+
+    fn test_endpoint() -> Endpoint {
+        Endpoint::new("test", Fingerprint::Unknown)
     }
 
     #[tokio::test(start_paused = true)]
     async fn single_endpoint_pve_client_times_out_after_sixty_seconds() {
         let timeout = Duration::from_secs(60);
-        let client = make_single_endpoint_pve_client(PendingClient);
+        let client = make_single_endpoint_pve_client(PendingClient, test_endpoint());
         let request = client.cluster_status();
         tokio::pin!(request);
 
@@ -1572,6 +1645,7 @@ mod tests {
         let timeout = Duration::from_secs(60);
         let client = RequestTimeoutClient {
             client: PendingClient,
+            endpoint: test_endpoint(),
         };
         let request = client.streaming_request(Method::GET, "/", None::<()>);
         tokio::pin!(request);
@@ -1592,6 +1666,7 @@ mod tests {
     async fn single_client_preserves_completed_errors() {
         let client = RequestTimeoutClient {
             client: CompletedErrorClient,
+            endpoint: test_endpoint(),
         };
 
         let error = match client.request(Method::GET, "/", None::<()>).await {
@@ -1607,11 +1682,28 @@ mod tests {
         assert_completed_error(error);
     }
 
+    #[tokio::test]
+    async fn remote_operation_tells_a_given_fingerprint() {
+        let error = run_remote_operation("pbs.example.test", Fingerprint::Given(true), async {
+            let tls = "Could not establish a TLS connection. OpenSSL Error: \
+                error:0A000086:SSL routines::certificate verify failed::";
+            Err::<(), _>(Error::new(ClientError::Connect(tls.into())))
+        })
+        .await
+        .expect_err("failed request unexpectedly succeeded");
+
+        assert_eq!(
+            error.to_string(),
+            "the certificate of 'pbs.example.test' does not match the given fingerprint"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn remote_operation_times_out_at_the_onboarding_limit() {
         let limit = ONBOARDING_TIMEOUT.as_secs();
         let request = run_remote_operation(
             "slow.example.test:8006",
+            Fingerprint::Unknown,
             std::future::pending::<Result<(), Error>>(),
         );
         tokio::pin!(request);
@@ -1628,12 +1720,27 @@ mod tests {
 
     #[tokio::test]
     async fn remote_operation_preserves_completed_errors() {
-        let error = run_remote_operation("refused.example.test:8006", async {
-            Err::<(), _>(Error::new(CompletedError))
-        })
-        .await
-        .expect_err("completed error unexpectedly succeeded");
+        let error =
+            run_remote_operation("refused.example.test:8006", Fingerprint::Unknown, async {
+                Err::<(), _>(Error::new(CompletedError))
+            })
+            .await
+            .expect_err("completed error unexpectedly succeeded");
 
         assert!(error.is::<CompletedError>());
+    }
+
+    #[tokio::test]
+    async fn remote_operation_describes_failed_requests() {
+        let error = run_remote_operation("pbs.example.test", Fingerprint::Unknown, async {
+            Err::<(), _>(Error::new(ClientError::Unauthorized).context("could not login"))
+        })
+        .await
+        .expect_err("failed request unexpectedly succeeded");
+
+        assert_eq!(
+            error.to_string(),
+            "could not login: authentication failed - the remote rejected the credentials"
+        );
     }
 }

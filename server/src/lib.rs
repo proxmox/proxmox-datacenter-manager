@@ -22,6 +22,7 @@ pub mod views;
 
 pub mod connection;
 pub mod pbs_client;
+pub mod remote_error;
 pub mod sdn_client;
 
 #[cfg(any(remote_config = "faked", test))]
