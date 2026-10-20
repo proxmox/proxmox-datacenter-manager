@@ -21,7 +21,7 @@ use pdm_api_types::remotes::{Remote, RemoteType};
 
 use crate::context::PdmApplication;
 use crate::metric_collection::rrd_task::CollectionStats;
-use crate::task_utils;
+use crate::{remote_error, task_utils};
 
 use super::{
     rrd_task::{RrdStoreRequest, RrdStoreResult},
@@ -411,7 +411,7 @@ impl RemoteMetricCollectionTask {
                 status.error = None;
             }
             Err(err) => {
-                status.error = Some(err.to_string());
+                status.error = Some(remote_error::describe_error(&err));
                 log::error!("could not fetch metrics from '{}': {err}", remote.id);
             }
         }

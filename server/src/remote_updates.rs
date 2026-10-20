@@ -17,7 +17,7 @@ use pve_api_types::GetAptTermLogFormat;
 
 use crate::namespaced_cache::CacheError;
 use crate::parallel_fetcher::ParallelFetcher;
-use crate::{api_cache, connection, context};
+use crate::{api_cache, connection, context, remote_error};
 
 const OLD_CACHEFILE: &str = concat!(pdm_buildcfg::PDM_CACHE_DIR_M!(), "/remote-updates.json");
 
@@ -51,7 +51,7 @@ fn node_error_summary(err: &Error) -> NodeUpdateSummary {
         number_of_updates: 0,
         last_refresh: 0,
         status: NodeUpdateStatus::Error,
-        status_message: Some(format!("{err:#}")),
+        status_message: Some(remote_error::describe_error(err)),
         versions: Vec::new(),
         repository_status: ProductRepositoryStatus::Error,
     }
@@ -467,7 +467,8 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
                                 .nodes
                                 .insert(node_name.clone(), node_error_summary(err));
                             log::error!(
-                                "could not fetch available updates from node '{node_name}': {err}"
+                                "could not fetch available updates from node '{node_name}': {}",
+                                remote_error::describe_error(err)
                             );
                         }
                     }
@@ -475,9 +476,10 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
             }
             Err(err) => {
                 entry.status = RemoteUpdateStatus::Error;
-                entry.status_message = Some(format!("{err:#}"));
-                entry.nodes.clear();
+                let err = remote_error::describe_error(err);
                 log::error!("could not fetch available updates from remote '{remote_name}': {err}");
+                entry.status_message = Some(err);
+                entry.nodes.clear();
             }
         }
     }

@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::api_cache::ApiCache;
 use crate::context::PdmApplication;
 use crate::metric_collection::top_entities;
-use crate::{api_cache, connection, views};
+use crate::{api_cache, connection, remote_error, views};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -456,7 +456,7 @@ pub(crate) async fn get_resources_impl(
                 Ok(resources) => (resources, None),
                 Err(error) => {
                     tracing::debug!("failed to get resources from remote - {error:?}");
-                    (Vec::new(), Some(error.root_cause().to_string()))
+                    (Vec::new(), Some(remote_error::describe_error(&error)))
                 }
             };
 
@@ -769,7 +769,7 @@ pub async fn get_subscription_status(
                         }
                         (Some(node_status), None)
                     }
-                    Err(error) => (None, Some(error.to_string())),
+                    Err(error) => (None, Some(remote_error::describe_error(&error))),
                 };
 
             if let Some(view) = view {
