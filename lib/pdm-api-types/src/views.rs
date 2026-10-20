@@ -363,6 +363,8 @@ pub enum WidgetType {
 pub enum LeaderboardType {
     /// Guests by CPU usage
     GuestCpu,
+    /// Guests by memory usage
+    GuestMemory,
     /// Nodes by CPU usage
     NodeCpu,
     /// Nodes by memory usage
@@ -463,6 +465,7 @@ mod test {
         let widgets = [
             serde_json::json!({ "widget-type": "updates", "title": "Updates" }),
             serde_json::json!({ "widget-type": "ceph" }),
+            serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-memory" }),
         ];
         for widget in widgets {
             let parsed: RowWidget = serde_json::from_value(widget.clone()).unwrap();

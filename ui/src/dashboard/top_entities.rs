@@ -337,25 +337,43 @@ fn graph_from_data(data: &Vec<Option<f64>>, threshold: f64) -> Container {
         )
 }
 
+/// Create a leaderboard panel from the data of the calculated leaderboards.
 pub fn create_top_entities_panel(
     top_entities: SharedState<
-        LoadResult<pdm_api_types::resource::TopEntities, proxmox_client::Error>,
+        LoadResult<
+            (Vec<LeaderboardType>, pdm_api_types::resource::TopEntities),
+            proxmox_client::Error,
+        >,
     >,
     leaderboard_type: LeaderboardType,
 ) -> Panel {
     let top_entities = top_entities.read();
+    // a leaderboard added in the layout editor is only calculated once the layout is saved
+    let data = top_entities
+        .data
+        .as_ref()
+        .filter(|(lists, _)| lists.contains(&leaderboard_type))
+        .map(|(_, data)| data);
     let (entities, icon, title, metrics_title, metrics_empty_message, threshold) =
         match leaderboard_type {
             LeaderboardType::GuestCpu => (
-                top_entities.data.as_ref().map(|e| e.guest_cpu.clone()),
+                data.map(|e| e.guest_cpu.clone()),
                 "desktop",
                 tr!("Guests With the Highest CPU Usage"),
                 tr!("CPU usage"),
                 tr!("No guests available"),
                 0.85,
             ),
+            LeaderboardType::GuestMemory => (
+                data.map(|e| e.guest_memory.clone()),
+                "desktop",
+                tr!("Guests With the Highest Memory Usage"),
+                tr!("Memory usage"),
+                tr!("No guests available"),
+                0.95,
+            ),
             LeaderboardType::NodeCpu => (
-                top_entities.data.as_ref().map(|e| e.node_cpu.clone()),
+                data.map(|e| e.node_cpu.clone()),
                 "building",
                 tr!("Nodes With the Highest CPU Usage"),
                 tr!("CPU usage"),
@@ -363,7 +381,7 @@ pub fn create_top_entities_panel(
                 0.85,
             ),
             LeaderboardType::NodeMemory => (
-                top_entities.data.as_ref().map(|e| e.node_memory.clone()),
+                data.map(|e| e.node_memory.clone()),
                 "building",
                 tr!("Nodes With the Highest Memory Usage"),
                 tr!("Memory usage"),
@@ -371,6 +389,7 @@ pub fn create_top_entities_panel(
                 0.95,
             ),
         };
+    let loading = entities.is_none() && top_entities.error.is_none();
     Panel::new()
         .title(create_title_with_icon(icon, title))
         .with_optional_child(entities.and_then(|entities| {
@@ -387,7 +406,7 @@ pub fn create_top_entities_panel(
 
             Some(html)
         }))
-        .with_optional_child((!top_entities.has_data()).then_some(loading_column()))
+        .with_optional_child(loading.then(loading_column))
         .with_optional_child(
             top_entities
                 .error

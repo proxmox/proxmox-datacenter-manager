@@ -55,6 +55,7 @@ pub fn calculate_top(
     let wanted = |list| lists.contains(&list);
 
     let mut guest_cpu = Vec::new();
+    let mut guest_memory = Vec::new();
     let mut node_cpu = Vec::new();
     let mut node_memory = Vec::new();
 
@@ -81,6 +82,14 @@ pub fn calculate_top(
                                 get_entity(timeframe, remote_name, &res, &name, "cpu_current")
                             {
                                 insert_sorted(&mut guest_cpu, entity, num);
+                            }
+                        }
+                        if wanted(LeaderboardType::GuestMemory) {
+                            if let Some((usage, rrd_data)) =
+                                get_usage(timeframe, &name, "mem_used", "mem_total")
+                            {
+                                let entity = top_entity(remote_name, &res, rrd_data);
+                                insert_sorted(&mut guest_memory, (usage, entity), num);
                             }
                         }
                     }
@@ -116,6 +125,7 @@ pub fn calculate_top(
 
     TopEntities {
         guest_cpu: guest_cpu.into_iter().map(|(_, entity)| entity).collect(),
+        guest_memory: guest_memory.into_iter().map(|(_, entity)| entity).collect(),
         node_cpu: node_cpu.into_iter().map(|(_, entity)| entity).collect(),
         node_memory: node_memory.into_iter().map(|(_, entity)| entity).collect(),
     }

@@ -1217,6 +1217,13 @@ pub struct TopEntity {
                 type: TopEntity,
             },
         },
+        "guest-memory": {
+            type: Array,
+            items: {
+                type: TopEntity,
+            },
+            optional: true,
+        },
         "node-cpu": {
             type: Array,
             items: {
@@ -1233,10 +1240,14 @@ pub struct TopEntity {
 )]
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "kebab-case")]
-/// Contains a list for "top entities" for Guest-CPU, Node-CPU and Node-Memory
+/// The lists of the resources with the highest usage, in ascending order of their usage.
 pub struct TopEntities {
     /// The top entries for Guest CPU
     pub guest_cpu: Vec<TopEntity>,
+    /// The top entries for Guest Memory
+    // older versions do not return it
+    #[serde(default)]
+    pub guest_memory: Vec<TopEntity>,
     /// The top entries for Node CPU
     pub node_cpu: Vec<TopEntity>,
     /// The top entries for Node Memory
@@ -1348,5 +1359,12 @@ mod tests {
             ..Default::default()
         });
         assert!(!matches(&datastore, "node:localhost"));
+    }
+
+    #[test]
+    fn top_entities_without_new_lists() {
+        let lists = serde_json::json!({ "guest-cpu": [], "node-cpu": [], "node-memory": [] });
+        let lists: TopEntities = serde_json::from_value(lists).unwrap();
+        assert!(lists.guest_memory.is_empty());
     }
 }

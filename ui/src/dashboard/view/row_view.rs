@@ -661,6 +661,13 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
                         ),
                     )
                     .with_item(
+                        MenuItem::new(tr!("Guests with Highest Memory Usage")).on_select(
+                            create_callback(WidgetType::Leaderboard {
+                                leaderboard_type: LeaderboardType::GuestMemory,
+                            }),
+                        ),
+                    )
+                    .with_item(
                         MenuItem::new(tr!("Nodes with Highest CPU Usage")).on_select(
                             create_callback(WidgetType::Leaderboard {
                                 leaderboard_type: LeaderboardType::NodeCpu,

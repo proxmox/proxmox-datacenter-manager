@@ -46,7 +46,8 @@ use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::ResourcesStatus;
 use pdm_api_types::subscription::RemoteSubscriptions;
 use pdm_api_types::views::{
-    RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout, ViewTemplate, WidgetType,
+    LeaderboardType, RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout, ViewTemplate,
+    WidgetType,
 };
 use pdm_api_types::{
     CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, TaskFilters, TaskStatistics,
@@ -126,7 +127,8 @@ pub struct ViewContext {
 
 pub enum LoadingResult {
     Resources(Result<ResourcesStatus, Error>),
-    TopEntities(Result<pdm_client::types::TopEntities, proxmox_client::Error>),
+    /// The calculated leaderboards with their data.
+    TopEntities(Result<(Vec<LeaderboardType>, TopEntities), proxmox_client::Error>),
     TaskStatistics(Result<TaskStatistics, Error>),
     SubscriptionInfo(Result<Vec<RemoteSubscriptions>, Error>),
     Locations(Result<HashMap<String, CachedLocationInfo>, Error>),
@@ -197,7 +199,8 @@ struct ViewComp {
 struct WidgetRenderArgs {
     status: SharedState<LoadResult<ResourcesStatus, Error>>,
     subscriptions: SharedState<LoadResult<Vec<RemoteSubscriptions>, Error>>,
-    top_entities: SharedState<LoadResult<TopEntities, proxmox_client::Error>>,
+    top_entities:
+        SharedState<LoadResult<(Vec<LeaderboardType>, TopEntities), proxmox_client::Error>>,
     statistics: SharedState<LoadResult<TaskStatistics, Error>>,
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
     migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
@@ -414,12 +417,20 @@ impl ViewComp {
                 };
 
                 let entities_future = async {
-                    if required.top_entities {
+                    if !required.leaderboards.is_empty() {
+                        // older servers cannot select lists, so only select them if necessary
+                        let selection = required
+                            .leaderboards
+                            .iter()
+                            .any(|list| !LeaderboardType::DEFAULT_LISTS.contains(list))
+                            .then_some(required.leaderboards.as_slice());
                         let client: pdm_client::PdmClient<Rc<proxmox_yew_comp::HttpClientWasm>> =
                             pdm_client();
                         let res = client
-                            .get_top_entities(view.as_ref().map(|view| view.as_str()), None)
+                            .get_top_entities(view.as_ref().map(|view| view.as_str()), selection)
                             .await;
+                        let lists = selection.unwrap_or(LeaderboardType::DEFAULT_LISTS);
+                        let res = res.map(|entities| (lists.to_vec(), entities));
                         link.send_message(Msg::LoadingResult(LoadingResult::TopEntities(res)));
                     }
                 };
@@ -501,7 +512,7 @@ impl ViewComp {
 #[derive(Default)]
 struct RequiredApiCalls {
     status: bool,
-    top_entities: bool,
+    leaderboards: Vec<LeaderboardType>,
     task_statistics: bool,
     subscriptions: bool,
     locations: bool,
@@ -542,7 +553,11 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                             api_calls.status = true;
                         }
                         WidgetType::Subscription => api_calls.subscriptions = true,
-                        WidgetType::Leaderboard { .. } => api_calls.top_entities = true,
+                        WidgetType::Leaderboard { leaderboard_type } => {
+                            if !api_calls.leaderboards.contains(&leaderboard_type) {
+                                api_calls.leaderboards.push(leaderboard_type);
+                            }
+                        }
                         WidgetType::TaskSummary { .. } => api_calls.task_statistics = true,
                         WidgetType::ResourceTree => {
                             // each list must do it itself
