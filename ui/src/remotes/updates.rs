@@ -409,15 +409,17 @@ impl LoadableComponent for UpdateTreeComponent {
                     let is_active = check_pdm_subscription().await;
                     if !is_active {
                         link.change_view(Some(ViewState::ShowSubscriptionAlert));
+                        link.send_message(RemoteUpdateTreeMsg::RefreshFinished);
                     } else {
                         link.send_message(RemoteUpdateTreeMsg::RefreshAll);
                     }
-                    link.send_message(RemoteUpdateTreeMsg::RefreshFinished);
                 });
             }
             Self::Message::RefreshAll => {
                 let link = ctx.link().clone();
 
+                // until the refresh task started, so that it is not started twice
+                self.refreshing = true;
                 link.clone().spawn(async move {
                     let client = pdm_client();
 
@@ -433,11 +435,13 @@ impl LoadableComponent for UpdateTreeComponent {
                             );
                         }
                     }
+                    link.send_message(RemoteUpdateTreeMsg::RefreshFinished);
                 });
             }
         }
 
-        false
+        // both refresh messages change the refresh state, which the panel shows
+        true
     }
 
     fn main_view(&self, ctx: &LoadableComponentContext<Self>) -> yew::Html {
