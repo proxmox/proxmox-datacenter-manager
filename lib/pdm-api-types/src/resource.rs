@@ -1236,6 +1236,13 @@ pub struct TopEntity {
                 type: TopEntity,
             },
         },
+        "storage-usage": {
+            type: Array,
+            items: {
+                type: TopEntity,
+            },
+            optional: true,
+        },
     },
 )]
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -1252,6 +1259,10 @@ pub struct TopEntities {
     pub node_cpu: Vec<TopEntity>,
     /// The top entries for Node Memory
     pub node_memory: Vec<TopEntity>,
+    /// The top entries for the usage of storages and datastores
+    // older versions do not return it
+    #[serde(default)]
+    pub storage_usage: Vec<TopEntity>,
 }
 
 #[derive(PartialEq, Clone, Copy, Serialize, Deserialize)]
@@ -1366,5 +1377,6 @@ mod tests {
         let lists = serde_json::json!({ "guest-cpu": [], "node-cpu": [], "node-memory": [] });
         let lists: TopEntities = serde_json::from_value(lists).unwrap();
         assert!(lists.guest_memory.is_empty());
+        assert!(lists.storage_usage.is_empty());
     }
 }

@@ -369,6 +369,8 @@ pub enum LeaderboardType {
     NodeCpu,
     /// Nodes by memory usage
     NodeMemory,
+    /// Storages and datastores by usage
+    StorageUsage,
 }
 serde_plain::derive_display_from_serialize!(LeaderboardType);
 
@@ -466,6 +468,7 @@ mod test {
             serde_json::json!({ "widget-type": "updates", "title": "Updates" }),
             serde_json::json!({ "widget-type": "ceph" }),
             serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-memory" }),
+            serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "storage-usage" }),
         ];
         for widget in widgets {
             let parsed: RowWidget = serde_json::from_value(widget.clone()).unwrap();

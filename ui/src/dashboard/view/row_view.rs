@@ -680,7 +680,12 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
                                 leaderboard_type: LeaderboardType::NodeMemory,
                             }),
                         ),
-                    ),
+                    )
+                    .with_item(MenuItem::new(tr!("Storages with Highest Usage")).on_select(
+                        create_callback(WidgetType::Leaderboard {
+                            leaderboard_type: LeaderboardType::StorageUsage,
+                        }),
+                    )),
             ),
         )
         .with_item(

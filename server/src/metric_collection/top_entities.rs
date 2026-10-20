@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pdm_api_types::resource::{Resource, ResourceRrdData, TopEntities, TopEntity};
 use pdm_api_types::views::LeaderboardType;
@@ -58,6 +58,7 @@ pub fn calculate_top(
     let mut guest_memory = Vec::new();
     let mut node_cpu = Vec::new();
     let mut node_memory = Vec::new();
+    let mut storage_usage = Vec::new();
 
     for (remote_name, remote) in remotes {
         if !check_remote_privs(remote_name) {
@@ -67,6 +68,7 @@ pub fn calculate_top(
         if let Ok(Some(data)) =
             crate::api::resources::get_cached_resources_blocking(remote_name, i64::MAX as u64)
         {
+            let mut seen_shared_storages = HashSet::new();
             for res in data.resources {
                 if !is_resource_included(remote_name, &res) {
                     continue;
@@ -75,7 +77,35 @@ pub fn calculate_top(
                 let id = res.id().to_string();
                 let name = format!("pve/{remote_name}/{id}");
                 match &res {
-                    Resource::PveStorage(_) => {}
+                    Resource::PveStorage(_) | Resource::PbsDatastore(_)
+                        if wanted(LeaderboardType::StorageUsage) =>
+                    {
+                        let rrd_name = match &res {
+                            Resource::PveStorage(storage)
+                                if storage.status == "available"
+                                    && !(storage.shared
+                                        && seen_shared_storages.contains(&storage.storage)) =>
+                            {
+                                &name
+                            }
+                            Resource::PbsDatastore(store) => {
+                                &format!("pbs/{remote_name}/datastore/{}", store.name)
+                            }
+                            _ => continue,
+                        };
+                        if let Some((usage, rrd_data)) =
+                            get_usage(timeframe, rrd_name, "disk_used", "disk_total")
+                        {
+                            if let Resource::PveStorage(storage) = &res {
+                                if storage.shared {
+                                    seen_shared_storages.insert(storage.storage.clone());
+                                }
+                            }
+                            let entity = top_entity(remote_name, &res, rrd_data);
+                            insert_sorted(&mut storage_usage, (usage, entity), num);
+                        }
+                    }
+                    Resource::PveStorage(_) | Resource::PbsDatastore(_) => {}
                     Resource::PveQemu(_) | Resource::PveLxc(_) => {
                         if wanted(LeaderboardType::GuestCpu) {
                             if let Some(entity) =
@@ -117,17 +147,21 @@ pub fn calculate_top(
                         }
                     }
                     Resource::PveNetwork(_) => {}
-                    Resource::PbsDatastore(_) => {}
                 }
             }
         }
     }
 
+    let collect_entities = |list: Vec<(f64, TopEntity)>| -> Vec<TopEntity> {
+        list.into_iter().map(|(_, entity)| entity).collect()
+    };
+
     TopEntities {
-        guest_cpu: guest_cpu.into_iter().map(|(_, entity)| entity).collect(),
-        guest_memory: guest_memory.into_iter().map(|(_, entity)| entity).collect(),
-        node_cpu: node_cpu.into_iter().map(|(_, entity)| entity).collect(),
-        node_memory: node_memory.into_iter().map(|(_, entity)| entity).collect(),
+        guest_cpu: collect_entities(guest_cpu),
+        guest_memory: collect_entities(guest_memory),
+        node_cpu: collect_entities(node_cpu),
+        node_memory: collect_entities(node_memory),
+        storage_usage: collect_entities(storage_usage),
     }
 }
 

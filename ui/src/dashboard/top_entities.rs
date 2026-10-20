@@ -18,7 +18,7 @@ use pwt::{
     widget::{ActionIcon, Column, Container, Panel, Row, error_message},
 };
 
-use pdm_api_types::resource::AsResourceView;
+use pdm_api_types::resource::{AsResourceView, PBS_DATASTORE_HIGH_USAGE_THRESHOLD};
 use pdm_api_types::views::LeaderboardType;
 use pdm_client::types::{Resource, TopEntity};
 
@@ -181,7 +181,7 @@ impl Component for TopEntitiesComp {
                     .with_child(render_resource_icon(resource))
                     .with_child(Container::from_tag("span").with_child(remote))
                     .with_child(Container::from_tag("span").with_child("-"))
-                    .with_child(render_resource_name(resource, false))
+                    .with_child(entity_name(resource))
                     .with_flex_spacer()
                     .with_optional_child(
                         get_deep_url(ctx.link(), remote, node.as_deref(), &resource.id()).map(
@@ -243,6 +243,17 @@ impl Component for TopEntitiesComp {
     }
 }
 
+/// The name of a resource, with the node for a storage that is not shared, as such storages often
+/// have the same name on every node.
+fn entity_name(resource: &Resource) -> String {
+    match resource {
+        Resource::PveStorage(storage) if !storage.shared => {
+            format!("{} ({})", storage.storage, storage.node)
+        }
+        _ => render_resource_name(resource, false),
+    }
+}
+
 fn create_tooltip(
     remote: &str,
     resource: &Resource,
@@ -255,7 +266,7 @@ fn create_tooltip(
         // TRANSLATORS: For example "resource on Remote 'HAL 9000'"
         .with_child(Container::from_tag("h6").with_child(tr! {
             "{0} on Remote '{1}'",
-            render_resource_name(resource, false),
+            entity_name(resource),
             remote
         }))
         .with_child(
@@ -387,6 +398,14 @@ pub fn create_top_entities_panel(
                 tr!("Memory usage"),
                 tr!("No nodes available"),
                 0.95,
+            ),
+            LeaderboardType::StorageUsage => (
+                data.map(|e| e.storage_usage.clone()),
+                "database",
+                tr!("Storages With the Highest Usage"),
+                tr!("Usage"),
+                tr!("No storages available"),
+                PBS_DATASTORE_HIGH_USAGE_THRESHOLD,
             ),
         };
     let loading = entities.is_none() && top_entities.error.is_none();
