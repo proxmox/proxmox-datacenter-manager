@@ -588,8 +588,9 @@ fn render_detail(
             .gap(1)
             .class(AlignItems::Baseline)
             .with_child(tr!("Stored fingerprint:"))
+            // in the letter case of the probed fingerprint below, to compare them by eye
             .with_child(html! {
-                <code>{ pinned.clone().unwrap_or_else(|| tr!("none")) }</code>
+                <code>{ pinned.as_deref().map(str::to_lowercase).unwrap_or_else(|| tr!("none")) }</code>
             }),
     );
     col.add_child(
