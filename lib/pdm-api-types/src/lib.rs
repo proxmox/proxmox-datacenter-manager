@@ -287,6 +287,7 @@ pub struct TaskListItem {
     /// Worker type (arbitrary ASCII string)
     pub worker_type: String,
     /// Worker ID (arbitrary ASCII string)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_id: Option<String>,
     /// The authenticated entity who started the task
     pub user: String,

@@ -835,6 +835,7 @@ pub struct PbsDatastoreStatusCount {
     /// Amount of online datastores
     pub online: u64,
     /// Amount of datastores which are in a maintenance mode
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub under_maintenance: Option<u64>,
     /// Amount of datastores which have high datastore usage
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -873,6 +874,7 @@ pub struct CpuStatistics {
     /// Number of physically available cpu threads
     pub max: f64,
     /// Currently allocated cores of running guests (only on PVE)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allocated: Option<f64>,
 }
 

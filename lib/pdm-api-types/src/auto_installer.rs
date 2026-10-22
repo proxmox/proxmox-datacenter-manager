@@ -436,6 +436,7 @@ pub struct PreparedInstallationConfigCreateResult {
     pub config: PreparedInstallationConfig,
     /// Newly created token to access this prepared configuration, if no authorized tokens were
     /// specified on creation.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<AnswerTokenCreateResult>,
 }
 
@@ -533,5 +534,6 @@ pub struct AnswerTokenUpdateResult {
     /// Information about the token.
     pub token: AnswerToken,
     /// The secret, if a new one was requested to be generated.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
 }

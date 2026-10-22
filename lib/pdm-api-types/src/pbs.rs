@@ -19,9 +19,11 @@ pub enum IsRunning {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct TaskStatus {
     /// Exit status, if available.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exitstatus: Option<String>,
 
     /// Task id.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 
     /// Node the task is running on.

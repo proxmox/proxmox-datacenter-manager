@@ -76,6 +76,7 @@ pub struct FirewallStatus {
 #[serde(rename_all = "kebab-case")]
 pub struct RemoteFirewallStatus {
     pub remote: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<FirewallStatus>,
     pub nodes: Vec<NodeFirewallStatus>,
 }
@@ -103,6 +104,7 @@ pub struct RemoteFirewallStatus {
 #[serde(rename_all = "kebab-case")]
 pub struct NodeFirewallStatus {
     pub node: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<FirewallStatus>,
     pub guests: Vec<GuestFirewallStatus>,
 }
@@ -168,6 +170,7 @@ impl From<&GuestKind> for &'static str {
 pub struct GuestFirewallStatus {
     pub vmid: u32,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<FirewallStatus>,
     pub kind: GuestKind,
 }
