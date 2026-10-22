@@ -163,9 +163,9 @@ impl<T: HttpApiClient> PdmClient<T> {
         delete: &[String],
     ) -> Result<(), Error> {
         let path = format!("/api2/extjs/remotes/remote/{remote}");
-        let mut request = serde_json::to_value(updater).expect("failed to serialize updater");
+        let mut request = request_params(updater)?;
         if !delete.is_empty() {
-            request["delete"] = serde_json::to_value(delete).expect("failed to serialize delete");
+            request["delete"] = delete.into();
         }
         self.0.put(&path, &request).await?.nodata()?;
         Ok(())
@@ -899,7 +899,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         params: MigrateQemu,
     ) -> Result<RemoteUpid, Error> {
         let path = format!("/api2/extjs/pve/remotes/{remote}/qemu/{vmid}/migrate");
-        let mut request = serde_json::to_value(&params).expect("failed to build json string");
+        let mut request = request_params(&params)?;
         request["target"] = target.into();
         if let Some(node) = node {
             request["node"] = node.into();
@@ -917,7 +917,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         params: RemoteMigrateQemu,
     ) -> Result<RemoteUpid, Error> {
         let path = format!("/api2/extjs/pve/remotes/{remote}/qemu/{vmid}/remote-migrate");
-        let mut request = serde_json::to_value(&params).expect("failed to build json string");
+        let mut request = request_params(&params)?;
         request["target"] = target.into();
         if let Some(node) = node {
             request["node"] = node.into();
@@ -1089,7 +1089,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         params: MigrateLxc,
     ) -> Result<RemoteUpid, Error> {
         let path = format!("/api2/extjs/pve/remotes/{remote}/lxc/{vmid}/migrate");
-        let mut request = serde_json::to_value(&params).expect("failed to build json string");
+        let mut request = request_params(&params)?;
         request["target"] = target.into();
         if let Some(node) = node {
             request["node"] = node.into();
@@ -1107,7 +1107,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         params: RemoteMigrateLxc,
     ) -> Result<RemoteUpid, Error> {
         let path = format!("/api2/extjs/pve/remotes/{remote}/lxc/{vmid}/remote-migrate");
-        let mut request = serde_json::to_value(&params).expect("failed to build json string");
+        let mut request = request_params(&params)?;
         request["target"] = target.into();
         if let Some(node) = node {
             request["node"] = node.into();
@@ -2488,6 +2488,13 @@ impl RemoteMigrateLxc {
         self.timeout = timeout.map(|t| t.as_secs() as i64);
         self
     }
+}
+
+/// Serialize the parameters of a request to a JSON value that the caller can extend.
+#[allow(clippy::result_large_err)]
+fn request_params<P: Serialize>(params: &P) -> Result<Value, Error> {
+    serde_json::to_value(params)
+        .map_err(|err| Error::Internal("failed to serialize parameters", Box::new(err)))
 }
 
 fn stringify_target_mapping<S>(
