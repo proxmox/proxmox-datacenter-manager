@@ -470,7 +470,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         remote: &str,
         mode: RrdMode,
         timeframe: RrdTimeframe,
-    ) -> Result<pdm_api_types::rrddata::RemoteDatapoint, Error> {
+    ) -> Result<Vec<pdm_api_types::rrddata::RemoteDatapoint>, Error> {
         let path = ApiPathBuilder::new(format!("/api2/extjs/remotes/remote/{remote}/rrddata"))
             .arg("cf", mode)
             .arg("timeframe", timeframe)
