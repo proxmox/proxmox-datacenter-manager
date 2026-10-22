@@ -241,7 +241,7 @@ impl IntoIterator for RemoteIterator {
 #[api(
     access: {
         permission: &Permission::Anybody,
-        description: "Returns the resources the user has access to.",
+        description: "Only remotes on which the user has `Resource.Audit` are listed.",
     },
     returns: {
         description: "The list of configured remotes.",
@@ -258,18 +258,17 @@ pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Erro
         .context("no authid available")?
         .parse()?;
     let user_info = CachedUserInfo::new()?;
-    let top_level_allowed = 0 != user_info.lookup_privs(&auth_id, &["resource"]);
 
     let (remotes, digest) = pdm_config::remotes::config()?;
     rpcenv["digest"] = digest.to_hex().into();
 
-    Ok(remotes
-        .into_iter()
-        .filter_map(|(id, mut value)| {
+    Ok(RemoteIterator::from_config(remotes)
+        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
+        .into_remotes()
+        .map(|mut remote| {
             // FIXME: proper type here?
-            value.token = String::new(); // remove secret from api response
-            (top_level_allowed || 0 != user_info.lookup_privs(&auth_id, &["resource", &id]))
-                .then_some(value)
+            remote.token = String::new(); // remove secret from api response
+            remote
         })
         .collect())
 }
