@@ -7,12 +7,14 @@ use web_sys::Element;
 use yew::html::{IntoEventCallback, IntoPropValue};
 use yew::virtual_dom::{VComp, VNode};
 
+use proxmox_yew_comp::EditWindow;
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::RenderFn;
 use pwt::state::{SharedState, SharedStateObserver};
+use pwt::widget::form::{Field, FormContext};
 use pwt::widget::menu::{Menu, MenuButton, MenuItem};
-use pwt::widget::{ActionIcon, Button, Column, Container, Row, Tooltip};
+use pwt::widget::{ActionIcon, Button, Column, Container, InputPanel, Row, Tooltip};
 use pwt_macros::builder;
 
 use crate::dashboard::view::EditingMessage;
@@ -77,6 +79,9 @@ pub enum Msg {
     AddRow,
     RemoveRow(usize), // idx
     EditFlex(Position, u32),
+    /// Open or close the dialog to change the title of a widget.
+    EditTitle(Option<Position>),
+    SetTitle(Position, Option<String>),
     AddWidget(Position, WidgetType),
     RemoveWidget(Position),
     MoveRow(usize, MoveDirection), // idx
@@ -99,6 +104,7 @@ pub struct RowViewComp {
 
     node_ref: NodeRef,
     edit_mode: bool,
+    title_edit: Option<Position>,
     _editing_observer: Option<SharedStateObserver<Vec<EditingMessage>>>,
 }
 
@@ -158,6 +164,7 @@ impl Component for RowViewComp {
             drag_timeout: None,
             node_ref: NodeRef::default(),
             edit_mode: false,
+            title_edit: None,
             _editing_observer,
         }
     }
@@ -231,6 +238,10 @@ impl Component for RowViewComp {
             },
             Msg::EditFlex(coords, flex) => {
                 self.current_layout[coords.row][coords.item].1.flex = Some(flex.max(1) as f32);
+            }
+            Msg::EditTitle(coords) => self.title_edit = coords,
+            Msg::SetTitle(coords, title) => {
+                self.current_layout[coords.row][coords.item].1.title = title;
             }
             Msg::AddWidget(coords, widget_type) => {
                 let position = new_widget_position(&self.current_layout, coords.row);
@@ -307,6 +318,7 @@ impl Component for RowViewComp {
                     self.dragging = None;
                     self.dragging_target = None;
                     self.drag_timeout = None;
+                    self.title_edit = None;
                 }
             }
         }
@@ -328,6 +340,7 @@ impl Component for RowViewComp {
                 self.dragging = None;
                 self.dragging_target = None;
                 self.drag_timeout = None;
+                self.title_edit = None;
                 self.current_layout = extract_row_layout(&props.rows);
             }
         }
@@ -408,6 +421,10 @@ impl Component for RowViewComp {
                     .on_flex_change(
                         ctx.link()
                             .callback(move |flex| Msg::EditFlex(current_coords, flex)),
+                    )
+                    .on_title_edit(
+                        ctx.link()
+                            .callback(move |_| Msg::EditTitle(Some(current_coords))),
                     )
                     .ondragstart(ctx.link().callback(move |event: DragEvent| {
                         let data = event.data_transfer().unwrap();
@@ -554,8 +571,47 @@ impl Component for RowViewComp {
             );
         }
         view.add_child(row);
+        view.add_optional_child(self.title_edit.and_then(|coords| {
+            let (_, widget) = self.current_layout.get(coords.row)?.get(coords.item)?;
+            Some(create_title_dialog(ctx, coords, widget.title.clone()))
+        }));
         view.into_html_with_ref(self.node_ref.clone())
     }
+}
+
+fn create_title_dialog(
+    ctx: &yew::Context<RowViewComp>,
+    coords: Position,
+    title: Option<String>,
+) -> EditWindow {
+    EditWindow::new(tr!("Edit Title"))
+        .edit(true)
+        .renderer(move |_| {
+            InputPanel::new()
+                .padding(4)
+                .with_field(
+                    tr!("Title"),
+                    Field::new()
+                        .name("title")
+                        .default(title.clone())
+                        .placeholder(tr!("Default")),
+                )
+                .into()
+        })
+        .on_submit({
+            let link = ctx.link().clone();
+            move |form_ctx: FormContext| {
+                let link = link.clone();
+                async move {
+                    let title = form_ctx.read().get_field_text("title");
+                    let title = title.trim();
+                    let title = (!title.is_empty()).then(|| title.to_string());
+                    link.send_message(Msg::SetTitle(coords, title));
+                    Ok(())
+                }
+            }
+        })
+        .on_done(ctx.link().callback(|_| Msg::EditTitle(None)))
 }
 
 fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {

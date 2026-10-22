@@ -3,7 +3,7 @@ use yew::html::IntoEventCallback;
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::RenderFn;
-use pwt::widget::{ActionIcon, Card, Fa, Panel, Row};
+use pwt::widget::{ActionIcon, Card, Fa, Panel, Row, Tooltip};
 use pwt_macros::{builder, widget};
 
 use pdm_api_types::views::RowWidget;
@@ -30,6 +30,10 @@ pub struct RowElement {
     #[builder_cb(IntoEventCallback, into_event_callback, u32)]
     #[prop_or_default]
     on_flex_change: Option<Callback<u32>>,
+
+    #[builder_cb(IntoEventCallback, into_event_callback, ())]
+    #[prop_or_default]
+    on_title_edit: Option<Callback<()>>,
 }
 
 impl RowElement {
@@ -96,6 +100,19 @@ impl Component for RowElementComp {
             .with_child(
                 ActionIcon::new("fa fa-plus")
                     .on_activate(ctx.link().callback(|_| Msg::FlexIncrease)),
+            )
+            .with_child(
+                Tooltip::new(ActionIcon::new("fa fa-pencil").on_activate({
+                    let on_title_edit = props.on_title_edit.clone();
+                    move |_| {
+                        if let Some(on_title_edit) = &on_title_edit {
+                            on_title_edit.emit(());
+                        }
+                    }
+                }))
+                // keep it in the line of the other edit controls
+                .class(css::Display::Inline)
+                .tip(tr!("Edit Title")),
             )
             .with_child(ActionIcon::new("fa fa-times").on_activate({
                 let on_remove = props.on_remove.clone();
