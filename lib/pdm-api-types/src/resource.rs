@@ -389,6 +389,7 @@ impl AsResourceView for &PveResource {
     properties: {
         tags: {
             type: Array,
+            optional: true,
             items: {
                 description: "A tag",
                 type: String,
@@ -438,6 +439,7 @@ pub struct PveQemuResource {
     properties: {
         tags: {
             type: Array,
+            optional: true,
             items: {
                 description: "A tag",
                 type: String,
@@ -771,6 +773,7 @@ pub struct PbsDatastoreResource {
         },
         resources: {
             type: Array,
+            optional: true,
             items: {
                 type: Resource,
             },
@@ -882,12 +885,14 @@ pub struct CpuStatistics {
     properties: {
         "failed_remotes_list": {
             type: Array,
+            optional: true,
             items: {
                 type: FailedRemote,
             },
         },
         "remote-list": {
             type: Array,
+            optional: true,
             items: {
                 type: RemoteInfo,
             },
@@ -957,6 +962,7 @@ pub enum RemoteStatus {
     properties: {
         messages: {
             type: Array,
+            optional: true,
             items: {
                 description: "A warning or error message",
                 type: String,

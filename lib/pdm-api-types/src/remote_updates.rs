@@ -140,6 +140,7 @@ pub enum ProductRepositoryStatus {
     properties: {
         versions: {
             type: Array,
+            optional: true,
             items: {
                 type: PackageVersion,
             }

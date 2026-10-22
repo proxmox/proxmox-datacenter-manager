@@ -652,3 +652,68 @@ pub struct CachedLocationInfo {
     /// The locations of the individual nodes (if not all the same).
     pub node_locations: HashMap<String, Location>,
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Asserts that the API schema of a type accepts what a value of it serializes to, which fails
+    /// if a field that is left out in the value is not optional in the schema.
+    fn assert_schema_accepts<T: ApiType + Serialize>(value: &T) {
+        let json = serde_json::to_value(value).expect("value serializes");
+        if let Err(err) = T::API_SCHEMA.verify_json(&json) {
+            panic!("schema does not accept {json}: {err}");
+        }
+    }
+
+    // Values are built from JSON with only the required fields, so that they have the default of
+    // every other field.
+    fn from_json<T: serde::de::DeserializeOwned>(json: serde_json::Value) -> T {
+        serde_json::from_value(json).expect("value deserializes")
+    }
+
+    #[test]
+    fn omitted_fields_are_optional() {
+        let guest = json!({
+            "id": "qemu/100", "vmid": 100, "name": "guest", "node": "node1", "pool": "",
+            "status": "stopped", "template": false, "uptime": 0,
+            "cpu": 0.0, "maxcpu": 1.0, "mem": 0, "maxmem": 0, "disk": 0, "maxdisk": 0,
+        });
+        assert_schema_accepts(&from_json::<resource::PveQemuResource>(guest.clone()));
+        assert_schema_accepts(&from_json::<resource::PveLxcResource>(guest));
+        assert_schema_accepts(&from_json::<resource::RemoteResources>(
+            json!({ "remote": "remote" }),
+        ));
+        assert_schema_accepts(&resource::ResourcesStatus::default());
+        assert_schema_accepts(&resource::RemoteInfo::default());
+        assert_schema_accepts(&from_json::<TaskListItem>(json!({
+            "upid": "UPID:pdm:00000001:00000002:00000003:6900A000:logrotate::root@pam:",
+            "node": "pdm",
+            "pid": 1,
+            "pstart": 2,
+            "starttime": 1761648640,
+            "worker_type": "logrotate",
+            "user": "root@pam",
+        })));
+        assert_schema_accepts(&from_json::<pbs::TaskStatus>(json!({
+            "node": "localhost",
+            "pid": 1,
+            "pstart": 2,
+            "starttime": 1761648640,
+            "status": "running",
+            "type": "logrotate",
+            "upid": "UPID:localhost:00000001:00000002:00000003:6900A000:logrotate::root@pam:",
+            "user": "root@pam",
+        })));
+        assert_schema_accepts(&from_json::<firewall::RemoteFirewallStatus>(json!({
+            "remote": "remote",
+            "nodes": [],
+        })));
+        assert_schema_accepts(&from_json::<remote_updates::NodeUpdateSummary>(json!({
+            "number-of-updates": 0, "last-refresh": 0, "status": "success",
+        })));
+        assert_schema_accepts(&subscription::RemoteNodeStatus::default());
+    }
+}

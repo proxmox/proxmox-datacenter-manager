@@ -532,7 +532,14 @@ pub struct ServeridMismatch {
     pub actual: String,
 }
 
-#[api]
+#[api(
+    properties: {
+        "pending-clear": {
+            optional: true,
+            default: false,
+        },
+    },
+)]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 /// Subscription status of a single remote node, combining remote query data with key pool
