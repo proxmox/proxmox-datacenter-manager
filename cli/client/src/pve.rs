@@ -366,9 +366,9 @@ impl fmt::Display for FormatTagList<'_> {
 }
 
 #[derive(serde::Serialize)]
-struct GuestListOutput {
+struct GuestListOutput<T> {
     remote: String,
-    entries: Vec<pve_api_types::VmEntry>,
+    entries: Vec<T>,
 }
 
 #[api(

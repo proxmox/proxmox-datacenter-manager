@@ -686,7 +686,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         &self,
         remote: &str,
         node: Option<&str>,
-    ) -> Result<Vec<pve_api_types::VmEntry>, Error> {
+    ) -> Result<Vec<pve_api_types::LxcEntry>, Error> {
         let path = ApiPathBuilder::new(format!("/api2/extjs/pve/remotes/{remote}/lxc"))
             .maybe_arg("node", &node)
             .build();
