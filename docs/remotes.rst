@@ -68,9 +68,8 @@ and the command-line tools surface this as an error such as:
 
 .. code-block:: text
 
-    connection failed: Could not establish a TLS connection. Check whether the fingerprint matches
-    or the certificate on the remote is valid. OpenSSL Error: error:0A000086:SSL routines:
-    tls_post_process_server_certificate:certificate verify failed
+    the certificate of 'pve1.example.com:8006' does not match the stored fingerprint - check
+    whether the certificate changed
 
 The most common cause is a legitimate certificate renewal on the remote. It can also indicate an
 expired or otherwise invalid certificate or, if the change is unexpected, a man-in-the-middle
@@ -79,8 +78,9 @@ attack, so confirm the new certificate through a trusted channel before acceptin
 To recover, re-probe the certificate that the remote currently presents and update the stored
 fingerprint:
 
-* In the web interface, open the affected remote and use the **Check Certificate** action. It
-  contacts the node, shows the certificate presented now, and lets you update the pinned
+* In the web interface, use **Check Certificate** below the error in the panel of the affected
+  remote or, with the remote selected, in the toolbar under "Remotes > Configuration". It contacts
+  the node, shows the certificate presented now, and lets you update the pinned
   fingerprint once you have confirmed the change. If the remote now uses a certificate that the
   system trust store accepts, you can instead clear the stored fingerprint to rely on that trust.
 * On the command line, inspect the presented certificate with
