@@ -51,6 +51,12 @@ You can create customizable dashboards for a view from a set of pre-defined widg
 Only resources matching your include minus the ones matching your exclude filters will be displayed
 in these widgets.
 
+To edit the layout of a view, click the pencil icon at the top right of the view. This requires the
+`Resource.Modify` privilege on the view. While editing, you can add and remove rows and widgets,
+move widgets by dragging them, and change their relative width with the "Flex" controls. The pencil
+icon of a widget sets its title, for example to tell apart two widgets of the same type. Click the
+check mark to save the layout, or the cross to discard the changes.
+
 
 Widgets
 ^^^^^^^
