@@ -760,7 +760,9 @@ async fn qemu_migrate_preconditions(
     access: {
         permission:
             &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MIGRATE, false),
-        description: "requires PRIV_RESOURCE_MIGRATE on /resource/{remote}/guest/{vmid} for source and target remove and vmid",
+        description: "Requires Resource.Migrate on /resource/{remote}/guest/{vmid} and \
+            /resource/{target}/guest/{target-vmid}, and with 'delete' also Resource.Delete on the \
+            source guest.",
     },
 )]
 /// Perform a remote migration of a VM.
