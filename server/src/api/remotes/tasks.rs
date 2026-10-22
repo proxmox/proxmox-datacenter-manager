@@ -214,7 +214,10 @@ pub fn refresh_remote_tasks(
 ) -> Result<UPID, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
 
-    let auth_id: Authid = rpcenv.get_auth_id().unwrap().parse()?;
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
     let user_info = CachedUserInfo::new()?;
 
     let remotes = if let Some(remotes) = remotes {
