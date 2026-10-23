@@ -70,6 +70,10 @@ struct RemoteEntry {
     ty: RemoteType,
     product_version: Option<String>,
     mixed_versions: MixedVersions,
+    /// The oldest product version, if the nodes do not all run the same.
+    oldest_version: Option<String>,
+    /// How many nodes run each product version, newest first.
+    version_counts: Vec<(String, u32)>,
     number_of_failed_nodes: u32,
     number_of_nodes: u32,
     node_names: Vec<String>,
@@ -231,6 +235,8 @@ fn build_store_from_response(update_summary: UpdateSummary) -> SlabTree<UpdateTr
             ty: remote_summary.remote_type,
             product_version: None,
             mixed_versions: MixedVersions::None,
+            oldest_version: None,
+            version_counts: Vec::new(),
             number_of_nodes: 0,
             node_names: remote_summary.nodes.keys().cloned().collect(),
             number_of_updatable_nodes: 0,
@@ -287,11 +293,15 @@ fn build_store_from_response(update_summary: UpdateSummary) -> SlabTree<UpdateTr
         }
 
         let mut product_version = None;
+        let mut oldest_version = None;
         if product_versions.len() == 1 {
             product_version = Some(product_versions[0].clone());
         } else if product_versions.len() > 1 {
             product_versions.sort_by(|a, b| compare_package_versions(a, b));
             product_version = product_versions.last().cloned();
+            if product_versions.first() != product_versions.last() {
+                oldest_version = product_versions.first().cloned();
+            }
 
             let lowest_version = product_versions.first().unwrap();
             let highest_version = product_versions.last().unwrap();
@@ -308,12 +318,22 @@ fn build_store_from_response(update_summary: UpdateSummary) -> SlabTree<UpdateTr
             }
         }
 
+        let mut version_counts: Vec<(String, u32)> = Vec::new();
+        for version in product_versions.into_iter().rev() {
+            match version_counts.last_mut() {
+                Some((last, count)) if *last == version => *count += 1,
+                _ => version_counts.push((version, 1)),
+            }
+        }
+
         if let UpdateTreeEntry::Remote(info) = remote_entry.record_mut() {
             info.number_of_updatable_nodes = number_of_updatable_nodes;
             info.number_of_nodes = number_of_nodes as u32;
             info.number_of_failed_nodes = number_of_failed_nodes as u32;
             info.product_version = product_version;
             info.mixed_versions = mixed_versions;
+            info.oldest_version = oldest_version;
+            info.version_counts = version_counts;
             info.repo_status = repo_status;
         }
     }
@@ -864,21 +884,34 @@ fn render_version_column(tree_entry: &UpdateTreeEntry, expanded: bool) -> Html {
             };
             let version_string = remote_entry.product_version.clone().unwrap_or_default();
             let text = if !expanded {
-                if extra.len() > 0 {
-                    format!("{version_string} {extra}")
-                } else {
-                    version_string
+                match &remote_entry.oldest_version {
+                    Some(oldest) => {
+                        // TRANSLATORS: The first parameter is the newest version of the product
+                        // in a cluster, the second one the oldest.
+                        tr!("{0} (oldest: {1})", version_string, oldest)
+                    }
+                    None => version_string,
                 }
             } else {
-                extra
+                extra.clone()
             };
             if icon.len() > 0 {
-                Row::new()
-                    .class(css::AlignItems::Baseline)
-                    .gap(2)
-                    .with_child(text)
-                    .with_child(Fa::new(icon))
-                    .into()
+                let mut tip = Column::new().with_child(extra);
+                for (version, count) in &remote_entry.version_counts {
+                    tip.add_child(tr!(
+                        "{n} node runs {0}" | "{n} nodes run {0}" % *count,
+                        version
+                    ));
+                }
+                Tooltip::new(
+                    Row::new()
+                        .class(css::AlignItems::Baseline)
+                        .gap(2)
+                        .with_child(text)
+                        .with_child(Fa::new(icon)),
+                )
+                .rich_tip(tip)
+                .into()
             } else {
                 html! { text }
             }
