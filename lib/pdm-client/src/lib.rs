@@ -1983,6 +1983,15 @@ impl<T: HttpApiClient> PdmClient<T> {
             .data)
     }
 
+    /// Get the package versions of all nodes of a remote, as of the last update refresh.
+    pub async fn remote_package_versions(
+        &self,
+        remote: &str,
+    ) -> Result<Vec<pdm_api_types::remote_updates::NodePackageVersions>, Error> {
+        let path = format!("/api2/extjs/remotes/remote/{remote}/package-versions");
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
     /// Get remote update summary.
     pub async fn generate_system_report(&self) -> Result<String, Error> {
         Ok(self
