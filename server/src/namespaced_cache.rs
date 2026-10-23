@@ -313,7 +313,8 @@ impl BlockingWritableCacheNamespace {
     /// entry.
     ///
     /// If the existing entry is newer, it will be returned as `Ok(Some(existing_entry))`.
-    /// If the entry does not exist yet, the entry is always set.
+    /// If the entry does not exist yet, or its timestamp lies in the future, as after the clock
+    /// was set back, the entry is always set.
     /// On a successful write, `Ok(None)` is returned.
     ///
     /// # Errors
@@ -347,7 +348,8 @@ impl BlockingWritableCacheNamespace {
     /// recent than the already existing entry.
     ///
     /// If the existing entry is newer, it will be returned as `Ok(Some(existing_entry))`.
-    /// If the entry does not exist yet, the entry is always set.
+    /// If the entry does not exist yet, or its timestamp lies in the future, as after the clock
+    /// was set back, the entry is always set.
     /// On a successful write, `Ok(None)` is returned.
     ///
     /// # Errors
@@ -439,7 +441,8 @@ impl WritableCacheNamespace {
     /// entry.
     ///
     /// If the existing entry is newer, it will be returned as `Ok(Some(existing_entry))`.
-    /// If the entry does not exist yet, the entry is always set.
+    /// If the entry does not exist yet, or its timestamp lies in the future, as after the clock
+    /// was set back, the entry is always set.
     /// On a successful write, `Ok(None)` is returned.
     ///
     /// # Errors
@@ -481,7 +484,8 @@ impl WritableCacheNamespace {
     /// recent than the already existing entry.
     ///
     /// If the existing entry is newer, it will be returned as `Ok(Some(existing_entry))`.
-    /// If the entry does not exist yet, the entry is always set.
+    /// If the entry does not exist yet, or its timestamp lies in the future, as after the clock
+    /// was set back, the entry is always set.
     /// On a successful write, `Ok(None)` is returned.
     ///
     /// # Errors
@@ -604,7 +608,10 @@ fn set_if_newer_impl<T: Serialize + DeserializeOwned>(
 
     match get_from_path(&path, None) {
         Ok(Some(existing)) => {
-            if existing.timestamp > timestamp {
+            // An entry from the future predates a backwards clock step and cannot be compared.
+            // Keeping it would refuse all writes until the clock catches up, while reads already
+            // treat it as expired.
+            if existing.timestamp > timestamp && existing.timestamp <= proxmox_time::epoch_i64() {
                 return Ok(Some(existing.value));
             }
         }
@@ -799,7 +806,7 @@ mod tests {
 
         let guard = cache.write_blocking("remote-a", TIMEOUT).unwrap();
 
-        let now = proxmox_time::epoch_i64() + 200;
+        let now = proxmox_time::epoch_i64() - 200;
 
         assert!(
             guard
@@ -825,8 +832,26 @@ mod tests {
         // This should still contain the old value.
         assert_eq!(guard.get::<i32>("somekey").unwrap().unwrap(), 2);
 
-        assert!(matches!(guard.set_if_newer("somekey", 3).unwrap(), Some(2)));
-        // This should still contain the old value.
+        assert!(guard.set_if_newer("somekey", 3).unwrap().is_none());
+        assert_eq!(guard.get::<i32>("somekey").unwrap().unwrap(), 3);
+    }
+
+    #[test]
+    fn test_set_if_newer_after_clock_step() {
+        let (_dir, cache) = make_cache();
+
+        let guard = cache.write_blocking("remote-a", TIMEOUT).unwrap();
+
+        let now = proxmox_time::epoch_i64();
+
+        // written before the clock was set back by an hour
+        guard.set_with_timestamp("somekey", 1, now + 3600).unwrap();
+        assert!(
+            guard
+                .set_if_newer_with_timestamp("somekey", 2, now)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(guard.get::<i32>("somekey").unwrap().unwrap(), 2);
     }
 
@@ -972,7 +997,7 @@ mod tests {
 
         let lock = cache.write("some-remote", TIMEOUT).await.unwrap();
 
-        let now = proxmox_time::epoch_i64() + 1000;
+        let now = proxmox_time::epoch_i64() - 1000;
         lock.set_with_timestamp("somekey", 1234, now).await.unwrap();
 
         // This one should not set the entry, the existing timestamp is more recent
