@@ -125,6 +125,9 @@ impl ManagedField for ViewFilterSelectorComp {
         ctx: &pwt::widget::form::ManagedFieldContext<Self>,
         msg: Self::Message,
     ) -> bool {
+        if ctx.props().input_props.disabled {
+            return false;
+        }
         match msg {
             Msg::Add => {
                 let mut store = self.store.write();
@@ -199,16 +202,18 @@ impl ManagedField for ViewFilterSelectorComp {
     }
 
     fn view(&self, ctx: &pwt::widget::form::ManagedFieldContext<Self>) -> Html {
+        let disabled = ctx.props().input_props.disabled;
         let toolbar = Row::new().with_child(
             Button::new(tr!("Add"))
                 .class(css::ColorScheme::Primary)
                 .icon_class("fa fa-plus-circle")
+                .disabled(disabled)
                 .on_activate(ctx.link().callback(|_| Msg::Add)),
         );
         Column::new()
             .gap(2)
             .with_child(
-                DataTable::new(columns(ctx), self.store.clone())
+                DataTable::new(columns(ctx, disabled), self.store.clone())
                     .border(true)
                     .height(200),
             )
@@ -219,6 +224,7 @@ impl ManagedField for ViewFilterSelectorComp {
 
 fn columns(
     ctx: &ManagedFieldContext<ViewFilterSelectorComp>,
+    disabled: bool,
 ) -> Rc<Vec<DataTableHeader<FilterRuleEntry>>> {
     let link = ctx.link().clone();
     let columns = vec![
@@ -231,6 +237,7 @@ fn columns(
                     Combobox::new()
                         .placeholder(tr!("Select"))
                         .required(true)
+                        .disabled(disabled)
                         .value(filter_type.map(AttrValue::from))
                         .on_change({
                             let link = link.clone();
@@ -305,6 +312,7 @@ fn columns(
                     match entry.filter.as_ref() {
                         Some(FilterRule::ResourceType(resource_type)) => Combobox::new()
                             .required(true)
+                            .disabled(disabled)
                             .value(resource_type.0.to_string())
                             .items(Rc::new(vec![
                                 ResourceType::Node.to_string().into(),
@@ -348,6 +356,7 @@ fn columns(
                                 StringMatcher::Exact(id) => id.clone(),
                             })
                             .required(true)
+                            .disabled(disabled)
                             .validate(|value: &String| {
                                 let value =
                                     FilterRule::ResourceId(StringMatcher::Exact(value.to_owned()))
@@ -368,6 +377,7 @@ fn columns(
                                 StringMatcher::Exact(pool) => pool.clone(),
                             })
                             .required(true)
+                            .disabled(disabled)
                             .validate(|value: &String| {
                                 let value = FilterRule::ResourcePool(StringMatcher::Exact(
                                     value.to_owned(),
@@ -389,6 +399,7 @@ fn columns(
                                 StringMatcher::Exact(tag) => tag.clone(),
                             })
                             .required(true)
+                            .disabled(disabled)
                             .validate(|value: &String| {
                                 let value = FilterRule::Tag(StringMatcher::Exact(value.to_owned()))
                                     .to_string();
@@ -406,6 +417,7 @@ fn columns(
                                 StringMatcher::Exact(remote) => remote.clone(),
                             })
                             .required(true)
+                            .disabled(disabled)
                             .on_change(move |value| {
                                 send_change(FilterRule::Remote(StringMatcher::Exact(value)))
                             })
@@ -424,6 +436,7 @@ fn columns(
                 let index = entry.index;
                 ActionIcon::new("fa fa-lg fa-trash-o")
                     .tabindex(0)
+                    .disabled(disabled)
                     .on_activate(link.callback(move |_| Msg::Remove(index)))
                     .into()
             })
