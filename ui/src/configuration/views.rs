@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use anyhow::{Error, bail};
 
-use pdm_api_types::{PRIV_RESOURCE_MODIFY, VIEW_ID_SCHEMA};
+use pdm_api_types::{PRIV_RESOURCE_MODIFY, SINGLE_LINE_COMMENT_SCHEMA, VIEW_ID_SCHEMA};
 use yew::virtual_dom::{Key, VComp, VNode};
 
 use proxmox_yew_comp::form::delete_empty_values;
@@ -65,7 +65,11 @@ async fn create_view(
 async fn update_view(base_url: AttrValue, form_ctx: FormContext) -> Result<(), Error> {
     let data = form_ctx.get_submit_data();
     let id = form_ctx.read().get_field_text("id");
-    let params = delete_empty_values(&data, &["include", "exclude", "include-all"], true);
+    let params = delete_empty_values(
+        &data,
+        &["include", "exclude", "include-all", "comment"],
+        true,
+    );
     let id = percent_encode_component(&id);
 
     http_put(&format!("{base_url}/{id}"), Some(params))
@@ -167,6 +171,10 @@ impl ViewGridComp {
                         tr!("Yes").into()
                     }
                 })
+                .into(),
+            DataTableColumn::new(tr!("Comment"))
+                .flex(5)
+                .render(|value: &ViewConfig| html! { value.comment.clone().unwrap_or_default() })
                 .into(),
         ];
 
@@ -443,5 +451,11 @@ fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
                 .disabled(include_all),
         )
         .with_large_field(tr!("Exclude"), ViewFilterSelector::new().name("exclude"))
+        .with_large_field(
+            tr!("Comment"),
+            Field::new()
+                .name("comment")
+                .schema(&SINGLE_LINE_COMMENT_SCHEMA),
+        )
         .into()
 }
