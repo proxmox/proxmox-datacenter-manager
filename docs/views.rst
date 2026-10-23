@@ -5,6 +5,11 @@ Views
 
 Views allow you to add an interactive view on a selected set of resources.
 
+You can add, edit, and remove views in the "Views" menu. A view can have a comment, which the list
+of views shows to describe what the view is for. Adding or removing a view, or changing its
+filters, requires the `Resource.Modify` privilege on `/view`. Changing only a view's comment or
+layout requires `Resource.Modify` on `/view/{id}`.
+
 Resource Selection
 ------------------
 
