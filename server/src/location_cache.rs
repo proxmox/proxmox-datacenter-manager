@@ -25,38 +25,44 @@ pub async fn get_location_info_for_remote(
     max_age: u64,
 ) -> Result<Option<CachedLocationInfo>, Error> {
     if let Some(cached) = get_cached_location_info(&remote.id, max_age).await? {
-        Ok(Some(cached))
-    } else {
-        let location_info = match fetch_remote_location_info(remote).await {
-            Ok(info) => info,
-            Err(err) => {
-                log::debug!(
-                    "error getting location info for {}, falling back to cache: {err}",
-                    remote.id
-                );
-
-                // last resort, if we can't get the location from here, we can't get any
-                get_cached_location_info(&remote.id, u64::MAX).await?
-            }
-        };
-
-        let now = proxmox_time::epoch_i64();
-
-        if let Some(existing_state) =
-            update_cached_location_info(&remote.id, location_info.clone(), now).await?
-        {
-            // Somebody else updated the cache while we performed the API request,
-            // return the more recent data instead of the data we just fetched.
-            return Ok(Some(existing_state));
-        }
-        Ok(location_info)
+        return Ok(cached);
     }
+
+    let location_info = match fetch_remote_location_info(remote).await {
+        Ok(info) => info,
+        Err(err) => {
+            log::debug!(
+                "error getting location info for {}, falling back to cache: {err}",
+                remote.id
+            );
+
+            // last resort, if we can't get the location from here, we can't get any. A known
+            // location is stored again, so an unreachable remote is not asked on every request.
+            match get_cached_location_info(&remote.id, u64::MAX).await? {
+                Some(Some(info)) => Some(info),
+                // Unknown is not "no location", which would hide the remote until it expires.
+                _ => return Ok(None),
+            }
+        }
+    };
+
+    let now = proxmox_time::epoch_i64();
+
+    if let Some(existing_state) =
+        update_cached_location_info(&remote.id, location_info.clone(), now).await?
+    {
+        // Somebody else updated the cache while we performed the API request,
+        // return the more recent data instead of the data we just fetched.
+        return Ok(existing_state);
+    }
+    Ok(location_info)
 }
 
+/// Read the cached location info of a remote, `Some(None)` if it has no location.
 async fn get_cached_location_info(
     remote: &str,
     max_age: u64,
-) -> Result<Option<CachedLocationInfo>, Error> {
+) -> Result<Option<Option<CachedLocationInfo>>, Error> {
     let cache = api_cache::read_remote(remote).await?;
     // the cache uses an i64 internally and treats negative ages as expired, so clamp here to avoid
     // u64::MAX (our "unlimited" sentinel) wrapping to -1 and discarding every cached entry
@@ -75,13 +81,12 @@ async fn update_cached_location_info(
     remote: &str,
     info: Option<CachedLocationInfo>,
     now: i64,
-) -> Result<Option<CachedLocationInfo>, Error> {
+) -> Result<Option<Option<CachedLocationInfo>>, Error> {
     let cache = api_cache::write_remote(remote).await?;
 
     Ok(cache
         .set_if_newer_with_timestamp(LOCATION_STATE_CACHE_KEY, info, now)
-        .await?
-        .flatten())
+        .await?)
 }
 
 /// Parse a PVE location property string (from the datacenter or a node config) into our [Location].
@@ -97,6 +102,21 @@ fn parse_pve_location(value: Option<String>) -> Option<Location> {
     })
 }
 
+/// Partial results are useful, but an incomplete fetch cannot establish absence of a location.
+fn collected_node_locations(
+    node_locations: HashMap<String, Location>,
+    fetch_error: Option<Error>,
+) -> Result<Option<CachedLocationInfo>, Error> {
+    if node_locations.is_empty() {
+        if let Some(err) = fetch_error {
+            return Err(err);
+        }
+        Ok(None)
+    } else {
+        Ok(Some(CachedLocationInfo { node_locations }))
+    }
+}
+
 async fn fetch_remote_location_info(remote: &Remote) -> Result<Option<CachedLocationInfo>, Error> {
     match remote.ty {
         RemoteType::Pve => {
@@ -107,6 +127,7 @@ async fn fetch_remote_location_info(remote: &Remote) -> Result<Option<CachedLoca
 
             // then get the individual node locations
             let mut node_locations = HashMap::new();
+            let mut fetch_error = None;
             let nodes = client.list_nodes().await?;
             let mut futures = Vec::with_capacity(nodes.len());
             for node in nodes.iter() {
@@ -121,6 +142,7 @@ async fn fetch_remote_location_info(remote: &Remote) -> Result<Option<CachedLoca
                     Ok(config) => Some(config),
                     Err(err) => {
                         log::debug!("could not get node config for '{node_name}': {err}");
+                        fetch_error = Some(err.into());
                         None
                     }
                 };
@@ -137,11 +159,7 @@ async fn fetch_remote_location_info(remote: &Remote) -> Result<Option<CachedLoca
                     _ => {}
                 }
             }
-            if node_locations.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(CachedLocationInfo { node_locations }))
-            }
+            collected_node_locations(node_locations, fetch_error)
         }
         RemoteType::Pbs => {
             let client = connection::make_pbs_client(remote)?;
@@ -161,5 +179,35 @@ async fn fetch_remote_location_info(remote: &Remote) -> Result<Option<CachedLoca
 
             Ok(loc)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_location_fetch_is_not_a_negative_result() {
+        assert!(
+            collected_node_locations(HashMap::new(), None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            collected_node_locations(HashMap::new(), Some(anyhow::anyhow!("offline"))).is_err()
+        );
+        let locations = HashMap::from([(
+            "n1".into(),
+            Location {
+                name: Some("Vienna".into()),
+                latitude: 48.2082,
+                longitude: 16.3738,
+            },
+        )]);
+        assert!(
+            collected_node_locations(locations, Some(anyhow::anyhow!("offline")))
+                .unwrap()
+                .is_some()
+        );
     }
 }
