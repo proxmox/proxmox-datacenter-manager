@@ -62,14 +62,20 @@ async fn create_view(
         .map_err(crate::shown_error)
 }
 
-async fn update_view(base_url: AttrValue, form_ctx: FormContext) -> Result<(), Error> {
+async fn update_view(
+    base_url: AttrValue,
+    form_ctx: FormContext,
+    may_edit_filters: bool,
+) -> Result<(), Error> {
     let data = form_ctx.get_submit_data();
     let id = form_ctx.read().get_field_text("id");
-    let params = delete_empty_values(
-        &data,
-        &["include", "exclude", "include-all", "comment"],
-        true,
-    );
+    // deleting filters is changing them, which needs the privilege on /view
+    let deletable: &[&str] = if may_edit_filters {
+        &["include", "exclude", "include-all", "comment"]
+    } else {
+        &["comment"]
+    };
+    let params = delete_empty_values(&data, deletable, true);
     let id = percent_encode_component(&id);
 
     http_put(&format!("{base_url}/{id}"), Some(params))
@@ -198,11 +204,20 @@ impl ViewGridComp {
     fn create_edit_dialog(&self, selection: Key, ctx: &LoadableComponentContext<Self>) -> Html {
         let props = ctx.props();
         let id = selection.to_string();
+        let may_edit_filters = self
+            .acl_context
+            .check_privs(&["view"], PRIV_RESOURCE_MODIFY);
         EditWindow::new(tr!("Edit") + ": " + &tr!("View"))
-            .renderer(move |form_ctx| input_panel(form_ctx, InputPanelMode::Edit(id.clone())))
+            .renderer(move |form_ctx| {
+                let mode = InputPanelMode::Edit {
+                    id: id.clone(),
+                    may_edit_filters,
+                };
+                input_panel(form_ctx, mode)
+            })
             .on_submit({
                 let base_url = props.base_url.clone();
-                move |form| update_view(base_url.clone(), form)
+                move |form| update_view(base_url.clone(), form, may_edit_filters)
             })
             .loader((
                 |url: AttrValue| async move {
@@ -395,20 +410,28 @@ impl LoadableComponent for ViewGridComp {
     }
 }
 
-/// The editor changes the filters of the view, which also needs the privilege on /view itself.
+/// Whether the user may edit the view. Its filters define which resources the view grants access
+/// to, so changing them also needs the privilege on /view itself.
 fn may_edit_view(acl_context: &AclContext, id: &str) -> bool {
-    acl_context.check_privs(&["view"], PRIV_RESOURCE_MODIFY)
-        && acl_context.check_privs(&["view", id], PRIV_RESOURCE_MODIFY)
+    acl_context.check_privs(&["view", id], PRIV_RESOURCE_MODIFY)
 }
 
 enum InputPanelMode {
     Create(Store<ViewConfig>),
-    Edit(String), // id
+    Edit { id: String, may_edit_filters: bool },
 }
 
 fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
     let include_all = form_ctx.read().get_field_checked("include-all");
     let is_create = matches!(mode, InputPanelMode::Create(_));
+    // disabled fields are not submitted
+    let filters_disabled = matches!(
+        mode,
+        InputPanelMode::Edit {
+            may_edit_filters: false,
+            ..
+        }
+    );
     let mut input_panel = InputPanel::new().padding(4);
 
     match mode {
@@ -427,7 +450,7 @@ fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
                     .name("copy-from"),
             );
         }
-        InputPanelMode::Edit(id) => input_panel.add_field(
+        InputPanelMode::Edit { id, .. } => input_panel.add_field(
             tr!("Name"),
             DisplayField::new().name("id").value(id.clone()),
         ),
@@ -439,7 +462,8 @@ fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
             Checkbox::new()
                 .name("include-all")
                 .box_label(tr!("Include all remotes and their resources."))
-                .default(is_create),
+                .default(is_create)
+                .disabled(filters_disabled),
         )
         .with_field_and_options(
             pwt::widget::FieldPosition::Large,
@@ -448,9 +472,14 @@ fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
             tr!("Include"),
             ViewFilterSelector::new()
                 .name("include")
-                .disabled(include_all),
+                .disabled(include_all || filters_disabled),
         )
-        .with_large_field(tr!("Exclude"), ViewFilterSelector::new().name("exclude"))
+        .with_large_field(
+            tr!("Exclude"),
+            ViewFilterSelector::new()
+                .name("exclude")
+                .disabled(filters_disabled),
+        )
         .with_large_field(
             tr!("Comment"),
             Field::new()
