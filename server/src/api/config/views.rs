@@ -86,7 +86,9 @@ pub fn get_views(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<ViewConfig>, Err
     },
 )]
 /// Add new view.
-pub fn add_view(view: ViewConfig, digest: Option<ConfigDigest>) -> Result<(), Error> {
+pub fn add_view(mut view: ViewConfig, digest: Option<ConfigDigest>) -> Result<(), Error> {
+    view.comment = view.comment.and_then(normalize_comment);
+
     let _lock = pdm_config::views::lock_config()?;
 
     let (mut config, config_digest) = pdm_config::views::config()?;
@@ -115,6 +117,12 @@ pub fn add_view(view: ViewConfig, digest: Option<ConfigDigest>) -> Result<(), Er
     Ok(())
 }
 
+/// Trim a comment, an empty one is no comment.
+fn normalize_comment(comment: String) -> Option<String> {
+    let comment = comment.trim();
+    (!comment.is_empty()).then(|| comment.to_string())
+}
+
 #[api()]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -128,6 +136,8 @@ pub enum DeletableProperty {
     Layout,
     /// Delete include-all flag
     IncludeAll,
+    /// Delete the comment.
+    Comment,
 }
 
 #[api(
@@ -173,6 +183,7 @@ pub fn update_view(
         include,
         exclude,
         layout,
+        comment,
     } = view;
 
     // The filters define which resources the view grants access to, so changing them needs the
@@ -184,7 +195,7 @@ pub fn update_view(
             DeletableProperty::Include
             | DeletableProperty::Exclude
             | DeletableProperty::IncludeAll => true,
-            DeletableProperty::Layout => false,
+            DeletableProperty::Layout | DeletableProperty::Comment => false,
         });
     if changes_filters {
         let auth_id = rpcenv
@@ -213,6 +224,7 @@ pub fn update_view(
                 DeletableProperty::Exclude => conf.exclude = Vec::new(),
                 DeletableProperty::Layout => conf.layout = String::new(),
                 DeletableProperty::IncludeAll => conf.include_all = None,
+                DeletableProperty::Comment => conf.comment = None,
             }
         }
     }
@@ -227,6 +239,10 @@ pub fn update_view(
 
     if include_all.is_some() {
         conf.include_all = include_all;
+    }
+
+    if let Some(comment) = comment {
+        conf.comment = normalize_comment(comment);
     }
 
     if let Some(layout) = layout {

@@ -14,7 +14,7 @@ use proxmox_schema::{
 use proxmox_section_config::{SectionConfig, SectionConfigPlugin, typed::ApiSectionDataEntry};
 
 use crate::{
-    PROXMOX_SAFE_ID_REGEX, VIEW_ID_SCHEMA,
+    PROXMOX_SAFE_ID_REGEX, SINGLE_LINE_COMMENT_SCHEMA, VIEW_ID_SCHEMA,
     remotes::{REMOTE_ID_SCHEMA, RemoteType},
     resource::{GuestType, ResourceType},
 };
@@ -62,6 +62,10 @@ pub const FILTER_RULE_LIST_SCHEMA: Schema =
         layout: {
             optional: true,
         },
+        comment: {
+            schema: SINGLE_LINE_COMMENT_SCHEMA,
+            optional: true,
+        },
     }
 )]
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Updater, PartialEq)]
@@ -93,6 +97,11 @@ pub struct ViewConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[updater(serde(skip_serializing_if = "Option::is_none"))]
     pub layout: String,
+
+    /// Comment describing the view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[updater(serde(skip_serializing_if = "Option::is_none"))]
+    pub comment: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -484,6 +493,7 @@ mod test {
     fn config_smoke_test() {
         let config = "
 view: some-view
+    comment Some comment
     include-all true
     include exact:remote=someremote
     include remote=someremote
