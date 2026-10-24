@@ -1226,6 +1226,10 @@ const DEFAULT_DASHBOARD: &str = "
             {
               \"flex\": 2.0,
               \"widget-type\": \"sdn\"
+            },
+            {
+              \"flex\": 3.0,
+              \"widget-type\": \"updates\"
             }
           ]
         ]

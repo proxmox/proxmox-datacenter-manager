@@ -118,8 +118,8 @@ Dashboard
 The dashboard gives an overview of all configured remotes and resources. Including whether remotes
 and their resources are up and running. Allowing you to tell at a glimpse how many VMs and CTs are
 running or stopped across your data center and the state of all configured datastores. Information
-on running tasks, CPU and memory usage, software defined networking (SDN) zones and the subscription
-status is shown as well.
+on running tasks, CPU and memory usage, software defined networking (SDN) zones, pending updates of
+the remotes and the subscription status is shown as well.
 
 Views
 ^^^^^
