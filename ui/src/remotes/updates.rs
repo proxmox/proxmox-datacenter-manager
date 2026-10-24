@@ -722,12 +722,13 @@ impl UpdateTreeComponent {
                     .expected_nodes(remote_entry.node_names.clone());
                 match remote_entry.poll_status {
                     RemoteUpdateStatus::Error => {
-                        let fallback = tr!("the remote could not be reached");
-                        let err = remote_entry.poll_message.as_deref().unwrap_or(&fallback);
-                        panel = panel.with_child(pwt::widget::error_message(&tr!(
-                            "Could not fetch update status: {0}",
-                            err
-                        )));
+                        let err = match remote_entry.poll_message.as_deref() {
+                            Some(err) => tr!("Could not fetch update status: {0}", err),
+                            None => tr!(
+                                "Could not fetch update status because the remote could not be reached."
+                            ),
+                        };
+                        panel = panel.with_child(pwt::widget::error_message(&err));
                         panel = panel
                             .with_child(Container::new().padding(2).with_child(tr!(
                                 "Showing cached package versions from the last successful refresh."
