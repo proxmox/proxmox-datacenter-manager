@@ -8,8 +8,8 @@ use proxmox_human_byte::HumanByte;
 
 use pdm_api_types::resource::{AsResourceView, PveNodeHaState, ResourceView};
 
-use crate::pve;
 use crate::pve::utils::{render_guest_lock, render_guest_tags};
+use crate::{pbs, pve};
 
 pub fn render_resource_name(resource: impl AsResourceView, vmid_first: bool) -> String {
     match resource.as_resource_view() {
@@ -65,8 +65,10 @@ pub fn render_status_icon(resource: impl AsResourceView) -> Container {
         ResourceView::PveLxc(lxc) => pve::utils::render_lxc_status_icon(lxc),
         ResourceView::PveNode(node) => pve::utils::render_node_status_icon(node),
         ResourceView::PveNetwork(network) => pve::utils::render_sdn_status_icon(network),
-        // FIXME: implement remaining types
-        _ => Container::new().with_child(render_resource_icon(resource)),
+        ResourceView::PbsNode(node) => pbs::render_node_status_icon(node),
+        ResourceView::PbsDatastore(store) => {
+            pbs::render_datastore_status_icon("floppy-o", Some(store.status()))
+        }
     }
 }
 

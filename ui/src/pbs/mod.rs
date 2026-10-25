@@ -9,7 +9,7 @@ use yew::{Html, Properties};
 
 use proxmox_yew_comp::{
     ConsoleType, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
-    LoadableComponentScopeExt, LoadableComponentState, XTermJs,
+    LoadableComponentScopeExt, LoadableComponentState, NodeState, StorageState, XTermJs,
 };
 use pwt::css::{AlignItems, FlexFit};
 use pwt::prelude::*;
@@ -28,6 +28,8 @@ mod node;
 
 mod snapshot_list;
 pub use snapshot_list::SnapshotList;
+
+use pdm_api_types::resource::{PbsDatastoreStatus, PbsNodeResource, ResourceView};
 
 use crate::pbs::node::PbsNodePanel;
 use crate::pbs::tree::PbsTree;
@@ -245,4 +247,31 @@ impl LoadableComponent for PbsRemoteComp {
             }),
         }
     }
+}
+
+/// Renders the icon of a Proxmox Backup Server node with its status.
+pub fn render_node_status_icon(node: &PbsNodeResource) -> Container {
+    let state = match ResourceView::PbsNode(node).status() {
+        "online" => NodeState::Online,
+        _ => NodeState::Offline,
+    };
+    Container::new()
+        .class("pdm-type-icon")
+        .with_child(Fa::new("building-o").fixed_width())
+        .with_child(Fa::from(state).fixed_width().class("status-icon"))
+}
+
+/// Renders the given datastore icon with the status of the datastore, if it is known.
+pub fn render_datastore_status_icon(icon: &str, status: Option<PbsDatastoreStatus>) -> Container {
+    let status = match status {
+        Some(PbsDatastoreStatus::Online) => StorageState::Available.into(),
+        Some(PbsDatastoreStatus::UnderMaintenance) => Fa::new("wrench"),
+        Some(PbsDatastoreStatus::NotMounted) => Fa::new("plug"),
+        Some(PbsDatastoreStatus::Error) => StorageState::Unavailable.into(),
+        None => StorageState::Unknown.into(),
+    };
+    Container::new()
+        .class("pdm-type-icon")
+        .with_child(Fa::new(icon).fixed_width())
+        .with_child(status.fixed_width().class("status-icon"))
 }
