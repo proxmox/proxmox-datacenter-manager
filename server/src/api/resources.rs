@@ -1532,38 +1532,31 @@ fn map_pbs_datastore_status(
         0.0
     };
 
-    if let Some(store_config) = datastore_map.get(&status.store) {
-        let mut backend_type = None;
+    let mut datastore = PbsDatastoreResource {
+        id: format!("remote/{remote}/datastore/{}", status.store),
+        name: status.store,
+        maxdisk,
+        disk,
+        usage,
+        ..Default::default()
+    };
+
+    if let Some(store_config) = datastore_map.get(&datastore.name) {
         if let Some(store_backend) = &store_config.backend {
             match store_backend.parse::<DatastoreBackendConfig>() {
                 Ok(backend_config) => {
                     if let Some(DatastoreBackendType::S3) = backend_config.ty {
-                        backend_type = Some(DatastoreBackendType::S3.to_string())
+                        datastore.backend_type = Some(DatastoreBackendType::S3.to_string())
                     }
                 }
-                Err(_) => backend_type = Some("unknown".to_string()),
+                Err(_) => datastore.backend_type = Some("unknown".to_string()),
             }
         }
-        Resource::PbsDatastore(PbsDatastoreResource {
-            id: format!("remote/{remote}/datastore/{}", status.store),
-            name: status.store,
-            maxdisk,
-            disk,
-            usage,
-            maintenance: store_config.maintenance_mode.clone(),
-            backing_device: store_config.backing_device.clone(),
-            backend_type,
-        })
-    } else {
-        Resource::PbsDatastore(PbsDatastoreResource {
-            id: format!("remote/{remote}/datastore/{}", status.store),
-            name: status.store,
-            maxdisk,
-            disk,
-            usage,
-            ..Default::default()
-        })
+        datastore.maintenance = store_config.maintenance_mode.clone();
+        datastore.backing_device = store_config.backing_device.clone();
     }
+
+    Resource::PbsDatastore(datastore)
 }
 
 #[api(
