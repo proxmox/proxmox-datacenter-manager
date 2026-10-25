@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
 
@@ -29,7 +30,9 @@ mod node;
 mod snapshot_list;
 pub use snapshot_list::SnapshotList;
 
-use pdm_api_types::resource::{PbsDatastoreStatus, PbsNodeResource, ResourceView};
+use pdm_api_types::resource::{
+    PbsDatastoreResource, PbsDatastoreStatus, PbsNodeResource, Resource, ResourceView,
+};
 
 use crate::pbs::node::PbsNodePanel;
 use crate::pbs::tree::PbsTree;
@@ -57,6 +60,7 @@ impl From<PbsRemote> for VNode {
 pub enum Msg {
     SelectedView(tree::PbsTreeNode),
     ResourcesList(Result<Vec<DataStoreConfig>, Error>),
+    DatastoreResources(Result<HashMap<String, PbsDatastoreResource>, Error>),
 }
 
 #[derive(PartialEq)]
@@ -69,8 +73,10 @@ pub enum ViewState {
 pub struct PbsRemoteComp {
     state: LoadableComponentState<ViewState>,
     datastores: Rc<Vec<DataStoreConfig>>,
+    datastore_resources: Rc<HashMap<String, PbsDatastoreResource>>,
     view: tree::PbsTreeNode,
     last_error: Option<String>,
+    status_error: Option<String>,
 }
 
 pwt::impl_deref_mut_property!(PbsRemoteComp, state, LoadableComponentState<ViewState>);
@@ -79,6 +85,19 @@ impl PbsRemoteComp {
     async fn load_datastores(remote: &str) -> Result<Vec<DataStoreConfig>, Error> {
         let datastores = pdm_client().pbs_list_datastores(remote).await?;
         Ok(datastores)
+    }
+
+    async fn load_datastore_resources(
+        remote: &str,
+    ) -> Result<HashMap<String, PbsDatastoreResource>, Error> {
+        let resources = pdm_client().pbs_resources(remote, None).await?;
+        Ok(resources
+            .into_iter()
+            .filter_map(|resource| match resource {
+                Resource::PbsDatastore(datastore) => Some((datastore.name.clone(), datastore)),
+                _ => None,
+            })
+            .collect())
     }
 }
 
@@ -93,8 +112,10 @@ impl LoadableComponent for PbsRemoteComp {
         Self {
             state: LoadableComponentState::new(),
             datastores: Rc::new(Vec::new()),
+            datastore_resources: Rc::new(HashMap::new()),
             view: tree::PbsTreeNode::Root,
             last_error: None,
+            status_error: None,
         }
     }
 
@@ -105,7 +126,17 @@ impl LoadableComponent for PbsRemoteComp {
         let link = _ctx.link().clone();
         let remote = _ctx.props().remote.clone();
         Box::pin(async move {
-            link.send_message(Msg::ResourcesList(Self::load_datastores(&remote).await));
+            // deliver each result on its own, so the configurations do not wait for the status
+            futures::join!(
+                async {
+                    let datastores = Self::load_datastores(&remote).await;
+                    link.send_message(Msg::ResourcesList(datastores));
+                },
+                async {
+                    let resources = Self::load_datastore_resources(&remote).await;
+                    link.send_message(Msg::DatastoreResources(resources));
+                },
+            );
             Ok(())
         })
     }
@@ -120,6 +151,14 @@ impl LoadableComponent for PbsRemoteComp {
                 self.datastores = Rc::new(vec);
             }
             Msg::ResourcesList(Err(err)) => self.last_error = Some(crate::error_text(&err)),
+            Msg::DatastoreResources(Ok(resources)) => {
+                self.status_error = None;
+                self.datastore_resources = Rc::new(resources);
+            }
+            Msg::DatastoreResources(Err(err)) => {
+                self.status_error = Some(crate::error_text(&err));
+                self.datastore_resources = Rc::new(HashMap::new());
+            }
         }
         true
     }
@@ -129,14 +168,13 @@ impl LoadableComponent for PbsRemoteComp {
 
         let content: Html = match &self.view {
             tree::PbsTreeNode::Root => PbsNodePanel::new(props.remote.clone()).into(),
-            tree::PbsTreeNode::Datastore(selected) => {
-                // the tree only passes the config from the time of selection
-                let config = self
-                    .datastores
-                    .iter()
-                    .find(|config| config.name == selected.name)
-                    .unwrap_or(selected);
-                DatastorePanel::new(props.remote.clone(), config.clone()).into()
+            tree::PbsTreeNode::Datastore(name) => {
+                match self.datastores.iter().find(|config| config.name == *name) {
+                    Some(config) => {
+                        DatastorePanel::new(props.remote.clone(), config.clone()).into()
+                    }
+                    None => PbsNodePanel::new(props.remote.clone()).into(),
+                }
             }
         };
 
@@ -196,8 +234,12 @@ impl LoadableComponent for PbsRemoteComp {
                                     .padding(4)
                                     .gap(4)
                                     .class(FlexFit)
+                                    // an unreachable remote fails both loads with the same error
                                     .with_optional_child(
-                                        self.last_error.as_deref().map(error_message),
+                                        self.last_error
+                                            .as_deref()
+                                            .or(self.status_error.as_deref())
+                                            .map(error_message),
                                     )
                                     // A rotated node certificate often surfaces only as an
                                     // unreachable remote; offer the re-check where it shows.
@@ -213,6 +255,7 @@ impl LoadableComponent for PbsRemoteComp {
                                     .with_child(PbsTree::new(
                                         props.remote.clone(),
                                         self.datastores.clone(),
+                                        self.datastore_resources.clone(),
                                         self.loading(),
                                         ctx.link().callback(Msg::SelectedView),
                                         {

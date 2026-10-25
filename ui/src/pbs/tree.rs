@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gloo_utils::window;
@@ -15,22 +16,24 @@ use pwt::widget::form::Field;
 use pwt::widget::{ActionIcon, Button, Column, Container, Fa, Row, Toolbar, Tooltip, Trigger};
 
 use pbs_api_types::DataStoreConfig;
+use pdm_api_types::resource::PbsDatastoreResource;
 
 use crate::get_deep_url;
+use crate::pbs::render_datastore_status_icon;
 use crate::renderer::render_tree_column;
 
 #[derive(Clone, PartialEq)]
-#[allow(clippy::large_enum_variant)]
 pub enum PbsTreeNode {
     Root,
-    Datastore(DataStoreConfig),
+    /// A datastore identified by name.
+    Datastore(String),
 }
 
 impl ExtractPrimaryKey for PbsTreeNode {
     fn extract_key(&self) -> yew::virtual_dom::Key {
         match self {
             PbsTreeNode::Root => Key::from("__root__"),
-            PbsTreeNode::Datastore(datastore) => Key::from(datastore.name.as_str()),
+            PbsTreeNode::Datastore(name) => Key::from(name.as_str()),
         }
     }
 }
@@ -39,6 +42,7 @@ impl ExtractPrimaryKey for PbsTreeNode {
 pub struct PbsTree {
     remote: String,
     resources: Rc<Vec<DataStoreConfig>>,
+    datastore_resources: Rc<HashMap<String, PbsDatastoreResource>>,
     loading: bool,
     on_select: Callback<PbsTreeNode>,
     on_reload_click: Callback<()>,
@@ -48,6 +52,7 @@ impl PbsTree {
     pub fn new(
         remote: String,
         resources: Rc<Vec<DataStoreConfig>>,
+        datastore_resources: Rc<HashMap<String, PbsDatastoreResource>>,
         loading: bool,
         on_select: impl Into<Callback<PbsTreeNode>>,
         on_reload_click: impl Into<Callback<()>>,
@@ -55,6 +60,7 @@ impl PbsTree {
         Self {
             remote,
             resources,
+            datastore_resources,
             loading,
             on_select: on_select.into(),
             on_reload_click: on_reload_click.into(),
@@ -106,8 +112,9 @@ impl PbsTreeComp {
         let mut tree = KeyedSlabTree::new();
         let mut root = tree.set_root(PbsTreeNode::Root);
 
-        for datastore in ctx.props().resources.iter() {
-            root.append(PbsTreeNode::Datastore(datastore.clone()));
+        let props = ctx.props();
+        for datastore in props.resources.iter() {
+            root.append(PbsTreeNode::Datastore(datastore.name.clone()));
         }
 
         root.set_expanded(true);
@@ -115,7 +122,7 @@ impl PbsTreeComp {
             (PbsTreeNode::Root, PbsTreeNode::Root) => Ordering::Equal,
             (PbsTreeNode::Root, _) => Ordering::Less,
             (_, PbsTreeNode::Root) => Ordering::Greater,
-            (PbsTreeNode::Datastore(a), PbsTreeNode::Datastore(b)) => a.name.cmp(&b.name),
+            (PbsTreeNode::Datastore(a), PbsTreeNode::Datastore(b)) => a.cmp(b),
         });
 
         self.store.write().update_root_tree(tree);
@@ -175,6 +182,7 @@ impl Component for PbsTreeComp {
                 store.clone(),
                 props.remote.clone(),
                 props.loading,
+                props.datastore_resources.clone(),
             ),
             filter: String::new(),
             store,
@@ -197,9 +205,7 @@ impl Component for PbsTreeComp {
                     self.store
                         .set_filter(move |entry: &PbsTreeNode| match entry {
                             PbsTreeNode::Root => true,
-                            PbsTreeNode::Datastore(datastore) => {
-                                datastore.name.to_lowercase().contains(&text)
-                            }
+                            PbsTreeNode::Datastore(name) => name.to_lowercase().contains(&text),
                         });
                 }
                 changed
@@ -219,7 +225,7 @@ impl Component for PbsTreeComp {
                 if let Some(record) = record {
                     let route = match &record {
                         PbsTreeNode::Root => String::new(),
-                        PbsTreeNode::Datastore(datastore) => datastore.name.to_string(),
+                        PbsTreeNode::Datastore(name) => name.clone(),
                     };
                     if let Some(nav) = ctx.link().nav_context() {
                         if !route_matches_current(&nav.path(), &route) {
@@ -243,8 +249,18 @@ impl Component for PbsTreeComp {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
-        if ctx.props().resources != old_props.resources {
+        let props = ctx.props();
+        if props.resources != old_props.resources {
             self.load_tree(ctx);
+        }
+        if props.datastore_resources != old_props.datastore_resources {
+            self.columns = columns(
+                ctx.link().clone(),
+                self.store.clone(),
+                props.remote.clone(),
+                props.loading,
+                props.datastore_resources.clone(),
+            );
         }
         true
     }
@@ -305,6 +321,7 @@ fn columns(
     store: TreeStore<PbsTreeNode>,
     remote: String,
     loading: bool,
+    datastore_resources: Rc<HashMap<String, PbsDatastoreResource>>,
 ) -> Rc<Vec<DataTableHeader<PbsTreeNode>>> {
     let loading = match store.read().root() {
         Some(root) => loading && root.children_count() == 0,
@@ -325,10 +342,15 @@ fn columns(
                     // TODO: get real node hostname from PBS API.
                     remote_name.clone(),
                 ),
-                PbsTreeNode::Datastore(datastore) => (
-                    Container::new().with_child(Fa::new("database")),
-                    datastore.name.clone(),
-                ),
+                PbsTreeNode::Datastore(name) => {
+                    let status = datastore_resources
+                        .get(name)
+                        .map(PbsDatastoreResource::status);
+                    (
+                        render_datastore_status_icon("database", status),
+                        name.clone(),
+                    )
+                }
             };
             render_tree_column(icon.into(), text).into()
         })
@@ -338,7 +360,7 @@ fn columns(
         .render(move |entry: &PbsTreeNode| {
             let local_id = match entry {
                 PbsTreeNode::Root => String::new(),
-                PbsTreeNode::Datastore(datastore) => datastore.name.clone(),
+                PbsTreeNode::Datastore(name) => name.clone(),
             };
             Tooltip::new(ActionIcon::new("fa fa-external-link").on_activate({
                 let link = link.clone();
