@@ -1190,7 +1190,10 @@ fn resources_are_fresh(cached: &CachedResources, max_age: u64) -> bool {
 /// remote whose last refresh failed gets that error right away, also if its cached resources are
 /// recent, while the refresh is tried again. A remote that takes longer gets its cached resources
 /// until the refresh is done, except for a `max_age` of 0, which asks for current ones.
-async fn get_resources_for_remote(remote: &Remote, max_age: u64) -> Result<Vec<Resource>, String> {
+pub(crate) async fn get_resources_for_remote(
+    remote: &Remote,
+    max_age: u64,
+) -> Result<Vec<Resource>, String> {
     // read once for both answers, as a read waits for writers of the cache
     let cached = get_cached_resources(&remote.id, i64::MAX as u64)
         .await

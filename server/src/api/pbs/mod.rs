@@ -2,7 +2,9 @@ use anyhow::{Context, Error, format_err};
 use futures::StreamExt;
 
 use proxmox_access_control::CachedUserInfo;
-use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
+use proxmox_router::{
+    Permission, Router, RpcEnvironment, SubdirMap, http_err, list_subdirs_api_method,
+};
 use proxmox_schema::api;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_sortable_macro::sortable;
@@ -10,6 +12,7 @@ use proxmox_sortable_macro::sortable;
 use pdm_api_types::remotes::{
     NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteListEntry, RemoteType, TlsProbeOutcome,
 };
+use pdm_api_types::resource::Resource;
 use pdm_api_types::{
     Authid, CERT_FINGERPRINT_SHA256_SCHEMA, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT,
     PRIV_RESOURCE_MODIFY, RemoteUpid,
@@ -55,6 +58,7 @@ const REMOTE_SUBDIRS: SubdirMap = &sorted!([
     ("status", &Router::new().get(&API_METHOD_GET_STATUS)),
     ("rrddata", &rrddata::PBS_NODE_RRD_ROUTER),
     ("datastore", &DATASTORE_ROUTER),
+    ("resources", &Router::new().get(&API_METHOD_LIST_RESOURCES)),
     ("tasks", &tasks::ROUTER),
 ]);
 
@@ -134,6 +138,35 @@ async fn list_datastores(remote: String) -> Result<Vec<pbs_api_types::DataStoreC
     Ok(pbs_client::connect_to_remote_by_id(&remote)?
         .list_datastores()
         .await?)
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            "max-age": {
+                description: "Maximum age (in seconds) of the cached resources.",
+                default: 30,
+                optional: true,
+            },
+        },
+    },
+    returns: {
+        type: Array,
+        description: "The node and the datastores of the PBS remote.",
+        items: { type: Resource },
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
+    },
+)]
+/// List the resources of a PBS remote, from the resource cache if it is recent enough.
+async fn list_resources(remote: String, max_age: u64) -> Result<Vec<Resource>, Error> {
+    let (remotes, _) = pdm_config::remotes::config()?;
+    let remote = get_remote(&remotes, &remote)?;
+    crate::api::resources::get_resources_for_remote(remote, max_age)
+        .await
+        .map_err(|err| http_err!(BAD_GATEWAY, "{err}"))
 }
 
 #[api(
