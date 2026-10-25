@@ -66,6 +66,11 @@ impl PbsTree {
             on_reload_click: on_reload_click.into(),
         }
     }
+    /// Returns whether a load of the remote finished with the change from `old`, whatever it
+    /// brought: datastores, none, or an error.
+    fn finishes_load(&self, old: &Self) -> bool {
+        old.loading && !self.loading
+    }
 }
 
 impl From<PbsTree> for VNode {
@@ -104,6 +109,8 @@ pub struct PbsTreeComp {
     view_selection: Selection,
     pending_key: Option<Key>,
     loaded: bool,
+    /// Whether a load of the remote finished, before which the root says that it is queried.
+    queried: bool,
     _nav_handle: ContextHandle<NavigationContext>,
 }
 
@@ -181,7 +188,7 @@ impl Component for PbsTreeComp {
                 ctx.link().clone(),
                 store.clone(),
                 props.remote.clone(),
-                props.loading,
+                true,
                 props.datastore_resources.clone(),
             ),
             filter: String::new(),
@@ -189,6 +196,7 @@ impl Component for PbsTreeComp {
             view_selection,
             pending_key,
             loaded: false,
+            queried: false,
             _nav_handle,
         }
     }
@@ -253,12 +261,16 @@ impl Component for PbsTreeComp {
         if props.resources != old_props.resources {
             self.load_tree(ctx);
         }
-        if props.datastore_resources != old_props.datastore_resources {
+        let finished = !self.queried && props.finishes_load(old_props);
+        if finished {
+            self.queried = true;
+        }
+        if finished || props.datastore_resources != old_props.datastore_resources {
             self.columns = columns(
                 ctx.link().clone(),
                 self.store.clone(),
                 props.remote.clone(),
-                props.loading,
+                !self.queried,
                 props.datastore_resources.clone(),
             );
         }
@@ -320,20 +332,16 @@ fn columns(
     link: Scope<PbsTreeComp>,
     store: TreeStore<PbsTreeNode>,
     remote: String,
-    loading: bool,
+    querying: bool,
     datastore_resources: Rc<HashMap<String, PbsDatastoreResource>>,
 ) -> Rc<Vec<DataTableHeader<PbsTreeNode>>> {
-    let loading = match store.read().root() {
-        Some(root) => loading && root.children_count() == 0,
-        None => loading,
-    };
     let remote_name = remote.clone();
     let tree_column = DataTableColumn::new("Type/ID")
         .flex(1)
         .tree_column(store)
         .render(move |entry: &PbsTreeNode| {
             let (icon, text) = match entry {
-                PbsTreeNode::Root if loading => (
+                PbsTreeNode::Root if querying => (
                     Container::from_tag("i").class("pwt-loading-icon"),
                     tr!("Querying Remote..."),
                 ),
@@ -379,10 +387,12 @@ fn columns(
 
     Rc::new(vec![tree_column, link_column])
 }
-
 #[cfg(test)]
 mod tests {
-    use super::{Key, route_key, route_matches_current};
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use super::{Key, PbsTree, PbsTreeNode, route_key, route_matches_current};
 
     #[test]
     fn route_key_maps_root_and_datastores() {
@@ -398,5 +408,22 @@ mod tests {
         assert!(!route_matches_current("pdmtest-store", ""));
         assert!(route_matches_current("pdmtest-store", "pdmtest-store"));
         assert!(!route_matches_current("_", "pdmtest-store"));
+    }
+
+    #[test]
+    fn a_load_finishes_also_without_datastores() {
+        let tree = |loading| {
+            PbsTree::new(
+                "remote".into(),
+                Rc::new(Vec::new()),
+                Rc::new(HashMap::new()),
+                loading,
+                |_: PbsTreeNode| {},
+                |_: ()| {},
+            )
+        };
+        assert!(tree(false).finishes_load(&tree(true)));
+        assert!(!tree(true).finishes_load(&tree(false)));
+        assert!(!tree(false).finishes_load(&tree(false)));
     }
 }
