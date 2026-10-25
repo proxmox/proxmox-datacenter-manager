@@ -8,6 +8,7 @@ use yew::{
 use pwt::{css::FlexFit, props::WidgetBuilder, tr, widget::TabBarItem};
 
 use pbs_api_types::DataStoreConfig;
+use pdm_api_types::resource::PbsDatastoreResource;
 
 use crate::pbs::SnapshotList;
 
@@ -18,11 +19,21 @@ use overview::DataStoreOverview;
 pub struct DatastorePanel {
     remote: String,
     config: DataStoreConfig,
+    /// The resource of the datastore, which carries its status.
+    status: Option<PbsDatastoreResource>,
 }
 
 impl DatastorePanel {
-    pub fn new(remote: String, config: DataStoreConfig) -> Self {
-        yew::props!(Self { remote, config })
+    pub fn new(
+        remote: String,
+        config: DataStoreConfig,
+        status: Option<PbsDatastoreResource>,
+    ) -> Self {
+        yew::props!(Self {
+            remote,
+            config,
+            status
+        })
     }
 }
 
@@ -67,7 +78,11 @@ impl Component for DatastorePanelComp {
                 {
                     let remote = props.remote.clone();
                     let config = props.config.clone();
-                    move |_| DataStoreOverview::new(remote.clone(), config.clone()).into()
+                    let status = props.status.clone();
+                    move |_| {
+                        DataStoreOverview::new(remote.clone(), config.clone(), status.clone())
+                            .into()
+                    }
                 },
             )
             .with_item_builder(

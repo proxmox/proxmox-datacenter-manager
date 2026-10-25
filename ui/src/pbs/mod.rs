@@ -171,7 +171,8 @@ impl LoadableComponent for PbsRemoteComp {
             tree::PbsTreeNode::Datastore(name) => {
                 match self.datastores.iter().find(|config| config.name == *name) {
                     Some(config) => {
-                        DatastorePanel::new(props.remote.clone(), config.clone()).into()
+                        let status = self.datastore_resources.get(&config.name).cloned();
+                        DatastorePanel::new(props.remote.clone(), config.clone(), status).into()
                     }
                     None => PbsNodePanel::new(props.remote.clone()).into(),
                 }

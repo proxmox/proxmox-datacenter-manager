@@ -1,31 +1,36 @@
 use std::rc::Rc;
 
 use gloo_timers::callback::Timeout;
-use pbs_api_types::DataStoreConfig;
+use pbs_api_types::{DataStoreConfig, DataStoreMountStatus, Operation};
 use yew::{
     Properties,
     virtual_dom::{VComp, VNode},
 };
 
+use proxmox_human_byte::HumanByte;
+use proxmox_yew_comp::utils::{format_duration_human, render_epoch};
 use proxmox_yew_comp::{
     RRDGraph, RRDTimeframe, RRDTimeframeSelector, Series, StatusRow, rrd_value_renderer,
 };
 use pwt::{
     AsyncAbortGuard,
-    css::{ColorScheme, FlexFit, JustifyContent},
+    css::{ColorScheme, FlexFit, FontColor, JustifyContent},
     prelude::*,
     props::WidgetBuilder,
     widget::{Column, Container, Progress, Row, error_message},
 };
 
+use pdm_api_types::resource::{PbsDatastoreGcSummary, PbsDatastoreResource, PbsDatastoreStatus};
 use pdm_api_types::rrddata::PbsDatastoreDataPoint;
 
-use crate::renderer::separator;
+use crate::renderer::{render_usage, separator, status_row};
 
 #[derive(Clone, PartialEq, Properties)]
 pub struct DataStoreOverview {
     remote: String,
     config: DataStoreConfig,
+    /// The resource of the datastore, which carries its status.
+    status: Option<PbsDatastoreResource>,
 
     #[prop_or(60_000)]
     /// The interval for refreshing the rrd data
@@ -39,8 +44,16 @@ pub struct DataStoreOverview {
 impl Eq for DataStoreOverview {}
 
 impl DataStoreOverview {
-    pub fn new(remote: String, config: DataStoreConfig) -> Self {
-        yew::props!(Self { remote, config })
+    pub fn new(
+        remote: String,
+        config: DataStoreConfig,
+        status: Option<PbsDatastoreResource>,
+    ) -> Self {
+        yew::props!(Self {
+            remote,
+            config,
+            status
+        })
     }
 }
 
@@ -165,8 +178,6 @@ impl yew::Component for DataStoreOverviewComp {
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
 
-        // TODO get current status via API and show usage, etc.
-
         Container::new()
             .class(FlexFit)
             .class(ColorScheme::Neutral)
@@ -194,7 +205,14 @@ impl yew::Component for DataStoreOverviewComp {
                         StatusRow::new(tr!("Maintenance Mode"))
                             .icon_class("fa fa-fw fa-wrench")
                             .status(mode)
-                    })),
+                    }))
+                    .with_optional_child(props.status.as_ref().and_then(render_mount_status)),
+            )
+            .with_optional_child(
+                props
+                    .status
+                    .as_ref()
+                    .map(|store| render_health(store, &props.config)),
             )
             .with_child(separator().padding_x(4))
             .with_optional_child(
@@ -235,5 +253,158 @@ impl yew::Component for DataStoreOverviewComp {
                 ),
             )
             .into()
+    }
+}
+
+fn render_mount_status(store: &PbsDatastoreResource) -> Option<StatusRow> {
+    let status = match store.mount_status? {
+        DataStoreMountStatus::Mounted => tr!("Mounted"),
+        DataStoreMountStatus::NotMounted => tr!("Not mounted"),
+        _ => return None,
+    };
+    Some(
+        StatusRow::new(tr!("Mount Status"))
+            .icon_class("fa fa-fw fa-plug")
+            .status(status),
+    )
+}
+
+/// Renders the error, usage and garbage collection status of a datastore, as far as they are
+/// known.
+fn render_health(store: &PbsDatastoreResource, config: &DataStoreConfig) -> Column {
+    let mut column = Column::new().gap(2).padding_x(4).padding_bottom(4);
+
+    // A maintenance mode that allows reading does not cause an error, so it is a real one.
+    let readable = config
+        .get_maintenance_mode()
+        .is_some_and(|mode| mode.check(Operation::Read).is_ok());
+    if store.status() == PbsDatastoreStatus::Error || readable {
+        if let Some(error) = &store.error {
+            column.add_child(error_message(error));
+        }
+    }
+
+    let total = store.usable_space();
+    if total > 0 {
+        let (usage, text) = render_usage(store.disk, total);
+        column.add_child(status_row(tr!("Usage"), "fa-hdd-o", text).value(usage));
+        // the usage of an S3 backend is the one of its local cache, which does not grow steadily
+        if store.backend_type.as_deref() != Some("s3") {
+            column.add_child(
+                StatusRow::new(tr!("Estimated Full"))
+                    .icon_class("fa fa-fw fa-line-chart")
+                    .status(render_estimated_full(store, proxmox_time::epoch_i64())),
+            );
+        }
+    }
+
+    if let Some(gc_summary) = &store.gc_summary {
+        render_gc_summary(&mut column, gc_summary);
+    }
+
+    column
+}
+
+fn render_estimated_full(store: &PbsDatastoreResource, now: i64) -> String {
+    if store.avail == Some(0) {
+        return tr!("Full");
+    }
+    let Some(full_date) = store.estimated_full_date else {
+        return tr!("Not enough data");
+    };
+    let remaining = full_date - now;
+    if remaining <= 0 {
+        tr!("Never")
+    } else {
+        tr!("in {0}", format_duration_human(remaining as f64))
+    }
+}
+
+/// Adds the summary of the last completed garbage collection, like the Proxmox Backup Server
+/// shows it.
+fn render_gc_summary(column: &mut Column, gc_summary: &PbsDatastoreGcSummary) {
+    column.add_child(
+        StatusRow::new(tr!("Last Completed Garbage Collection"))
+            .icon_class("fa fa-fw fa-trash-o")
+            .status(match gc_summary.last_run {
+                Some(last_run) => render_epoch(last_run),
+                None => tr!("Never"),
+            }),
+    );
+    if gc_summary.last_run.is_none() {
+        return;
+    }
+
+    column.add_child(
+        StatusRow::new(tr!("Removed Data"))
+            .icon_class("fa fa-fw fa-trash")
+            .status(HumanByte::from(gc_summary.removed_bytes).to_string()),
+    );
+    column.add_child(
+        StatusRow::new(tr!("Pending Data"))
+            .icon_class("fa fa-fw fa-hourglass-half")
+            .status(HumanByte::from(gc_summary.pending_bytes).to_string()),
+    );
+    column.add_child(
+        StatusRow::new(tr!("Deduplication Factor"))
+            .icon_class("fa fa-fw fa-compress")
+            .status(format!("{:.2}", gc_summary.deduplication_factor)),
+    );
+    if gc_summary.bad_chunks > 0 {
+        column.add_child(
+            StatusRow::new(tr!("Bad Chunks"))
+                .icon_class(classes!(
+                    "fa",
+                    "fa-fw",
+                    "fa-exclamation-triangle",
+                    FontColor::Error
+                ))
+                .status(gc_summary.bad_chunks.to_string()),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::resource::PbsDatastoreResource;
+
+    use super::render_estimated_full;
+
+    #[test]
+    fn full_datastore() {
+        let now = 1_800_000_000;
+        // an ext4 file system that reserves 5 of 100 blocks, with a flat usage
+        let full = PbsDatastoreResource {
+            maxdisk: 100,
+            disk: 95,
+            avail: Some(0),
+            estimated_full_date: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(full.usable_space(), 95);
+        assert_eq!(render_estimated_full(&full, now), "Full");
+
+        let growing = PbsDatastoreResource {
+            avail: Some(5),
+            estimated_full_date: Some(now + 3600),
+            ..full.clone()
+        };
+        assert_eq!(growing.usable_space(), 100);
+        assert!(render_estimated_full(&growing, now).starts_with("in "));
+
+        let flat = PbsDatastoreResource {
+            avail: Some(5),
+            ..full.clone()
+        };
+        assert_eq!(render_estimated_full(&flat, now), "Never");
+
+        // as cached by older versions
+        let cached = PbsDatastoreResource {
+            avail: None,
+            estimated_full_date: None,
+            ..full
+        };
+        assert_eq!(cached.usable_space(), 100);
+        assert_eq!(render_estimated_full(&cached, now), "Not enough data");
     }
 }
