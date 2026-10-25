@@ -10,6 +10,7 @@ use proxmox_schema::{
 use super::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use super::{MemoryStatus, StorageStatus};
 
+use pbs_api_types::{DataStoreMountStatus, GarbageCollectionStatus, UPID};
 use pve_api_types::ClusterResourceNetworkType;
 
 /// High PBS datastore usage threshold
@@ -325,13 +326,7 @@ impl<'a> ResourceView<'a> {
                     "offline"
                 }
             }
-            ResourceView::PbsDatastore(r) => {
-                if r.maintenance.is_none() {
-                    "online"
-                } else {
-                    "under-maintenance"
-                }
-            }
+            ResourceView::PbsDatastore(r) => r.status().as_str(),
         }
     }
 
@@ -346,7 +341,7 @@ impl<'a> ResourceView<'a> {
             if r.backing_device.is_some() {
                 properties.push("removable".to_string());
             }
-            if r.usage > PBS_DATASTORE_HIGH_USAGE_THRESHOLD {
+            if r.usable_usage() > PBS_DATASTORE_HIGH_USAGE_THRESHOLD {
                 properties.push("high-usage".to_string());
             }
         }
@@ -942,6 +937,127 @@ pub struct PbsDatastoreResource {
     /// Datastore backend type
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend_type: Option<String>,
+    /// Space available to the Proxmox Backup Server. Can be less than the total minus the used
+    /// space, for example if the file system reserves blocks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avail: Option<u64>,
+    /// Mount status of a removable datastore
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount_status: Option<DataStoreMountStatus>,
+    /// Estimated time (UNIX epoch) when the datastore will be full. A time in the past means that
+    /// the usage does not grow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_full_date: Option<i64>,
+    /// Summary of the last completed garbage collection
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gc_summary: Option<PbsDatastoreGcSummary>,
+    /// The error that the Proxmox Backup Server reports for the datastore, for example if it
+    /// cannot open it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl PbsDatastoreResource {
+    /// Returns the status of the datastore.
+    pub fn status(&self) -> PbsDatastoreStatus {
+        // A datastore in the "offline" maintenance mode cannot be opened, so the Proxmox Backup
+        // Server reports an error for it as well.
+        if self.maintenance.is_some() {
+            PbsDatastoreStatus::UnderMaintenance
+        } else if self.mount_status == Some(DataStoreMountStatus::NotMounted) {
+            PbsDatastoreStatus::NotMounted
+        } else if self.error.is_some() {
+            PbsDatastoreStatus::Error
+        } else {
+            PbsDatastoreStatus::Online
+        }
+    }
+
+    /// Returns the space of the datastore like the Proxmox Backup Server shows it, which leaves out
+    /// space that the file system reserves, if the available space is known.
+    pub fn usable_space(&self) -> u64 {
+        match self.avail {
+            Some(avail) => self.disk.saturating_add(avail),
+            None => self.maxdisk,
+        }
+    }
+
+    /// Returns the fraction of usable space that is used, falling back to [`Self::usage`] when the
+    /// available space is unknown and returning `0.0` if usable space is `0`.
+    pub fn usable_usage(&self) -> f64 {
+        match self.avail {
+            Some(_) => {
+                let total = self.usable_space();
+                if total > 0 {
+                    self.disk as f64 / total as f64
+                } else {
+                    0.0
+                }
+            }
+            None => self.usage,
+        }
+    }
+}
+
+#[api]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+/// Summary of the last completed garbage collection of a PBS datastore
+pub struct PbsDatastoreGcSummary {
+    /// Start time (UNIX epoch) of the last completed garbage collection, unset if none completed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<i64>,
+    /// Bytes that the garbage collection removed
+    pub removed_bytes: u64,
+    /// Bytes pending removal, which are kept for safety
+    pub pending_bytes: u64,
+    /// Ratio of the data referenced by the backups to the data stored on disk
+    pub deduplication_factor: f64,
+    /// Number of chunks still marked as bad after the garbage collection
+    pub bad_chunks: u64,
+}
+
+impl From<GarbageCollectionStatus> for PbsDatastoreGcSummary {
+    fn from(status: GarbageCollectionStatus) -> Self {
+        Self {
+            last_run: status
+                .upid
+                .and_then(|upid| upid.parse::<UPID>().ok())
+                .map(|upid| upid.starttime),
+            removed_bytes: status.removed_bytes,
+            pending_bytes: status.pending_bytes,
+            deduplication_factor: match status.disk_bytes {
+                0 => 1.0,
+                disk_bytes => status.index_data_bytes as f64 / disk_bytes as f64,
+            },
+            bad_chunks: status.still_bad as u64,
+        }
+    }
+}
+
+/// The status of a Proxmox Backup Server datastore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PbsDatastoreStatus {
+    /// The datastore is available.
+    Online,
+    /// The datastore is in a maintenance mode.
+    UnderMaintenance,
+    /// The datastore is removable and not mounted.
+    NotMounted,
+    /// The Proxmox Backup Server reports an error for the datastore.
+    Error,
+}
+
+impl PbsDatastoreStatus {
+    /// Returns the status as used in the `status` search category.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PbsDatastoreStatus::Online => "online",
+            PbsDatastoreStatus::UnderMaintenance => "under-maintenance",
+            PbsDatastoreStatus::NotMounted => "not-mounted",
+            PbsDatastoreStatus::Error => "error",
+        }
+    }
 }
 
 #[api(
@@ -1342,6 +1458,58 @@ mod tests {
         for term in ["tag:a", "pool:a", "lock:a", "ha:a"] {
             assert!(!matches(&guest, term), "{term}");
         }
+    }
+
+    #[test]
+    fn pbs_datastore_status() {
+        let online = PbsDatastoreResource {
+            id: "remote/remote/datastore/store".into(),
+            name: "store".into(),
+            ..Default::default()
+        };
+        assert_eq!(online.status(), PbsDatastoreStatus::Online);
+
+        let error = PbsDatastoreResource {
+            error: Some("unable to open chunk store".into()),
+            ..online.clone()
+        };
+        assert_eq!(error.status(), PbsDatastoreStatus::Error);
+
+        let not_mounted = PbsDatastoreResource {
+            backing_device: Some("uuid".into()),
+            mount_status: Some(DataStoreMountStatus::NotMounted),
+            ..online.clone()
+        };
+        assert_eq!(not_mounted.status(), PbsDatastoreStatus::NotMounted);
+
+        let offline = PbsDatastoreResource {
+            maintenance: Some("offline".into()),
+            error: Some("offline maintenance mode: ".into()),
+            ..online.clone()
+        };
+        assert_eq!(offline.status(), PbsDatastoreStatus::UnderMaintenance);
+
+        let error = Resource::PbsDatastore(error);
+        assert!(matches(&error, "status:error"));
+        assert!(!matches(&error, "status:online"));
+        assert!(matches(
+            &Resource::PbsDatastore(not_mounted),
+            "status:not-mounted"
+        ));
+
+        let reserved_high = PbsDatastoreResource {
+            maxdisk: 100,
+            disk: 80,
+            usage: 0.80,
+            avail: Some(15),
+            ..online
+        };
+        assert_eq!(reserved_high.usable_space(), 95);
+        assert!(reserved_high.usable_usage() > PBS_DATASTORE_HIGH_USAGE_THRESHOLD);
+        assert!(matches(
+            &Resource::PbsDatastore(reserved_high),
+            "property:high-usage"
+        ));
     }
 
     #[test]

@@ -10,7 +10,8 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, join_all};
 
 use pbs_api_types::{
-    DataStoreStatusListItem, DatastoreBackendConfig, DatastoreBackendType, NodeStatus,
+    DataStoreMountStatus, DataStoreStatusListItem, DatastoreBackendConfig, DatastoreBackendType,
+    NodeStatus,
 };
 use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::resource::{
@@ -595,7 +596,7 @@ pub async fn get_status(
                             .under_maintenance
                             .get_or_insert_default() += 1;
                     }
-                    if r.usage > PBS_DATASTORE_HIGH_USAGE_THRESHOLD {
+                    if r.usable_usage() > PBS_DATASTORE_HIGH_USAGE_THRESHOLD {
                         *counts.pbs_datastores.high_usage.get_or_insert_default() += 1;
                     }
                     if r.backing_device.is_some() {
@@ -1538,6 +1539,14 @@ fn map_pbs_datastore_status(
         maxdisk,
         disk,
         usage,
+        avail: status.avail,
+        mount_status: match status.mount_status {
+            DataStoreMountStatus::NonRemovable => None,
+            mount_status => Some(mount_status),
+        },
+        estimated_full_date: status.estimated_full_date,
+        gc_summary: status.gc_status.map(Into::into),
+        error: status.error,
         ..Default::default()
     };
 
@@ -1687,13 +1696,14 @@ mod tests {
     use serde_json::json;
 
     use crate::api::resources::{
-        RemoteWithResources, is_remotes_only, map_node_subscription_list_to_state, map_pve_lxc,
-        map_pve_qemu, resource_matches_search_term, take_view_from_search,
+        RemoteWithResources, is_remotes_only, map_node_subscription_list_to_state,
+        map_pbs_datastore_status, map_pve_lxc, map_pve_qemu, resource_matches_search_term,
+        take_view_from_search,
     };
     use crate::views::View;
     use pdm_api_types::Authid;
     use pdm_api_types::remotes::{Remote, RemoteType};
-    use pdm_api_types::resource::{PveStorageResource, Resource};
+    use pdm_api_types::resource::{PbsDatastoreStatus, PveStorageResource, Resource};
     use pdm_api_types::subscription::{
         NodeSubscriptionInfo, RemoteSubscriptionState, SubscriptionLevel,
     };
@@ -1804,6 +1814,124 @@ mod tests {
             panic!("not a container: {cached:?}");
         };
         assert_eq!((cached.lock, cached.ha_state), (None, None));
+    }
+
+    #[test]
+    fn pbs_datastore_health() {
+        let config: HashMap<_, _> = [json!({
+            "name": "usb",
+            "path": "/mnt/datastore/usb",
+            "backing-device": "8f1b0c4e-5f3a-4b9e-9a51-6d2c1e0f7a42",
+        })]
+        .into_iter()
+        .map(|config| {
+            let config: pbs_api_types::DataStoreConfig = serde_json::from_value(config).unwrap();
+            (config.name.clone(), config)
+        })
+        .collect();
+        let map = |status| {
+            let status = serde_json::from_value(status).unwrap();
+            match map_pbs_datastore_status("remote", status, &config) {
+                Resource::PbsDatastore(datastore) => datastore,
+                other => panic!("not a datastore: {other:?}"),
+            }
+        };
+
+        // older Proxmox Backup Server versions send neither the mount status nor the backend type
+        let datastore = map(json!({
+            "store": "store",
+            "total": 400,
+            "used": 100,
+            "avail": 300,
+            "estimated-full-date": 1800000000,
+            "gc-status": {
+                "upid": "UPID:pbs:00000A6E:00002B7A:00000002:6900B2C0:garbage_collection:store:root@pam:",
+                "index-file-count": 2,
+                "index-data-bytes": 3000,
+                "disk-bytes": 100,
+                "disk-chunks": 1,
+                "removed-bytes": 50,
+                "removed-chunks": 1,
+                "pending-bytes": 20,
+                "pending-chunks": 1,
+                "removed-bad": 0,
+                "still-bad": 1,
+            },
+        }));
+        assert_eq!(datastore.usage, 0.25);
+        assert_eq!(datastore.avail, Some(300));
+        assert_eq!(datastore.mount_status, None);
+        assert_eq!(datastore.estimated_full_date, Some(1800000000));
+        let gc_summary = datastore.gc_summary.as_ref().unwrap();
+        assert_eq!(gc_summary.last_run, Some(0x6900B2C0));
+        assert_eq!(gc_summary.deduplication_factor, 30.0);
+        assert_eq!(gc_summary.bad_chunks, 1);
+        assert_eq!(datastore.status(), PbsDatastoreStatus::Online);
+
+        // full for the Proxmox Backup Server although blocks are reserved, no garbage collection
+        // completed yet
+        let datastore = map(json!({
+            "store": "ext4",
+            "total": 100,
+            "used": 95,
+            "avail": 0,
+            "estimated-full-date": 0,
+            "gc-status": {
+                "index-file-count": 0,
+                "index-data-bytes": 0,
+                "disk-bytes": 0,
+                "disk-chunks": 0,
+                "removed-bytes": 0,
+                "removed-chunks": 0,
+                "pending-bytes": 0,
+                "pending-chunks": 0,
+                "removed-bad": 0,
+                "still-bad": 0,
+            },
+        }));
+        assert_eq!((datastore.disk, datastore.maxdisk), (95, 100));
+        assert_eq!(datastore.avail, Some(0));
+        let gc_summary = datastore.gc_summary.as_ref().unwrap();
+        assert_eq!(gc_summary.last_run, None);
+        assert_eq!(gc_summary.deduplication_factor, 1.0);
+
+        let datastore = map(json!({
+            "store": "usb",
+            "mount-status": "notmounted",
+            "backend-type": "filesystem",
+        }));
+        assert!(datastore.backing_device.is_some());
+        assert_eq!((datastore.avail, &datastore.gc_summary), (None, &None));
+        assert_eq!(datastore.status(), PbsDatastoreStatus::NotMounted);
+
+        let datastore = map(json!({
+            "store": "broken",
+            "mount-status": "nonremovable",
+            "error": "unable to open chunk store",
+        }));
+        assert_eq!(datastore.mount_status, None);
+        assert_eq!(
+            datastore.error.as_deref(),
+            Some("unable to open chunk store")
+        );
+        assert_eq!(datastore.status(), PbsDatastoreStatus::Error);
+
+        // resources cached by an older version lack the health information
+        let cached: Resource = serde_json::from_value(json!({
+            "type": "pbs-datastore",
+            "id": "remote/remote/datastore/store",
+            "name": "store",
+            "disk": 100,
+            "maxdisk": 400,
+            "usage": 0.25,
+            "maintenance": "read-only",
+        }))
+        .unwrap();
+        let Resource::PbsDatastore(cached) = cached else {
+            panic!("not a datastore: {cached:?}");
+        };
+        assert_eq!((cached.avail, &cached.gc_summary), (None, &None));
+        assert_eq!(cached.status(), PbsDatastoreStatus::UnderMaintenance);
     }
 
     #[test]
