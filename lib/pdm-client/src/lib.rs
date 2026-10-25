@@ -12,7 +12,7 @@ use pdm_api_types::auto_installer::{
 };
 use pdm_api_types::remote_updates::RemoteUpdateSummary;
 use pdm_api_types::remotes::{RemoteType, TlsProbeOutcome};
-use pdm_api_types::resource::{PveResource, RemoteResources, ResourceType, TopEntities};
+use pdm_api_types::resource::{PveResource, RemoteResources, Resource, ResourceType, TopEntities};
 use pdm_api_types::rrddata::{
     LxcDataPoint, NodeDataPoint, PbsDatastoreDataPoint, PbsNodeDataPoint, PveStorageDataPoint,
     QemuDataPoint,
@@ -1363,6 +1363,19 @@ impl<T: HttpApiClient> PdmClient<T> {
     ) -> Result<Vec<PbsNodeDataPoint>, Error> {
         let path =
             format!("/api2/extjs/pbs/remotes/{remote}/rrddata?cf={mode}&timeframe={timeframe}");
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// List the node and the datastores of a PBS remote, from the resource cache if its entry is
+    /// at most `max_age` seconds old.
+    pub async fn pbs_resources(
+        &self,
+        remote: &str,
+        max_age: Option<u64>,
+    ) -> Result<Vec<Resource>, Error> {
+        let path = ApiPathBuilder::new(format!("/api2/extjs/pbs/remotes/{remote}/resources"))
+            .maybe_arg("max-age", &max_age)
+            .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
