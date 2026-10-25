@@ -16,9 +16,9 @@ use pbs_api_types::{
 use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::resource::{
     AsResourceView, FailedRemote, NetworkFabricResource, NetworkZoneResource,
-    PBS_DATASTORE_HIGH_USAGE_THRESHOLD, PbsDatastoreResource, PbsNodeResource, PveLxcResource,
-    PveNetworkResource, PveNodeResource, PveQemuResource, PveStorageResource, RemoteInfo,
-    RemoteResources, RemoteStatus, Resource, ResourceType, ResourcesStatus, SdnStatus,
+    PBS_DATASTORE_HIGH_USAGE_THRESHOLD, PbsDatastoreResource, PbsDatastoreStatus, PbsNodeResource,
+    PveLxcResource, PveNetworkResource, PveNodeResource, PveQemuResource, PveStorageResource,
+    RemoteInfo, RemoteResources, RemoteStatus, Resource, ResourceType, ResourcesStatus, SdnStatus,
     SearchCategory, TopEntities,
 };
 use pdm_api_types::subscription::{
@@ -576,7 +576,6 @@ pub async fn get_status(
                         }
                     }
                 }
-                // FIXME better status for pbs/datastores
                 Resource::PbsNode(r) => {
                     counts.pbs_nodes.online += 1;
 
@@ -588,13 +587,28 @@ pub async fn get_status(
                     counts.pbs_memory_stats.avail += r.maxmem.saturating_sub(r.mem);
                 }
                 Resource::PbsDatastore(r) => {
-                    if r.maintenance.is_none() {
-                        counts.pbs_datastores.online += 1;
-                    } else {
-                        *counts
-                            .pbs_datastores
-                            .under_maintenance
-                            .get_or_insert_default() += 1;
+                    match r.status() {
+                        PbsDatastoreStatus::Online => counts.pbs_datastores.online += 1,
+                        PbsDatastoreStatus::UnderMaintenance => {
+                            *counts
+                                .pbs_datastores
+                                .under_maintenance
+                                .get_or_insert_default() += 1;
+                        }
+                        PbsDatastoreStatus::NotMounted => {
+                            *counts.pbs_datastores.not_mounted.get_or_insert_default() += 1;
+                        }
+                        PbsDatastoreStatus::Error => {
+                            if remote_status == RemoteStatus::Good {
+                                remote_status = RemoteStatus::Warning;
+                            }
+                            remote_messages.push(format!(
+                                "Datastore '{}' has an error - {}",
+                                r.name,
+                                r.error.as_deref().unwrap_or_default(),
+                            ));
+                            *counts.pbs_datastores.error.get_or_insert_default() += 1;
+                        }
                     }
                     if r.usable_usage() > PBS_DATASTORE_HIGH_USAGE_THRESHOLD {
                         *counts.pbs_datastores.high_usage.get_or_insert_default() += 1;

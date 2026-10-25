@@ -1146,6 +1146,12 @@ pub struct PbsDatastoreStatusCount {
     /// Amount of datastores with S3 backend
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s3_backend: Option<u64>,
+    /// Amount of removable datastores that are not mounted
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_mounted: Option<u64>,
+    /// Amount of datastores for which the Proxmox Backup Server reports an error
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<u64>,
 }
 
 #[api]
