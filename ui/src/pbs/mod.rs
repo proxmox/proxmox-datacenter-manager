@@ -16,7 +16,7 @@ use pwt::css::{AlignItems, FlexFit};
 use pwt::prelude::*;
 use pwt::state::NavigationContainer;
 use pwt::tr;
-use pwt::widget::{Button, Column, Container, Fa, Panel, Row, error_message};
+use pwt::widget::{Button, Column, Container, Fa, Panel, Row, Tooltip, error_message};
 
 mod tree;
 
@@ -30,10 +30,10 @@ mod node;
 mod snapshot_list;
 pub use snapshot_list::SnapshotList;
 
-use pdm_api_types::PRIV_RESOURCE_AUDIT;
 use pdm_api_types::resource::{
     PbsDatastoreResource, PbsDatastoreStatus, PbsNodeResource, Resource, ResourceView,
 };
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_CONSOLE};
 
 use crate::pbs::node::PbsNodePanel;
 use crate::pbs::tree::PbsTree;
@@ -56,6 +56,9 @@ impl From<PbsRemote> for VNode {
         VComp::new::<LoadableComponentMaster<PbsRemoteComp>>(Rc::new(val), None).into()
     }
 }
+
+/// The node name under which the shell of a Proxmox Backup Server is opened and checked.
+const SHELL_NODE: &str = "localhost";
 
 #[allow(clippy::large_enum_variant)]
 pub enum Msg {
@@ -192,6 +195,10 @@ impl LoadableComponent for PbsRemoteComp {
 
         let content = NavigationContainer::new().with_child(content);
 
+        let may_open_shell = self.acl_context.check_privs(
+            &["resource", &props.remote, "node", SHELL_NODE],
+            PRIV_SYS_CONSOLE,
+        );
         let may_check_certificate = self.last_error.is_some()
             && self
                 .acl_context
@@ -233,18 +240,27 @@ impl LoadableComponent for PbsRemoteComp {
                                     }),
                             )
                             .with_tool(
-                                Button::new(tr!("Open Shell"))
-                                    .icon_class("fa fa-terminal")
-                                    .on_activate({
-                                        let remote = ctx.props().remote.clone();
-                                        move |_| {
-                                            XTermJs::open_xterm_js_viewer(
-                                                ConsoleType::RemotePbsLoginShell(remote.clone()),
-                                                "localhost",
-                                                false,
-                                            )
-                                        }
-                                    }),
+                                Tooltip::new(
+                                    Button::new(tr!("Open Shell"))
+                                        .icon_class("fa fa-terminal")
+                                        .disabled(!may_open_shell)
+                                        .on_activate({
+                                            let remote = ctx.props().remote.clone();
+                                            move |_| {
+                                                XTermJs::open_xterm_js_viewer(
+                                                    ConsoleType::RemotePbsLoginShell(
+                                                        remote.clone(),
+                                                    ),
+                                                    SHELL_NODE,
+                                                    false,
+                                                )
+                                            }
+                                        }),
+                                )
+                                .tip(
+                                    (!may_open_shell)
+                                        .then(|| tr!("Requires the {0} privilege", "Sys.Console")),
+                                ),
                             )
                             .with_child(
                                 Column::new()
