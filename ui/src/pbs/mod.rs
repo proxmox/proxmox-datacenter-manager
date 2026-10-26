@@ -9,7 +9,7 @@ use yew::virtual_dom::{VComp, VNode};
 use yew::{Html, Properties};
 
 use proxmox_yew_comp::{
-    ConsoleType, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
+    AclContext, ConsoleType, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
     LoadableComponentScopeExt, LoadableComponentState, NodeState, StorageState, XTermJs,
 };
 use pwt::css::{AlignItems, FlexFit};
@@ -30,6 +30,7 @@ mod node;
 mod snapshot_list;
 pub use snapshot_list::SnapshotList;
 
+use pdm_api_types::PRIV_RESOURCE_AUDIT;
 use pdm_api_types::resource::{
     PbsDatastoreResource, PbsDatastoreStatus, PbsNodeResource, Resource, ResourceView,
 };
@@ -61,6 +62,7 @@ pub enum Msg {
     SelectedView(tree::PbsTreeNode),
     ResourcesList(Result<Vec<DataStoreConfig>, Error>),
     DatastoreResources(Result<HashMap<String, PbsDatastoreResource>, Error>),
+    UpdateAcl(AclContext),
 }
 
 #[derive(PartialEq)]
@@ -77,6 +79,8 @@ pub struct PbsRemoteComp {
     view: tree::PbsTreeNode,
     last_error: Option<String>,
     status_error: Option<String>,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 pwt::impl_deref_mut_property!(PbsRemoteComp, state, LoadableComponentState<ViewState>);
@@ -109,6 +113,10 @@ impl LoadableComponent for PbsRemoteComp {
     fn create(ctx: &LoadableComponentContext<Self>) -> Self {
         // datastore configs rarely change, poll them as often as the PBS UI does
         ctx.link().repeated_load(15_000);
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
         Self {
             state: LoadableComponentState::new(),
             datastores: Rc::new(Vec::new()),
@@ -116,6 +124,8 @@ impl LoadableComponent for PbsRemoteComp {
             view: tree::PbsTreeNode::Root,
             last_error: None,
             status_error: None,
+            acl_context,
+            _acl_context_handle,
         }
     }
 
@@ -159,6 +169,7 @@ impl LoadableComponent for PbsRemoteComp {
                 self.status_error = Some(crate::error_text(&err));
                 self.datastore_resources = Rc::new(HashMap::new());
             }
+            Msg::UpdateAcl(acl_context) => self.acl_context = acl_context,
         }
         true
     }
@@ -180,6 +191,11 @@ impl LoadableComponent for PbsRemoteComp {
         };
 
         let content = NavigationContainer::new().with_child(content);
+
+        let may_check_certificate = self.last_error.is_some()
+            && self
+                .acl_context
+                .check_privs(&["resource", &props.remote], PRIV_RESOURCE_AUDIT);
 
         let title: Html = Row::new()
             .gap(2)
@@ -244,7 +260,9 @@ impl LoadableComponent for PbsRemoteComp {
                                     )
                                     // A rotated node certificate often surfaces only as an
                                     // unreachable remote; offer the re-check where it shows.
-                                    .with_optional_child(self.last_error.is_some().then(|| {
+                                    // Without access to the remote, its loads fail for that, and
+                                    // the check would be refused as well.
+                                    .with_optional_child(may_check_certificate.then(|| {
                                         Row::new().with_child(
                                             Button::new(tr!("Check Certificate"))
                                                 .icon_class("fa fa-certificate")

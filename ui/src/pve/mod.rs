@@ -27,7 +27,7 @@ use proxmox_yew_comp::{
 use proxmox_client::Error;
 
 use pdm_api_types::{
-    RemoteUpid,
+    PRIV_RESOURCE_AUDIT, RemoteUpid,
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
@@ -387,6 +387,7 @@ pub enum Msg {
         Result<Vec<PveResource>, Error>,
         Result<RemoteUpdateSummary, Error>,
     ),
+    UpdateAcl(AclContext),
 }
 
 #[derive(PartialEq)]
@@ -401,6 +402,8 @@ pub struct PveRemoteComp {
     resources: Rc<Vec<PveResource>>,
     last_error: Option<String>,
     updates: LoadResult<RemoteUpdateSummary, Error>,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 impl PveRemoteComp {
@@ -429,12 +432,18 @@ impl LoadableComponent for PveRemoteComp {
 
     fn create(ctx: &LoadableComponentContext<PveRemoteComp>) -> Self {
         ctx.link().repeated_load(5000);
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
         Self {
             state: LoadableComponentState::new(),
             view: PveTreeNode::Root,
             resources: Rc::new(Vec::new()),
             last_error: None,
             updates: LoadResult::new(),
+            acl_context,
+            _acl_context_handle,
         }
     }
 
@@ -453,6 +462,7 @@ impl LoadableComponent for PveRemoteComp {
                 };
                 self.updates.update(updates);
             }
+            Msg::UpdateAcl(acl_context) => self.acl_context = acl_context,
         }
         true
     }
@@ -493,6 +503,11 @@ impl LoadableComponent for PveRemoteComp {
         let content = NavigationContainer::new().with_child(content);
 
         let link = ctx.link();
+
+        let may_check_certificate = self.last_error.is_some()
+            && self
+                .acl_context
+                .check_privs(&["resource", remote], PRIV_RESOURCE_AUDIT);
 
         let title: Html = Row::new()
             .gap(2)
@@ -542,7 +557,9 @@ impl LoadableComponent for PveRemoteComp {
                                 ))
                                 // When the remote is unreachable this is often a rotated node
                                 // certificate; offer the re-check right where the error shows.
-                                .with_optional_child(self.last_error.is_some().then(|| {
+                                // Without access to the remote, its loads fail for that, and
+                                // the check would be refused as well.
+                                .with_optional_child(may_check_certificate.then(|| {
                                     Row::new().with_child(
                                         Button::new(tr!("Check Certificate"))
                                             .icon_class("fa fa-certificate")
