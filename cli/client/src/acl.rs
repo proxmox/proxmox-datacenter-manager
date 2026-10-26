@@ -4,10 +4,26 @@ use proxmox_config_digest::PROXMOX_CONFIG_DIGEST_SCHEMA;
 use proxmox_router::cli::{CliCommand, CliCommandMap, CommandLineInterface, OutputFormat};
 use proxmox_schema::api;
 
-use pdm_api_types::{ACL_PATH_SCHEMA, ACL_PROPAGATE_SCHEMA, AclUgidType, Authid, Role};
+use pdm_api_types::{
+    ACL_PATH_SCHEMA, ACL_PROPAGATE_SCHEMA, AclListItem, AclUgidType, Authid, Role,
+};
 use pdm_client::{AclRecipient, ConfigDigest};
 
 use crate::{client, env};
+
+fn acl_list_line(entry: &AclListItem) -> String {
+    format!(
+        "{ugid}: {path} {ugid_prefix}{ugid} {propagate} {roleid}",
+        path = entry.path,
+        ugid = entry.ugid,
+        propagate = entry.propagate,
+        roleid = entry.roleid,
+        ugid_prefix = match entry.ugid_type {
+            AclUgidType::User => "",
+            AclUgidType::Group => "@",
+        },
+    )
+}
 
 pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
@@ -51,17 +67,7 @@ async fn list_acls(path: Option<String>, exact: bool) -> Result<(), Error> {
         OutputFormat::JsonPretty => println!("{}", serde_json::to_string_pretty(&entries)?),
         OutputFormat::Text => {
             for entry in entries {
-                println!(
-                    "{ugid}: {path} {ugid_prefix}{ugid} {propagate} {roleid}",
-                    path = entry.path,
-                    ugid = entry.ugid,
-                    propagate = entry.propagate,
-                    roleid = entry.roleid,
-                    ugid_prefix = match entry.ugid_type {
-                        AclUgidType::User => "",
-                        AclUgidType::Group => "@",
-                    },
-                );
+                println!("{}", acl_list_line(&entry));
             }
         }
     }
@@ -153,4 +159,30 @@ async fn delete_acl(
         .delete_acl(AclRecipient::Authid(&auth_id), &path, &role, digest)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acl_list_text_keeps_recipient_type_and_role_name() {
+        let mut entry = AclListItem {
+            path: "/resource".into(),
+            ugid: "ops".into(),
+            ugid_type: AclUgidType::Group,
+            propagate: false,
+            roleid: "CustomRole".into(),
+        };
+        assert_eq!(
+            acl_list_line(&entry),
+            "ops: /resource @ops false CustomRole"
+        );
+        entry.ugid_type = AclUgidType::User;
+        entry.ugid = "ops@pdm".into();
+        assert_eq!(
+            acl_list_line(&entry),
+            "ops@pdm: /resource ops@pdm false CustomRole"
+        );
+    }
 }

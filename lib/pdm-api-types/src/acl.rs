@@ -3,20 +3,18 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Error, format_err};
-use const_format::concatcp;
 use serde::de::{IntoDeserializer, value};
 use serde::{Deserialize, Serialize};
 
 use proxmox_access_control::types::User;
+pub use proxmox_access_control::types::{
+    ACL_PATH_FORMAT, ACL_PATH_REGEX, ACL_PATH_SCHEMA, ACL_PROPAGATE_SCHEMA, AclListItem,
+    AclUgidType,
+};
 use proxmox_auth_api::types::Authid;
 use proxmox_lang::constnamedbitmap;
-use proxmox_schema::api_types::SAFE_ID_REGEX_STR;
-use proxmox_schema::{ApiStringFormat, BooleanSchema, Schema, StringSchema, api, const_regex};
+use proxmox_schema::api;
 use proxmox_section_config::SectionConfigData;
-
-const_regex! {
-    pub ACL_PATH_REGEX = concatcp!(r"^(?:/|", r"(?:/", SAFE_ID_REGEX_STR, ")+", r")$");
-}
 
 // define Privilege bitfield
 constnamedbitmap! {
@@ -138,54 +136,6 @@ impl FromStr for Role {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::deserialize(s.into_deserializer())
     }
-}
-
-pub const ACL_PATH_FORMAT: ApiStringFormat = ApiStringFormat::Pattern(&ACL_PATH_REGEX);
-
-pub const ACL_PATH_SCHEMA: Schema = StringSchema::new("Access control path.")
-    .format(&ACL_PATH_FORMAT)
-    .min_length(1)
-    .max_length(128)
-    .schema();
-
-pub const ACL_PROPAGATE_SCHEMA: Schema =
-    BooleanSchema::new("Allow to propagate (inherit) permissions.")
-        .default(true)
-        .schema();
-
-#[api]
-/// Type of the 'ugid' property in the ACL entry list.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AclUgidType {
-    /// An entry for a user (or token).
-    User,
-    /// An entry for a group.
-    Group,
-}
-serde_plain::derive_display_from_serialize!(AclUgidType);
-serde_plain::derive_fromstr_from_deserialize!(AclUgidType);
-
-#[api(
-    properties: {
-        propagate: { schema: ACL_PROPAGATE_SCHEMA, },
-        path: { schema: ACL_PATH_SCHEMA, },
-        ugid_type: { type: AclUgidType },
-        ugid: {
-            type: String,
-            description: "User or Group ID.",
-        },
-        roleid: { type: Role }
-    }
-)]
-#[derive(Serialize, Deserialize)]
-/// ACL list entry.
-pub struct AclListItem {
-    pub path: String,
-    pub ugid: String,
-    pub ugid_type: AclUgidType,
-    pub propagate: bool,
-    pub roleid: String,
 }
 
 pub struct AccessControlConfig;

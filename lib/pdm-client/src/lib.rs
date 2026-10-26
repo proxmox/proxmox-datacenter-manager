@@ -1463,8 +1463,7 @@ impl<T: HttpApiClient> PdmClient<T> {
             .arg("exact", exact as u8)
             .maybe_arg("path", &path)
             .build();
-        let mut res = self.0.get(&query).await?.expect_json()?;
-        Ok((res.data, res.attribs.remove("digest").map(ConfigDigest)))
+        decode_acl_list(self.0.get(&query).await?)
     }
 
     pub async fn update_acl(
@@ -3030,6 +3029,13 @@ pub enum AclRecipient<'a> {
     Group(&'a str),
 }
 
+fn decode_acl_list(
+    response: proxmox_client::HttpApiResponse,
+) -> Result<(Vec<AclListItem>, Option<ConfigDigest>), Error> {
+    let mut res = response.expect_json()?;
+    Ok((res.data, res.attribs.remove("digest").map(ConfigDigest)))
+}
+
 /// Some calls return an optional configuration digest. This can be passed back to the API as-is on
 /// update calls to avoid modifying things based on outdated data.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -3066,6 +3072,21 @@ impl From<String> for ConfigDigest {
 mod tests {
     use pdm_api_types::remotes::RemoteType;
     use pdm_api_types::{RemoteUpid, TaskFilters, TaskStateType};
+
+    #[test]
+    fn acl_list_preserves_role_names_and_config_digest() {
+        let entry = serde_json::json!({"path":"/", "ugid":"user@pdm", "ugid_type":"user",
+            "propagate":true, "roleid":"CustomRole"});
+        let body = serde_json::json!({"data":[entry], "digest":"revision", "success":true});
+        let (entries, digest) = super::decode_acl_list(proxmox_client::HttpApiResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            body: serde_json::to_vec(&body).unwrap(),
+        })
+        .unwrap();
+        assert_eq!(serde_json::to_value(entries).unwrap(), body["data"]);
+        assert_eq!(digest.unwrap().0, body["digest"]);
+    }
 
     #[test]
     fn remote_task_url() {
