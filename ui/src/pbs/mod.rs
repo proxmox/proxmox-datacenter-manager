@@ -199,7 +199,7 @@ impl LoadableComponent for PbsRemoteComp {
             &["resource", &props.remote, "node", SHELL_NODE],
             PRIV_SYS_CONSOLE,
         );
-        let may_check_certificate = self.last_error.is_some()
+        let may_check_certificate = (self.last_error.is_some() || self.status_error.is_some())
             && self
                 .acl_context
                 .check_privs(&["resource", &props.remote], PRIV_RESOURCE_AUDIT);
