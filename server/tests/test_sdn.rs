@@ -1,3 +1,4 @@
+use proxmox_router::{RpcEnvironment, cli::CliEnvironment};
 use pve_api_types::{ListZonesType, SdnVnet, SdnVnetType, SdnZone};
 use server::context::ContextFactory;
 
@@ -56,6 +57,40 @@ async fn test_lists_zones() {
     assert_eq!(result[1].remote, "remote-b");
     assert_eq!(result[1].zone.zone, "bbbb");
     assert_eq!(result[1].zone.ty, ListZonesType::Simple);
+}
+
+#[tokio::test]
+async fn sdn_lists_require_audit_on_the_selected_remote() {
+    common::test_setup();
+    let acl = proxmox_access_control::acl::AclTree::from_raw(
+        "acl:0:/resource/remote-a/guest/100:guest@pdm:Auditor\n\
+         acl:0:/resource/remote-a:reader@pdm:Auditor",
+    )
+    .unwrap();
+    proxmox_access_control::acl::save_config(&acl).unwrap();
+    let factory = TestApplication::new()
+        .with_pve_remote("remote-a", Default::default(), SdnPveClient)
+        .with_pve_remote("remote-b", Default::default(), SdnPveClient);
+    let app = factory.make_pdm_application().unwrap();
+    let mut env = CliEnvironment::new();
+    env.set_auth_id(Some("none@pdm".into()));
+    common::assert_http_error!(
+        server::api::sdn::vnets::list_vnets(None, None, None, &mut env, app.clone()).await,
+        http::StatusCode::FORBIDDEN
+    );
+    for (user, name, expected) in [
+        ("guest@pdm", None, None),
+        ("reader@pdm", None, Some("remote-a")),
+        ("reader@pdm", Some("remote-b"), None),
+        ("root@pam", Some("remote-b"), Some("remote-b")),
+    ] {
+        env.set_auth_id(Some(user.into()));
+        let names = name.map(|n| [String::from(n)].into());
+        let rows = server::api::sdn::vnets::list_vnets(None, None, names, &mut env, app.clone())
+            .await
+            .unwrap();
+        assert!(rows.iter().map(|r| r.remote.as_str()).eq(expected));
+    }
 }
 
 #[tokio::test]

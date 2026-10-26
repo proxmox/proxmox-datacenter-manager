@@ -1,18 +1,12 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 
-use pdm_api_types::{
-    Authid, PRIV_RESOURCE_AUDIT,
-    remotes::{REMOTE_ID_SCHEMA, RemoteType},
-    sdn::ListController,
-};
-use proxmox_access_control::CachedUserInfo;
-use proxmox_router::{Permission, Router, RpcEnvironment, http_bail};
+use pdm_api_types::{remotes::REMOTE_ID_SCHEMA, sdn::ListController};
+use proxmox_router::{Permission, Router, RpcEnvironment};
 use proxmox_schema::api;
 use pve_api_types::ListControllersType;
 
-use crate::api::remotes::RemoteIterator;
 use crate::context::PdmApplication;
 use crate::parallel_fetcher::ParallelFetcher;
 
@@ -68,30 +62,14 @@ pub async fn list_controllers(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<ListController>, Error> {
-    let user_info = CachedUserInfo::new()?;
-
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
-    if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
-        http_bail!(FORBIDDEN, "user has no access to resources");
-    }
-
-    let mut iter = RemoteIterator::new(app.remote_config())?
-        .remote_type(RemoteType::Pve)
-        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT);
-    if let Some(ref filter) = remotes {
-        iter = iter.name_filter(filter);
-    }
+    let remotes = super::audited_pve_remotes(rpcenv, app.remote_config(), remotes.as_ref())?;
 
     let mut vnets = Vec::new();
 
     let fetcher = ParallelFetcher::new(app, (pending, running, ty));
 
     let results = fetcher
-        .do_for_all_remotes(iter.into_remotes(), async |args| {
+        .do_for_all_remotes(remotes, async |args| {
             Ok(args
                 .pdm_application()
                 .client_factory()
