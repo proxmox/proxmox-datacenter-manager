@@ -39,7 +39,9 @@ impl From<PbsDatastoresPanel> for VNode {
 #[derive(PartialEq, Clone)]
 pub enum StatusRow {
     Online(u64),
+    Error(u64),
     UnderMaintenance(u64),
+    NotMounted(u64),
     HighUsage(u64),
     Unknown(u64),
     All(u64),
@@ -71,12 +73,17 @@ impl yew::Component for PbsDatastoresPanelComponent {
             return loading_column().into();
         };
 
+        let under_maintenance = status.under_maintenance.unwrap_or_default();
+        let not_mounted = status.not_mounted.unwrap_or_default();
+        let error = status.error.unwrap_or_default();
         let data = vec![
             StatusRow::Online(status.online),
-            StatusRow::UnderMaintenance(status.under_maintenance.unwrap_or_default()),
+            StatusRow::Error(error),
+            StatusRow::UnderMaintenance(under_maintenance),
+            StatusRow::NotMounted(not_mounted),
             StatusRow::HighUsage(status.high_usage.unwrap_or_default()),
             StatusRow::Unknown(status.unknown.unwrap_or_default()),
-            StatusRow::All(status.online + status.under_maintenance.unwrap_or_default()),
+            StatusRow::All(status.online + error + under_maintenance + not_mounted),
         ];
 
         let tiles: Vec<_> = data
@@ -98,6 +105,20 @@ fn create_list_tile(
             count,
             tr!("Online"),
             Some(("online", "status")),
+        ),
+        StatusRow::Error(count) => (
+            Fa::from(Status::Error),
+            count,
+            tr!("Error"),
+            Some(("error", "status")),
+        ),
+        // most setups have no removable datastores
+        StatusRow::NotMounted(0) => return None,
+        StatusRow::NotMounted(count) => (
+            Fa::new("plug"),
+            count,
+            tr!("Not Mounted"),
+            Some(("not-mounted", "status")),
         ),
         StatusRow::HighUsage(count) => (
             Fa::from(Status::Warning),
