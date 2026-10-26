@@ -72,7 +72,8 @@ or remote. A term of the form ``category:value`` matches one property instead:
 * ``type``: the resource type, ``remote``, ``node``, ``qemu``, ``lxc``, ``storage``, ``network``
   or ``datastore``
 * ``name`` and ``id``: the name or ID
-* ``status``: the status, for example ``running``, ``stopped`` or ``online``
+* ``status``: the status, for example ``running``, ``stopped`` or ``online``. A datastore is
+  ``online``, ``under-maintenance``, ``not-mounted`` or in ``error``.
 * ``remote``: the name of the remote
 * ``remote-type``: ``pve`` or ``pbs``
 * ``node``: the Proxmox VE node a resource is on, or the name of a node itself. Resources of a
@@ -235,7 +236,11 @@ easy.
   :align: right
   :alt: A Proxmox VE remote with its shell tab open
 
-Proxmox Backup Server remotes show an overview of all their datastores on the left. If you select
-the node itself, you can see an overview of its most important metrics and a separate tab that shows
-available updates. When selecting a datastore its usage and disk I/O are shown first. A second tab
-provides a detailed view of its content by namespace.
+Proxmox Backup Server remotes show an overview of all their datastores on the left. The icon of a
+datastore shows whether it is available, in a maintenance mode, not mounted, or has an error. The
+``map`` widget of a dashboard shows a remote with a datastore that has an error as a warning. If you
+select the node itself, you can see an overview of its most important metrics and a separate tab
+that shows available updates. When selecting a datastore, its overview shows the current usage, the
+estimated time until it is full, any error, and the status of the last completed garbage collection,
+followed by graphs of its usage and disk I/O. A second tab provides a detailed view of its content
+by namespace.
