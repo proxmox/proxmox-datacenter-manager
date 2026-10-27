@@ -11,6 +11,10 @@ use pdm_api_types::{
     views::{ViewConfig, ViewConfigEntry, ViewConfigUpdater, ViewTemplate},
 };
 
+use pdm_config::views;
+
+use crate::context::PdmApplication;
+
 const VIEW_ROUTER: Router = Router::new()
     .put(&API_METHOD_UPDATE_VIEW)
     .delete(&API_METHOD_REMOVE_VIEW)
@@ -35,8 +39,11 @@ pub const ROUTER: Router = Router::new()
     },
 )]
 /// List views.
-pub fn get_views(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<ViewConfig>, Error> {
-    let (config, config_digest) = pdm_config::views::config()?;
+pub fn get_views(
+    #[state] app: PdmApplication,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<Vec<ViewConfig>, Error> {
+    let (config, config_digest) = views::config(app.product_config())?;
 
     let user_info = CachedUserInfo::new()?;
     let auth_id = rpcenv
@@ -82,12 +89,16 @@ pub fn get_views(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<ViewConfig>, Err
     },
 )]
 /// Add new view.
-pub fn add_view(mut view: ViewConfig, digest: Option<ConfigDigest>) -> Result<(), Error> {
+pub fn add_view(
+    #[state] app: PdmApplication,
+    mut view: ViewConfig,
+    digest: Option<ConfigDigest>,
+) -> Result<(), Error> {
     view.comment = view.comment.and_then(normalize_comment);
 
-    let _lock = pdm_config::views::lock_config()?;
-
-    let (mut config, config_digest) = pdm_config::views::config()?;
+    let product = app.product_config();
+    let _lock = views::lock_config(product)?;
+    let (mut config, config_digest) = views::config(product)?;
 
     config_digest.detect_modification(digest.as_ref())?;
 
@@ -108,9 +119,7 @@ pub fn add_view(mut view: ViewConfig, digest: Option<ConfigDigest>) -> Result<()
         param_bail!("id", "view '{}' already exists.", id)
     }
 
-    pdm_config::views::save_config(&config)?;
-
-    Ok(())
+    views::save_config(product, &config)
 }
 
 /// Trim a comment, an empty one is no comment.
@@ -167,6 +176,7 @@ pub enum DeletableProperty {
 )]
 /// Update View.
 pub fn update_view(
+    #[state] app: PdmApplication,
     id: String,
     view: ViewConfigUpdater,
     delete: Option<Vec<DeletableProperty>>,
@@ -201,9 +211,9 @@ pub fn update_view(
         CachedUserInfo::new()?.check_privs(&auth_id, &["view"], PRIV_RESOURCE_MODIFY, false)?;
     }
 
-    let _lock = pdm_config::views::lock_config()?;
-
-    let (mut config, config_digest) = pdm_config::views::config()?;
+    let product = app.product_config();
+    let _lock = views::lock_config(product)?;
+    let (mut config, config_digest) = views::config(product)?;
 
     config_digest.detect_modification(digest.as_ref())?;
 
@@ -255,9 +265,7 @@ pub fn update_view(
         conf.layout = layout;
     }
 
-    pdm_config::views::save_config(&config)?;
-
-    Ok(())
+    views::save_config(product, &config)
 }
 
 #[api(
@@ -278,10 +286,14 @@ pub fn update_view(
     },
 )]
 /// Delete the view with the given id.
-pub fn remove_view(id: String, digest: Option<ConfigDigest>) -> Result<(), Error> {
-    let _lock = pdm_config::views::lock_config()?;
-
-    let (mut config, config_digest) = pdm_config::views::config()?;
+pub fn remove_view(
+    #[state] app: PdmApplication,
+    id: String,
+    digest: Option<ConfigDigest>,
+) -> Result<(), Error> {
+    let product = app.product_config();
+    let _lock = views::lock_config(product)?;
+    let (mut config, config_digest) = views::config(product)?;
 
     config_digest.detect_modification(digest.as_ref())?;
 
@@ -294,9 +306,7 @@ pub fn remove_view(id: String, digest: Option<ConfigDigest>) -> Result<(), Error
     // instead of releasing the ID while entries for it remain.
     crate::acl::remove_acl_subtree(&format!("/view/{id}"))?;
 
-    pdm_config::views::save_config(&config)?;
-
-    Ok(())
+    views::save_config(product, &config)
 }
 
 #[api(
@@ -313,8 +323,12 @@ pub fn remove_view(id: String, digest: Option<ConfigDigest>) -> Result<(), Error
     returns: { type: ViewConfig },
 )]
 /// Get the config of a single view.
-pub fn read_view(id: String, rpcenv: &mut dyn RpcEnvironment) -> Result<ViewConfig, Error> {
-    let (config, config_digest) = pdm_config::views::config()?;
+pub fn read_view(
+    #[state] app: PdmApplication,
+    id: String,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<ViewConfig, Error> {
+    let (config, config_digest) = views::config(app.product_config())?;
 
     let view = config
         .get(&id)

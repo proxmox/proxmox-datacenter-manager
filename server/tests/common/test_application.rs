@@ -302,6 +302,8 @@ impl SubscriptionKeyConfig for TestSubscriptionKeyConfig {
     }
 }
 
+// Each test binary compiles this module, and not every one fakes a PVE client.
+#[allow(unused_macros)]
 macro_rules! test_pve_client {
     ($ty:ident { $($overrides:tt)* }) => {
 
@@ -347,4 +349,5 @@ macro_rules! test_pve_client {
     };
 }
 
+#[allow(unused_imports)]
 pub(crate) use test_pve_client;

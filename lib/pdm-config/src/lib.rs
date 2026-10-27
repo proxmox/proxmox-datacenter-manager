@@ -8,6 +8,7 @@ pub mod certificate_config;
 pub mod domains;
 pub mod node;
 pub mod remotes;
+mod section_file;
 pub mod setup;
 pub mod subscriptions;
 pub mod views;

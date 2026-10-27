@@ -1,33 +1,27 @@
 use anyhow::Error;
 
-use proxmox_product_config::{ApiLockGuard, open_api_lockfile, replace_config};
-use proxmox_section_config::typed::{ApiSectionDataEntry, SectionConfigData};
+use proxmox_product_config::{ApiLockGuard, ProductConfig};
+use proxmox_section_config::typed::SectionConfigData;
 
 use pdm_api_types::{ConfigDigest, views::ViewConfigEntry};
 
-use pdm_buildcfg::configdir;
+use crate::section_file;
 
-const VIEW_CFG_FILENAME: &str = configdir!("/views.cfg");
-const VIEW_FILTER_CFG_LOCKFILE: &str = configdir!("/.views.lock");
+const FILENAME: &str = "views.cfg";
 
-/// Get the `views.cfg` config file contents.
-pub fn config() -> Result<(SectionConfigData<ViewConfigEntry>, ConfigDigest), Error> {
-    let content =
-        proxmox_sys::fs::file_read_optional_string(VIEW_CFG_FILENAME)?.unwrap_or_default();
-
-    let digest = openssl::sha::sha256(content.as_bytes());
-
-    let data = ViewConfigEntry::parse_section_config(VIEW_CFG_FILENAME, &content)?;
-    Ok((data, digest.into()))
+pub fn config(
+    product: &ProductConfig,
+) -> Result<(SectionConfigData<ViewConfigEntry>, ConfigDigest), Error> {
+    section_file::read(product, FILENAME)
 }
 
-/// Get exclusive lock
-pub fn lock_config() -> Result<ApiLockGuard, Error> {
-    open_api_lockfile(VIEW_FILTER_CFG_LOCKFILE, None, true)
+pub fn lock_config(product: &ProductConfig) -> Result<ApiLockGuard, Error> {
+    section_file::lock(product, ".views.lock")
 }
 
-pub fn save_config(config: &SectionConfigData<ViewConfigEntry>) -> Result<(), Error> {
-    let raw = ViewConfigEntry::write_section_config(VIEW_CFG_FILENAME, config)?;
-    replace_config(VIEW_CFG_FILENAME, raw.as_bytes())?;
-    Ok(())
+pub fn save_config(
+    product: &ProductConfig,
+    config: &SectionConfigData<ViewConfigEntry>,
+) -> Result<(), Error> {
+    section_file::write(product, FILENAME, config)
 }
