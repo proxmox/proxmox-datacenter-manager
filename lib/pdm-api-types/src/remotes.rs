@@ -73,6 +73,12 @@ serde_plain::derive_fromstr_from_deserialize!(RemoteType);
 /// wizard shows the remaining time and lets the user cancel earlier.
 pub const REMOTE_ONBOARDING_TIMEOUT_SECS: u64 = 180;
 
+/// The name of an API token to create on a remote when adding it.
+pub const CREATE_TOKEN_SCHEMA: Schema = crate::PROXMOX_TOKEN_NAME_SCHEMA
+    .unwrap_string_schema_cloned()
+    .description("If given, create this token on the remote and use it.")
+    .schema();
+
 #[api(
     properties: {
         "id": { schema: REMOTE_ID_SCHEMA },

@@ -5,11 +5,12 @@ use proxmox_router::cli::{
     format_and_print_result_full,
 };
 use proxmox_schema::property_string::PropertyString;
-use proxmox_schema::{ApiType, ReturnType, Schema, api, property_string};
+use proxmox_schema::{ApiType, ReturnType, api, property_string};
 
 use pdm_api_types::CERT_FINGERPRINT_SHA256_SCHEMA;
 use pdm_api_types::remotes::{
-    NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater, TlsProbeOutcome,
+    CREATE_TOKEN_SCHEMA, NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater,
+    TlsProbeOutcome,
 };
 
 use crate::{client, env};
@@ -76,11 +77,6 @@ async fn list_remotes() -> Result<(), Error> {
     }
     Ok(())
 }
-
-const CREATE_TOKEN_SCHEMA: Schema = pdm_api_types::PROXMOX_TOKEN_NAME_SCHEMA
-    .unwrap_string_schema_cloned()
-    .description("If given, create this token on the remote and use it.")
-    .schema();
 
 // FIXME: Support `OneOf` in schema so we can just use the `Remote` enum api schema here as input.
 #[api(

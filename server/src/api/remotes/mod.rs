@@ -14,7 +14,6 @@ use proxmox_router::{
 };
 use proxmox_rrd_api_types::RrdMode;
 use proxmox_rrd_api_types::RrdTimeframe;
-use proxmox_schema::Schema;
 use proxmox_schema::{api, param_bail};
 use proxmox_section_config::typed::SectionConfigData;
 use proxmox_sortable_macro::sortable;
@@ -22,7 +21,7 @@ use proxmox_time::{epoch_i64, epoch_to_rfc2822};
 
 use pbs_api_types::{Tokenname, Userid};
 use pdm_api_types::remotes::{
-    REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater, TlsProbeOutcome,
+    CREATE_TOKEN_SCHEMA, REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater, TlsProbeOutcome,
 };
 use pdm_api_types::rrddata::RemoteDatapoint;
 use pdm_api_types::{Authid, ConfigDigest, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
@@ -273,11 +272,6 @@ pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Erro
         })
         .collect())
 }
-
-const CREATE_TOKEN_SCHEMA: Schema = pdm_api_types::PROXMOX_TOKEN_NAME_SCHEMA
-    .unwrap_string_schema_cloned()
-    .description("If given, create this token on the remote and use it.")
-    .schema();
 
 // FIXME: need to have a type spanning all remote types here... SOMEHOW... (eg. oneOf support)
 #[api(
