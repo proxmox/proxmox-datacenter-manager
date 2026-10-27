@@ -160,12 +160,12 @@ impl<T: HttpApiClient> PdmClient<T> {
         &self,
         remote: &str,
         updater: &pdm_api_types::remotes::RemoteUpdater,
-        delete: &[String],
+        delete: &[pdm_api_types::remotes::DeletableRemoteProperty],
     ) -> Result<(), Error> {
         let path = format!("/api2/extjs/remotes/remote/{remote}");
         let mut request = request_params(updater)?;
         if !delete.is_empty() {
-            request["delete"] = delete.into();
+            request["delete"] = request_params(&delete)?;
         }
         self.0.put(&path, &request).await?.nodata()?;
         Ok(())

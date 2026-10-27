@@ -136,6 +136,15 @@ pub struct Remote {
     pub web_url: Option<Uri>,
 }
 
+#[api]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+/// A property of a remote that can be deleted.
+pub enum DeletableRemoteProperty {
+    /// Delete the web-url property.
+    WebUrl,
+}
+
 impl ApiSectionDataEntry for Remote {
     const INTERNALLY_TAGGED: Option<&'static str> = Some("type");
     const SECION_CONFIG_USES_TYPE_KEY: bool = true;

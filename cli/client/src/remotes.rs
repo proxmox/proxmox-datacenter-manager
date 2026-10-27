@@ -9,8 +9,8 @@ use proxmox_schema::{ApiType, ReturnType, api, property_string};
 
 use pdm_api_types::CERT_FINGERPRINT_SHA256_SCHEMA;
 use pdm_api_types::remotes::{
-    CREATE_TOKEN_SCHEMA, NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater,
-    TlsProbeOutcome,
+    CREATE_TOKEN_SCHEMA, DeletableRemoteProperty, NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType,
+    RemoteUpdater, TlsProbeOutcome,
 };
 
 use crate::{client, env};
@@ -111,12 +111,11 @@ async fn add_remote(entry: Remote, create_token: Option<String>) -> Result<(), E
                 type: RemoteUpdater,
             },
             delete: {
-                description: "List of properties to clear, e.g. 'group' or 'web-url'.",
+                description: "List of properties to delete.",
                 type: Array,
                 optional: true,
                 items: {
-                    type: String,
-                    description: "Property name.",
+                    type: DeletableRemoteProperty,
                 },
             },
         }
@@ -126,7 +125,7 @@ async fn add_remote(entry: Remote, create_token: Option<String>) -> Result<(), E
 async fn update_remote(
     id: String,
     updater: RemoteUpdater,
-    delete: Option<Vec<String>>,
+    delete: Option<Vec<DeletableRemoteProperty>>,
 ) -> Result<(), Error> {
     client()?
         .update_remote(&id, &updater, delete.as_deref().unwrap_or(&[]))

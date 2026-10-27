@@ -5,7 +5,6 @@ use std::future::Future;
 
 use anyhow::{Context, Error, bail, format_err};
 use pdm_config::remotes::RemoteConfig;
-use serde::{Deserialize, Serialize};
 
 use proxmox_access_control::CachedUserInfo;
 use proxmox_product_config::ApiLockGuard;
@@ -21,7 +20,8 @@ use proxmox_time::{epoch_i64, epoch_to_rfc2822};
 
 use pbs_api_types::{Tokenname, Userid};
 use pdm_api_types::remotes::{
-    CREATE_TOKEN_SCHEMA, REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater, TlsProbeOutcome,
+    CREATE_TOKEN_SCHEMA, DeletableRemoteProperty, REMOTE_ID_SCHEMA, Remote, RemoteType,
+    RemoteUpdater, TlsProbeOutcome,
 };
 use pdm_api_types::rrddata::RemoteDatapoint;
 use pdm_api_types::{Authid, ConfigDigest, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
@@ -657,15 +657,6 @@ async fn delete_remote_token(remote: &Remote) -> Result<(), Error> {
     }
 }
 
-#[api()]
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-/// Deletable property name
-pub enum DeletableProperty {
-    /// Delete the web-url property.
-    WebUrl,
-}
-
 // FIXME: Support `OneOf` in schema so we can use a derived Updater for all product types?
 // Otherwise we need to have a custom updater struct that covers all product remotes.
 #[api(
@@ -681,7 +672,7 @@ pub enum DeletableProperty {
                 type: Array,
                 optional: true,
                 items: {
-                    type: DeletableProperty,
+                    type: DeletableRemoteProperty,
                 }
             },
             digest: {
@@ -698,7 +689,7 @@ pub enum DeletableProperty {
 pub fn update_remote(
     id: String,
     updater: RemoteUpdater,
-    delete: Option<Vec<DeletableProperty>>,
+    delete: Option<Vec<DeletableRemoteProperty>>,
     digest: Option<ConfigDigest>,
 ) -> Result<(), Error> {
     if let Some(authid) = &updater.authid {
@@ -719,7 +710,7 @@ pub fn update_remote(
     if let Some(delete) = delete {
         for delete_prop in delete {
             match delete_prop {
-                DeletableProperty::WebUrl => {
+                DeletableRemoteProperty::WebUrl => {
                     entry.web_url = None;
                 }
             }
