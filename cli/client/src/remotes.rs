@@ -39,7 +39,7 @@ pub fn cli() -> CommandLineInterface {
         )
         .insert(
             "set-fingerprint",
-            CliCommand::new(&API_METHOD_SET_FINGERPRINT).arg_param(&["id", "node"]),
+            CliCommand::new(&API_METHOD_SET_FINGERPRINT).arg_param(&["id", "node", "fingerprint"]),
         )
         .into()
 }
