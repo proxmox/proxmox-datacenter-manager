@@ -184,6 +184,12 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(())
     }
 
+    /// Get the configuration of a remote, without its token secret.
+    pub async fn remote_config(&self, remote: &str) -> Result<Remote, Error> {
+        let path = format!("/api2/extjs/remotes/remote/{remote}/config");
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
     pub async fn remote_version(
         &self,
         remote: &str,
