@@ -107,6 +107,7 @@ pub mod auto_installer;
 pub mod ceph;
 
 pub mod firewall;
+pub mod folders;
 
 pub mod remotes;
 

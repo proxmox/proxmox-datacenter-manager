@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Error;
+use pdm_api_types::folders::{Folder, FolderEntry};
 use pdm_api_types::{ConfigDigest, views::ViewConfig};
+use pdm_config::folders::{self, FolderTree};
 use proxmox_product_config::{ApiLockGuard, ProductConfig};
 use server::context::ContextFactory;
 
@@ -25,6 +27,45 @@ fn check_file_owner(path: &Path, product: &ProductConfig) -> Result<(), Error> {
     assert_eq!(stat.mode() & 0o777, 0o640);
     assert_eq!(stat.uid(), product.api_user().uid.as_raw());
     assert_eq!(stat.gid(), product.api_user().gid.as_raw());
+    Ok(())
+}
+
+#[tokio::test]
+async fn folder_storage_validates_manual_edits() -> Result<(), Error> {
+    common::test_setup();
+    let factory = common::TestApplication::new();
+    let app = factory.make_pdm_application()?;
+    let product = app.product_config();
+    let path = product.config_dir().join("folders.cfg");
+    let (tree, digest) = folders::config(product)?;
+    assert!(tree.entries().is_empty());
+    assert_eq!(digest, ConfigDigest::from_slice([]));
+    check_lock(
+        &product.config_dir().join(".folders.lock"),
+        folders::lock_config(product)?,
+    )?;
+
+    let mut entries = tree.into_entries();
+    for folder in ["west", "west/vienna"] {
+        let entry = Folder {
+            path: folder.into(),
+            comment: Some(format!("{folder} site")),
+        };
+        entries.insert(folder, FolderEntry::Folder(entry));
+    }
+    folders::save_config(product, &FolderTree::try_from(entries)?)?;
+    assert!(
+        fs::read_to_string(&path)?.contains("folder: west/vienna\n\tcomment west/vienna site\n")
+    );
+    let (tree, digest) = folders::config(product)?;
+    assert_eq!(
+        tree.get("west/vienna").unwrap().comment.as_deref(),
+        Some("west/vienna site")
+    );
+    check_file_owner(&path, product)?;
+    assert_eq!(digest, ConfigDigest::from_slice(fs::read(&path)?));
+    fs::write(&path, "folder: west/vienna\n")?;
+    assert!(folders::config(product).is_err());
     Ok(())
 }
 
