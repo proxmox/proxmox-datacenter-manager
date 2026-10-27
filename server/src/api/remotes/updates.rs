@@ -244,6 +244,7 @@ async fn apt_update_changelogs(
             },
         },
     },
+    returns: { type: APTRepositoriesResult },
     access: {
         permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}", "system"], PRIV_RESOURCE_AUDIT, false),
     },

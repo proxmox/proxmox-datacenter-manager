@@ -279,6 +279,10 @@ pub async fn cluster_status(
             },
         },
     },
+    returns: {
+        type: Integer,
+        description: "The next free VMID.",
+    },
     access: {
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
     },
@@ -688,6 +692,7 @@ pub async fn get_options(remote: String) -> Result<serde_json::Value, Error> {
             remote: { schema: REMOTE_ID_SCHEMA },
         },
     },
+    returns: { type: RemoteUpdateSummary },
     access: {
         // correct permission?
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
