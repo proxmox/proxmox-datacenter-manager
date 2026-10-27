@@ -388,11 +388,12 @@ struct GuestListOutput<T> {
 )]
 /// List the QEMU VMs of a cluster.
 async fn list_qemu(remote: Vec<String>, node: Option<String>) -> Result<(), Error> {
+    let client = client()?;
     let remote_count = remote.len();
     let output_format = env().format_args.output_format;
     if output_format == OutputFormat::Text {
         for remote in remote {
-            let mut entries = client()?.pve_list_qemu(&remote, node.as_deref()).await?;
+            let mut entries = client.pve_list_qemu(&remote, node.as_deref()).await?;
 
             let padding = if remote_count != 1 {
                 println!("{remote}:");
@@ -420,7 +421,7 @@ async fn list_qemu(remote: Vec<String>, node: Option<String>) -> Result<(), Erro
         let mut list = Vec::new();
 
         for remote in remote {
-            let entries = client()?.pve_list_qemu(&remote, node.as_deref()).await?;
+            let entries = client.pve_list_qemu(&remote, node.as_deref()).await?;
 
             if remote_count == 1 {
                 format_and_print_result(&entries, &output_format.to_string());
@@ -791,12 +792,13 @@ async fn get_qemu_rrd_data(
 )]
 /// List the LXC containers of a cluster.
 async fn list_lxc(remote: Vec<String>, node: Option<String>) -> Result<(), Error> {
+    let client = client()?;
     let remote_count = remote.len();
 
     let output_format = env().format_args.output_format;
     if output_format == OutputFormat::Text {
         for remote in remote {
-            let mut entries = client()?.pve_list_lxc(&remote, node.as_deref()).await?;
+            let mut entries = client.pve_list_lxc(&remote, node.as_deref()).await?;
             let padding = if remote_count != 1 {
                 println!("{remote}:");
                 "  "
@@ -822,7 +824,7 @@ async fn list_lxc(remote: Vec<String>, node: Option<String>) -> Result<(), Error
     } else {
         let mut list = Vec::new();
         for remote in remote {
-            let entries = client()?.pve_list_lxc(&remote, node.as_deref()).await?;
+            let entries = client.pve_list_lxc(&remote, node.as_deref()).await?;
 
             if remote_count == 1 {
                 format_and_print_result(&entries, &output_format.to_string());
