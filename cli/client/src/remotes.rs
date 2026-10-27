@@ -224,12 +224,7 @@ async fn set_fingerprint(
     fingerprint: Option<String>,
 ) -> Result<(), Error> {
     let client = client()?;
-    let remote = client
-        .list_remotes()
-        .await?
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| anyhow::format_err!("no such remote '{id}'"))?;
+    let remote = client.remote_config(&id).await?;
 
     let mut found = false;
     let nodes: Vec<PropertyString<NodeUrl>> = remote
