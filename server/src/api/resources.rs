@@ -1068,20 +1068,19 @@ async fn fetch_remote_subscription_info(
         RemoteType::Pbs => {
             let client = app.client_factory().make_pbs_client(remote)?;
 
-            let info = client.get_subscription().await.ok().map(|info| {
-                let level = SubscriptionLevel::from_key(info.key.as_deref());
-                NodeSubscriptionInfo {
-                    status: info.status,
-                    sockets: None,
-                    key: info.key,
-                    level,
-                    serverid: info.serverid,
-                    check_time: info.checktime,
-                    next_due_date: info.nextduedate,
-                }
-            });
+            let info = client.get_subscription().await?;
+            let level = SubscriptionLevel::from_key(info.key.as_deref());
+            let info = NodeSubscriptionInfo {
+                status: info.status,
+                sockets: None,
+                key: info.key,
+                level,
+                serverid: info.serverid,
+                check_time: info.checktime,
+                next_due_date: info.nextduedate,
+            };
 
-            list.insert("localhost".to_string(), info);
+            list.insert("localhost".to_string(), Some(info));
         }
     };
 
