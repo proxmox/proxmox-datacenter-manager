@@ -8,6 +8,7 @@ use pdm_config::remotes::RemoteConfig;
 use serde::{Deserialize, Serialize};
 
 use proxmox_access_control::CachedUserInfo;
+use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err, list_subdirs_api_method,
 };
@@ -315,7 +316,7 @@ pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Resu
 
     // Token creation is a network round trip, so keep the global config lock out of that window
     // and only serialize mutations of this one remote for its duration.
-    let _remote_lock = pdm_config::remotes::lock_remote(&entry.id)?;
+    let _remote_lock = lock_remote_async(&entry.id).await?;
 
     {
         let _lock = pdm_config::remotes::lock_config()?;
@@ -372,6 +373,13 @@ pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Resu
     }
 
     Ok(())
+}
+
+/// Lock mutations of one remote on a blocking thread. Another mutation can hold the lock while it
+/// waits for the remote, and waiting for the lock must not stall a thread of the async runtime.
+async fn lock_remote_async(id: &str) -> Result<ApiLockGuard, Error> {
+    let id = id.to_string();
+    tokio::task::spawn_blocking(move || pdm_config::remotes::lock_remote(&id)).await?
 }
 
 /// Insert a new remote, holding the global config lock only for the load and save.
@@ -801,7 +809,7 @@ pub async fn probe_remote_certificate(id: String, node: String) -> Result<TlsPro
 )]
 /// Remove a remote that this instance is managing.
 pub async fn remove_remote(id: String, delete_token: bool) -> Result<(), Error> {
-    let _remote_lock = pdm_config::remotes::lock_remote(&id)?;
+    let _remote_lock = lock_remote_async(&id).await?;
 
     if delete_token {
         let remote = {
