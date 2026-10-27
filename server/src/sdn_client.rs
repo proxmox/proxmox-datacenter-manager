@@ -213,7 +213,7 @@ impl<C> LockedSdnClients<C> {
                         if let Err(error) = client.release(false).await {
                             proxmox_log::error!(
                                 "could not release lock for remote {}: {}",
-                                remote.id,
+                                ctx.remote_id,
                                 crate::remote_error::describe(&error)
                             )
                         }
