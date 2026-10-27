@@ -743,7 +743,7 @@ pub async fn lxc_remote_migrate(
         timeout,
         allow_new_uid: None,
     };
-    log::info!("migrating vm {vmid} of node {node:?}");
+    log::info!("migrating ct {vmid} of node {node:?}");
     let upid = source_conn.remote_migrate_lxc(&node, vmid, params).await?;
 
     new_remote_upid(source, upid).await
