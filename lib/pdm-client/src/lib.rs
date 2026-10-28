@@ -469,13 +469,21 @@ impl<T: HttpApiClient> PdmClient<T> {
     }
 
     /// List the tasks of all remotes, or of a single remote, from the remote task cache.
+    ///
+    /// With `node`, only the tasks that ran on a node with that name are listed, with `vmid` only
+    /// the tasks of the guest with that ID, which requires `remote`.
     pub async fn list_remote_tasks(
         &self,
         filters: &TaskFilters,
         remote: Option<&str>,
+        node: Option<&str>,
+        vmid: Option<u32>,
         view: Option<&str>,
     ) -> Result<Vec<TaskListItem>, Error> {
-        let path = remote_task_query("/api2/extjs/remotes/tasks/list", filters, remote, view);
+        let path = remote_task_query("/api2/extjs/remotes/tasks/list", filters, remote, view)
+            .maybe_arg("node", &node)
+            .maybe_arg("vmid", &vmid)
+            .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
@@ -491,7 +499,8 @@ impl<T: HttpApiClient> PdmClient<T> {
             filters,
             remote,
             view,
-        );
+        )
+        .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
@@ -2388,7 +2397,7 @@ fn remote_task_query(
     filters: &TaskFilters,
     remote: Option<&str>,
     view: Option<&str>,
-) -> String {
+) -> ApiPathBuilder {
     let mut builder = ApiPathBuilder::new(path)
         .arg("start", filters.start)
         .arg("limit", filters.limit)
@@ -2405,7 +2414,7 @@ fn remote_task_query(
         builder = builder.arg("statusfilter", state);
     }
 
-    builder.build()
+    builder
 }
 
 /// Builder for migration parameters.
@@ -2799,7 +2808,7 @@ mod tests {
         };
 
         assert_eq!(
-            super::remote_task_query("/tasks", &filters, Some("pve-1"), None),
+            super::remote_task_query("/tasks", &filters, Some("pve-1"), None).build(),
             "/tasks?start=0&limit=0&errors=false&running=true&userfilter=root%40pam\
                 &since=1700000000&remote=pve%2D1&statusfilter=warning&statusfilter=error",
         );

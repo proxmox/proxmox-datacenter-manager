@@ -100,7 +100,7 @@ async fn list_tasks(
     filters: TaskFilters,
 ) -> Result<(), Error> {
     let tasks = client()?
-        .list_remote_tasks(&filters, remote.as_deref(), view.as_deref())
+        .list_remote_tasks(&filters, remote.as_deref(), None, None, view.as_deref())
         .await?;
     print_task_list(tasks, &NODE_TASKS_LIST_TASKS_RETURN_TYPE)
 }
