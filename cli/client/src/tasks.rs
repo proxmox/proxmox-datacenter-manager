@@ -17,8 +17,8 @@ use proxmox_schema::{ApiType, ReturnType, Schema, StringSchema, api};
 
 use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use pdm_api_types::{
-    NODE_TASKS_LIST_TASKS_RETURN_TYPE, RemoteUpid, TaskFilters, TaskStateType, VIEW_ID_SCHEMA,
-    strip_rfc3339_prefix,
+    NODE_SCHEMA, NODE_TASKS_LIST_TASKS_RETURN_TYPE, REMOTE_TASK_VMID_SCHEMA, RemoteUpid,
+    TaskFilters, TaskStateType, VIEW_ID_SCHEMA, strip_rfc3339_prefix,
 };
 use pdm_client::PdmClient;
 use pdm_client::types::TaskLogLine;
@@ -79,6 +79,14 @@ pub fn remote_cli(list: CliCommand) -> CommandLineInterface {
                 schema: REMOTE_ID_SCHEMA,
                 optional: true,
             },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: {
+                schema: REMOTE_TASK_VMID_SCHEMA,
+                optional: true,
+            },
             view: {
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
@@ -93,14 +101,27 @@ pub fn remote_cli(list: CliCommand) -> CommandLineInterface {
 /// List the tasks of all remotes.
 ///
 /// The list comes from the remote task cache. Tasks not started through the Proxmox Datacenter
-/// Manager show up once the cache is refreshed, which happens every ten minutes.
+/// Manager show up once the cache is refreshed, which happens every ten minutes. With `--node`,
+/// only the tasks that ran on a node with that name are listed, with `--vmid` and `--remote` only
+/// the tasks of the guest with that ID.
 async fn list_tasks(
     remote: Option<String>,
+    node: Option<String>,
+    vmid: Option<u32>,
     view: Option<String>,
     filters: TaskFilters,
 ) -> Result<(), Error> {
+    if vmid.is_some() && remote.is_none() {
+        bail!("--vmid requires --remote, as guest IDs are unique only within a remote");
+    }
     let tasks = client()?
-        .list_remote_tasks(&filters, remote.as_deref(), None, None, view.as_deref())
+        .list_remote_tasks(
+            &filters,
+            remote.as_deref(),
+            node.as_deref(),
+            vmid,
+            view.as_deref(),
+        )
         .await?;
     print_task_list(tasks, &NODE_TASKS_LIST_TASKS_RETURN_TYPE)
 }
