@@ -1,20 +1,21 @@
 use std::collections::HashMap;
 
-use anyhow::{Context, Error};
+use anyhow::{Context, Error, format_err};
 
 use pdm_api_types::{
-    Authid, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid, TaskCount, TaskFilters,
-    TaskListItem, TaskStateType, TaskStatistics, UPID, VIEW_ID_SCHEMA, remotes::REMOTE_ID_SCHEMA,
+    Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, REMOTE_TASK_VMID_SCHEMA,
+    RemoteUpid, TaskCount, TaskFilters, TaskListItem, TaskStateType, TaskStatistics, UPID,
+    VIEW_ID_SCHEMA, remotes::REMOTE_ID_SCHEMA,
 };
 use proxmox_access_control::CachedUserInfo;
 use proxmox_rest_server::WorkerTask;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err, list_subdirs_api_method,
 };
-use proxmox_schema::api;
+use proxmox_schema::{api, param_bail};
 use proxmox_sortable_macro::sortable;
 
-use crate::remote_tasks;
+use crate::remote_tasks::{self, TaskScope};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -48,6 +49,14 @@ const SUBDIRS: SubdirMap = &sorted!([
                 schema: REMOTE_ID_SCHEMA,
                 optional: true,
             },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: {
+                schema: REMOTE_TASK_VMID_SCHEMA,
+                optional: true,
+            },
             view: {
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
@@ -64,12 +73,25 @@ const SUBDIRS: SubdirMap = &sorted!([
     },
 )]
 /// Get the list of tasks for all remotes.
+///
+/// With `node`, only the tasks that ran on a node with this name are listed. With `vmid` and a
+/// remote, only the tasks of the guest with this ID are listed, that is, the Proxmox VE tasks with
+/// the guest ID as their ID, like the task history of a guest in Proxmox VE.
 async fn list_tasks(
     filters: TaskFilters,
     remote: Option<String>,
+    node: Option<String>,
+    vmid: Option<u32>,
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<TaskListItem>, Error> {
+    if vmid.is_some() && remote.is_none() {
+        param_bail!(
+            "vmid",
+            format_err!("requires a remote, as guest IDs are unique only within a remote")
+        );
+    }
+
     let auth_id = rpcenv
         .get_auth_id()
         .context("no authid available")?
@@ -91,7 +113,8 @@ async fn list_tasks(
             .is_ok()
     };
 
-    let tasks = remote_tasks::get_tasks(filters, remote, check_privs, view).await?;
+    let scope = TaskScope { node, vmid };
+    let tasks = remote_tasks::get_tasks(filters, remote, scope, check_privs, view).await?;
 
     Ok(tasks)
 }
@@ -147,7 +170,8 @@ async fn task_statistics(
             .is_ok()
     };
 
-    let tasks = remote_tasks::get_tasks(filters, remote, check_privs, view).await?;
+    let tasks =
+        remote_tasks::get_tasks(filters, remote, TaskScope::default(), check_privs, view).await?;
 
     let mut by_type: HashMap<String, TaskCount> = HashMap::new();
     let mut by_remote: HashMap<String, TaskCount> = HashMap::new();

@@ -24,11 +24,35 @@ pub const ROTATE_AFTER: u64 = 24 * 3600;
 /// Number of uncompressed archive files. These will be be the most recent ones.
 const NUMBER_OF_UNCOMPRESSED_FILES: u32 = 2;
 
+/// Limits a task list to the tasks of a node or of a guest.
+#[derive(Default)]
+pub struct TaskScope {
+    /// Only the tasks that ran on this node.
+    pub node: Option<String>,
+    /// Only the tasks of this guest, that is, the Proxmox VE tasks with the guest ID as their
+    /// worker ID, as Proxmox VE selects the task history of a guest.
+    pub vmid: Option<u32>,
+}
+
+impl TaskScope {
+    fn includes(&self, upid: &NativeUpid) -> bool {
+        let guest_id = match upid {
+            NativeUpid::PveUpid(upid) => upid.worker_id.as_deref(),
+            NativeUpid::PbsUpid(_) => None,
+        };
+        self.node.as_deref().is_none_or(|node| node == upid.node())
+            && self
+                .vmid
+                .is_none_or(|vmid| guest_id == Some(vmid.to_string().as_str()))
+    }
+}
+
 /// Get tasks for all remotes
 // FIXME: filter for privileges
 pub async fn get_tasks(
     filters: TaskFilters,
     remote_filter: Option<String>,
+    scope: TaskScope,
     check_privs: impl Fn(&str) -> bool + Send + 'static,
     view: Option<String>,
 ) -> Result<Vec<TaskListItem>, Error> {
@@ -58,6 +82,7 @@ pub async fn get_tasks(
                 }
 
                 match task.upid.native_upid() {
+                    Ok(upid) if !scope.includes(&upid) => None,
                     Ok(NativeUpid::PveUpid(pve_upid)) => {
                         if let Some(view) = &view {
                             if !view.is_node_included(task.upid.remote(), &pve_upid.node) {
@@ -257,4 +282,43 @@ pub fn get_cache() -> &'static TaskCache {
 pub fn history_days() -> Result<u32, Error> {
     let (config, _) = pdm_config::node::config()?;
     Ok(config.remote_task_max_days())
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::NativeUpid;
+
+    use super::TaskScope;
+
+    #[test]
+    fn task_scope() {
+        let pve = |upid: &str| NativeUpid::PveUpid(upid.parse().unwrap());
+        let guest_task = pve("UPID:node1:0000A1B2:0000C3D4:6900B2C0:qmstart:100:root@pam:");
+        let other_guest_task = pve("UPID:node1:0000A1B2:0000C3D4:6900B2C0:qmstart:1000:root@pam:");
+        let node_task = pve("UPID:node2:0000A1B2:0000C3D4:6900B2C0:aptupdate::root@pam:");
+        // a datastore named like a guest ID
+        let pbs_task = NativeUpid::PbsUpid(
+            "UPID:node1:00000A6E:00002B7A:00000002:6900B2C0:garbage_collection:100:root@pam:"
+                .parse()
+                .unwrap(),
+        );
+
+        let scope = |node: Option<&str>, vmid| TaskScope {
+            node: node.map(String::from),
+            vmid,
+        };
+        for (scope, expected) in [
+            (scope(None, None), [true, true, true, true]),
+            (scope(Some("node1"), None), [true, true, false, true]),
+            (scope(None, Some(100)), [true, false, false, false]),
+            (
+                scope(Some("node2"), Some(100)),
+                [false, false, false, false],
+            ),
+        ] {
+            let included = [&guest_task, &other_guest_task, &node_task, &pbs_task]
+                .map(|upid| scope.includes(upid));
+            assert_eq!(included, expected, "{:?} {:?}", scope.node, scope.vmid);
+        }
+    }
 }

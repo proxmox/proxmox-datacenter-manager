@@ -618,6 +618,14 @@ impl Default for TaskFilters {
     }
 }
 
+/// The guest filter of the remote task list.
+pub const REMOTE_TASK_VMID_SCHEMA: Schema = IntegerSchema::new(
+    "Only list the tasks of the guest with this ID. Requires a remote, as guest IDs are unique \
+    only within a remote.",
+)
+.minimum(1)
+.schema();
+
 pub const TASKLOG_START_PARAM_SCHEMA: Schema =
     proxmox_schema::IntegerSchema::new("Start at this line when reading the tasklog")
         .minimum(0)
