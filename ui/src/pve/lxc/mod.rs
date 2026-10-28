@@ -18,6 +18,7 @@ use pdm_api_types::resource::PveLxcResource;
 
 use crate::pve::utils::{render_console, render_lxc_name};
 use crate::pve::{GuestInfo, GuestType};
+use crate::remotes::RemoteTaskList;
 use crate::renderer::render_title_row;
 use crate::widget::SnapshotWindow;
 
@@ -162,6 +163,22 @@ impl yew::Component for LxcPanelComp {
                                             .remote(remote.clone()),
                                     ),
                             )
+                            .into()
+                    }
+                },
+            )
+            .with_item_builder(
+                TabBarItem::new()
+                    .key("tasks_view")
+                    .label(tr!("Tasks"))
+                    .icon_class("fa fa-list"),
+                {
+                    let remote = props.remote.clone();
+                    let vmid = props.info.vmid;
+                    move |_| {
+                        RemoteTaskList::new()
+                            .remote(remote.clone())
+                            .fixed_filter(("vmid".to_string(), vmid.to_string()))
                             .into()
                     }
                 },

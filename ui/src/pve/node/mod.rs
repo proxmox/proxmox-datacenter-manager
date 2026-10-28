@@ -20,7 +20,7 @@ mod overview;
 use overview::PveNodeOverviewPanel;
 
 use crate::pve::utils::render_console;
-use crate::{get_deep_url, renderer::render_resource_extra_info};
+use crate::{get_deep_url, remotes::RemoteTaskList, renderer::render_resource_extra_info};
 
 #[derive(Clone, Debug, PartialEq, Properties)]
 #[builder]
@@ -108,6 +108,22 @@ impl yew::Component for PveNodePanelComp {
                         )
                         .on_submit(None)
                         .into()
+                    }
+                },
+            )
+            .with_item_builder(
+                TabBarItem::new()
+                    .key("tasks_view")
+                    .label(tr!("Tasks"))
+                    .icon_class("fa fa-list"),
+                {
+                    let remote = props.remote.clone();
+                    let node = props.node.clone();
+                    move |_| {
+                        RemoteTaskList::new()
+                            .remote(remote.clone())
+                            .fixed_filter(("node".to_string(), node.clone()))
+                            .into()
                     }
                 },
             )

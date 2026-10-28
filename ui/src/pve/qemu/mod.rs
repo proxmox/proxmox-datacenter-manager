@@ -17,6 +17,7 @@ use pdm_api_types::resource::PveQemuResource;
 
 use crate::pve::utils::{render_console, render_qemu_name};
 use crate::pve::{GuestInfo, GuestType};
+use crate::remotes::RemoteTaskList;
 use crate::renderer::render_title_row;
 use crate::widget::SnapshotWindow;
 
@@ -142,6 +143,22 @@ impl yew::Component for QemuPanelComp {
                                             .remote(remote.clone()),
                                     ),
                             )
+                            .into()
+                    }
+                },
+            )
+            .with_item_builder(
+                TabBarItem::new()
+                    .key("tasks_view")
+                    .label(tr!("Tasks"))
+                    .icon_class("fa fa-list"),
+                {
+                    let remote = props.remote.clone();
+                    let vmid = props.info.vmid;
+                    move |_| {
+                        RemoteTaskList::new()
+                            .remote(remote.clone())
+                            .fixed_filter(("vmid".to_string(), vmid.to_string()))
                             .into()
                     }
                 },

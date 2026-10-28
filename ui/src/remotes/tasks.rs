@@ -33,6 +33,12 @@ pub struct RemoteTaskList {
     #[prop_or_default]
     #[builder(IntoPropValue, into_prop_value)]
     remote: Option<AttrValue>,
+
+    /// A filter parameter that cannot be changed, like `node` or `vmid` to show only the tasks of
+    /// a node or a guest
+    #[prop_or_default]
+    #[builder(IntoPropValue, into_prop_value)]
+    fixed_filter: Option<(String, String)>,
 }
 
 impl RemoteTaskList {
@@ -46,10 +52,13 @@ pub struct PbsRemoteTaskList {
     upid: Option<(String, Option<i64>)>,
 }
 
+/// Returns the columns, without those that would show the same value in every row because of the
+/// remote or the fixed filter.
 fn columns(
+    props: &RemoteTaskList,
     on_show_task: Callback<(String, Option<i64>)>,
 ) -> Rc<Vec<DataTableHeader<TaskListItem>>> {
-    Rc::new(vec![
+    let mut columns = vec![
         DataTableColumn::new(tr!("Start Time"))
             .width("130px")
             .render(|item: &TaskListItem| render_epoch_short(item.starttime).into())
@@ -70,21 +79,31 @@ fn columns(
                 html! {&item.user}
             })
             .into(),
-        DataTableColumn::new(tr!("Remote"))
-            .width("minmax(150px, 1fr)")
-            .render(
-                |item: &TaskListItem| match item.upid.parse::<RemoteUpid>() {
-                    Ok(remote) => html! {remote.remote()},
-                    Err(_) => html! {{"-"}},
-                },
-            )
-            .into(),
-        DataTableColumn::new(tr!("Node"))
-            .width("minmax(150px, 1fr)")
-            .render(|item: &TaskListItem| {
-                html! {&item.node}
-            })
-            .into(),
+    ];
+    if props.remote.is_none() {
+        columns.push(
+            DataTableColumn::new(tr!("Remote"))
+                .width("minmax(150px, 1fr)")
+                .render(
+                    |item: &TaskListItem| match item.upid.parse::<RemoteUpid>() {
+                        Ok(remote) => html! {remote.remote()},
+                        Err(_) => html! {{"-"}},
+                    },
+                )
+                .into(),
+        );
+    }
+    if !matches!(&props.fixed_filter, Some((key, _)) if key == "node") {
+        columns.push(
+            DataTableColumn::new(tr!("Node"))
+                .width("minmax(150px, 1fr)")
+                .render(|item: &TaskListItem| {
+                    html! {&item.node}
+                })
+                .into(),
+        );
+    }
+    columns.extend([
         DataTableColumn::new(tr!("Description"))
             .flex(4)
             .render(move |item: &TaskListItem| {
@@ -121,7 +140,8 @@ fn columns(
                 .into()
             })
             .into(),
-    ])
+    ]);
+    Rc::new(columns)
 }
 
 impl Component for PbsRemoteTaskList {
@@ -130,7 +150,7 @@ impl Component for PbsRemoteTaskList {
 
     fn create(ctx: &yew::Context<Self>) -> Self {
         Self {
-            columns: columns(ctx.link().callback(Some)),
+            columns: columns(ctx.props(), ctx.link().callback(Some)),
             upid: None,
         }
     }
@@ -170,6 +190,14 @@ impl Component for PbsRemoteTaskList {
             "/remotes/tasks/refresh".into()
         };
 
+        let mut fixed_filters = Vec::new();
+        if let Some(remote) = &props.remote {
+            fixed_filters.push(("remote".to_string(), remote.to_string()));
+        }
+        if let Some((key, value)) = &props.fixed_filter {
+            fixed_filters.push((key.clone(), value.clone()));
+        }
+
         let mut task_list = Tasks::new()
             .base_url("/remotes/tasks/list")
             .refresh_task_url(refresh_task_url)
@@ -177,21 +205,29 @@ impl Component for PbsRemoteTaskList {
                 let link = ctx.link().clone();
                 move |(upid_str, endtime)| link.send_message(Some((upid_str, endtime)))
             })
-            .columns(self.columns.clone());
+            .columns(self.columns.clone())
+            .fixed_filters(fixed_filters);
 
-        task_list = match props.remote.clone() {
-            Some(remote) => task_list.fixed_filter(("remote".into(), remote.to_string())),
-            None => task_list.extra_filter(
+        if props.remote.is_none() {
+            task_list = task_list.extra_filter(
                 tr!("Remote"),
                 RemoteSelector::new().name("remote").placeholder(tr!("All")),
-            ),
-        };
+            );
+        }
 
         Column::new()
             .class(FlexFit)
             .with_child(task_list)
             .with_optional_child(task)
             .into()
+    }
+
+    fn changed(&mut self, ctx: &yew::Context<Self>, old_props: &Self::Properties) -> bool {
+        // the columns depend on the remote and the fixed filter
+        if ctx.props() != old_props {
+            self.columns = columns(ctx.props(), ctx.link().callback(Some));
+        }
+        true
     }
 }
 
