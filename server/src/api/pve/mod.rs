@@ -976,6 +976,7 @@ pub async fn scan_remote_pve(
             authid: authid.clone(),
             token,
             web_url: None,
+            folder: None,
             disable: None,
         };
 
@@ -1108,6 +1109,7 @@ pub async fn list_realm_remote_pve(
             authid: "root@pam".parse()?,
             token: String::new(),
             web_url: None,
+            folder: None,
             disable: None,
         };
 

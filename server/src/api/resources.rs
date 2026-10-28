@@ -2061,6 +2061,7 @@ view: test
                     authid: Authid::root_auth_id().clone(),
                     token: String::new(),
                     web_url: None,
+                    folder: None,
                     disable: None,
                 },
                 resources: storages
@@ -2181,6 +2182,7 @@ view: storages
             authid: "root@pam".parse().unwrap(),
             token: String::new(),
             web_url: None,
+            folder: None,
             disable: None,
         };
         let (gate, wait) = tokio::sync::oneshot::channel::<()>();

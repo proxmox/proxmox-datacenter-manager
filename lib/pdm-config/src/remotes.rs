@@ -79,6 +79,11 @@ pub fn save_config(config: SectionConfigData<Remote>) -> Result<(), Error> {
 }
 
 pub trait RemoteConfig {
+    /// File whose modification time tracks the public configuration, if backed by one.
+    fn config_path(&self) -> Option<&Path> {
+        None
+    }
+
     /// Return contents of the remotes config
     fn read(&self) -> Result<(SectionConfigData<Remote>, ConfigDigest), Error>;
     /// Return contents of the remotes shadow config
@@ -98,6 +103,10 @@ pub trait RemoteConfig {
 pub struct DefaultRemoteConfig;
 
 impl RemoteConfig for DefaultRemoteConfig {
+    fn config_path(&self) -> Option<&Path> {
+        Some(Path::new(REMOTES_CFG_FILENAME))
+    }
+
     fn lock(&self) -> Result<ApiLockGuard, Error> {
         open_api_lockfile(REMOTES_CFG_LOCKFILE, None, true)
     }

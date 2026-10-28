@@ -66,6 +66,7 @@ impl PveTestRemote {
             authid: Authid::root_auth_id().clone(),
             token: "".into(),
             web_url: None,
+            folder: None,
             disable: None,
         }
     }

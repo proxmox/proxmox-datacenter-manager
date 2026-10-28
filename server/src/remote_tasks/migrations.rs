@@ -439,6 +439,7 @@ mod tests {
             authid: "root@pam".parse().unwrap(),
             token: String::new(),
             web_url: None,
+            folder: None,
             disable: None,
         };
         let source = remote("source", "192.0.2.1");

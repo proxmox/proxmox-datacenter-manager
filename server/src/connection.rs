@@ -1520,6 +1520,7 @@ mod tests {
             authid: "admin@test!token".parse().unwrap(),
             token: "-".into(),
             web_url: None,
+            folder: None,
             disable: Some(true),
         };
         let factory = DefaultClientFactory;
@@ -2225,6 +2226,7 @@ mod tests {
             authid: "admin@test!token".parse().unwrap(),
             token: "-".into(),
             web_url: None,
+            folder: None,
             disable: None,
         }
     }

@@ -19,6 +19,10 @@ mod faked_remotes;
 #[cfg(not(remote_config = "faked"))]
 mod default;
 
+mod placement;
+use placement::PlacementCache;
+pub use placement::{Home, PlacementError, PlacementIndex};
+
 static APP: OnceLock<PdmApplication> = OnceLock::new();
 
 /// Dependency-inject concrete implementations needed at runtime.
@@ -95,7 +99,7 @@ pub trait ContextFactory {
                 remote_config: self.make_remote_config()?,
                 subscription_key_config: self.make_subscription_key_config()?,
                 product_config,
-
+                placement: PlacementCache::default(),
                 api_cache,
             }),
         })
@@ -152,6 +156,13 @@ impl PdmApplication {
         &self.inner.product_config
     }
 
+    /// Get the shared placement snapshot for lock-free readers.
+    pub fn placement(&self) -> Result<Arc<PlacementIndex>, PlacementError> {
+        self.inner
+            .placement
+            .get(self.product_config(), self.remote_config())
+    }
+
     /// Get a reference to the [`ApiCache`].
     pub fn api_cache(&self) -> &ApiCache {
         &self.inner.api_cache
@@ -163,6 +174,6 @@ struct PdmApplicationInner {
     remote_config: Box<dyn RemoteConfig + Send + Sync>,
     subscription_key_config: Box<dyn SubscriptionKeyConfig + Send + Sync>,
     product_config: ProductConfig,
-
+    placement: PlacementCache,
     api_cache: ApiCache,
 }

@@ -102,6 +102,7 @@ pub const CREATE_TOKEN_SCHEMA: Schema = crate::PROXMOX_TOKEN_NAME_SCHEMA
                 format: &ApiStringFormat::PropertyString(&NodeUrl::API_SCHEMA),
             },
         },
+        folder: { schema: crate::folders::FOLDER_PATH_SCHEMA, optional: true },
         "web-url": {
             type: String,
             optional: true,
@@ -145,6 +146,11 @@ pub struct Remote {
         skip_serializing_if = "Option::is_none"
     )]
     pub web_url: Option<Uri>,
+
+    /// Home folder. An unfiled remote inherits no folder grants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[updater(serde(skip_serializing_if = "Option::is_none"))]
+    pub folder: Option<String>,
 
     /// Whether to disable this remote.
     #[serde(skip_serializing_if = "Option::is_none")]
