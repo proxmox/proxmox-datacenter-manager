@@ -1,16 +1,19 @@
 use std::rc::Rc;
 
 use yew::{
-    AttrValue, Callback, Component, Properties, html,
+    AttrValue, Callback, Component, Properties,
+    context::ContextHandle,
+    html,
     html::IntoPropValue,
     virtual_dom::{VComp, VNode},
 };
 
 use pbs_api_types::TaskListItem;
-use pdm_api_types::RemoteUpid;
+use pdm_api_types::{PRIV_RESOURCE_MODIFY, RemoteUpid};
 
 use proxmox_yew_comp::{
-    TaskViewer, Tasks, percent_encoding::percent_encode_component, utils::render_epoch_short,
+    AclContext, TaskViewer, Tasks, percent_encoding::percent_encode_component,
+    utils::render_epoch_short,
 };
 
 use pwt::{
@@ -24,7 +27,7 @@ use pwt::{
 };
 use pwt_macros::builder;
 
-use crate::{tasks::format_optional_remote_upid, widget::RemoteSelector};
+use crate::{RemoteList, tasks::format_optional_remote_upid, widget::RemoteSelector};
 
 #[derive(PartialEq, Properties)]
 #[builder]
@@ -47,9 +50,20 @@ impl RemoteTaskList {
     }
 }
 
+pub enum Msg {
+    ShowTask(Option<(String, Option<i64>)>),
+    UpdateAcl(AclContext),
+    /// The remote list changed, which decides with the privileges whether the list of all remotes
+    /// may refresh the cache.
+    RemotesChanged,
+}
+
 pub struct PbsRemoteTaskList {
     columns: Rc<Vec<DataTableHeader<TaskListItem>>>,
     upid: Option<(String, Option<i64>)>,
+    acl: AclContext,
+    _acl_handle: ContextHandle<AclContext>,
+    _remote_list_handle: Option<ContextHandle<RemoteList>>,
 }
 
 /// Returns the columns, without those that would show the same value in every row because of the
@@ -145,18 +159,32 @@ fn columns(
 }
 
 impl Component for PbsRemoteTaskList {
-    type Message = Option<(String, Option<i64>)>;
+    type Message = Msg;
     type Properties = RemoteTaskList;
 
     fn create(ctx: &yew::Context<Self>) -> Self {
+        let link = ctx.link();
+        let (acl, _acl_handle) = link
+            .context(link.callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+        let _remote_list_handle = link
+            .context(link.callback(|_: RemoteList| Msg::RemotesChanged))
+            .map(|(_, handle)| handle);
         Self {
-            columns: columns(ctx.props(), ctx.link().callback(Some)),
+            columns: columns(ctx.props(), link.callback(|task| Msg::ShowTask(Some(task)))),
             upid: None,
+            acl,
+            _acl_handle,
+            _remote_list_handle,
         }
     }
 
     fn update(&mut self, _ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
-        self.upid = msg;
+        match msg {
+            Msg::ShowTask(upid) => self.upid = upid,
+            Msg::UpdateAcl(acl) => self.acl = acl,
+            Msg::RemotesChanged => (),
+        }
         true
     }
 
@@ -177,17 +205,25 @@ impl Component for PbsRemoteTaskList {
                     .base_url(base_url)
                     .on_close({
                         let link = ctx.link().clone();
-                        move |_| link.send_message(None)
+                        move |_| link.send_message(Msg::ShowTask(None))
                     })
             });
 
-        let refresh_task_url = if let Some(remote) = &props.remote {
-            format!(
-                "/remotes/tasks/refresh?remotes={}",
-                percent_encode_component(remote)
-            )
-        } else {
-            "/remotes/tasks/refresh".into()
+        // Refreshing the cache needs Resource.Modify on the remotes themselves. Without it, the
+        // button only reloads the list.
+        let refresh_task_url: Option<AttrValue> = match &props.remote {
+            Some(remote)
+                if self
+                    .acl
+                    .check_privs(&["resource", remote], PRIV_RESOURCE_MODIFY) =>
+            {
+                let remote = percent_encode_component(remote);
+                Some(format!("/remotes/tasks/refresh?remotes={remote}").into())
+            }
+            None if crate::may_refresh_remotes(ctx.link(), &self.acl) => {
+                Some("/remotes/tasks/refresh".into())
+            }
+            _ => None,
         };
 
         let mut fixed_filters = Vec::new();
@@ -203,7 +239,9 @@ impl Component for PbsRemoteTaskList {
             .refresh_task_url(refresh_task_url)
             .on_show_task({
                 let link = ctx.link().clone();
-                move |(upid_str, endtime)| link.send_message(Some((upid_str, endtime)))
+                move |(upid_str, endtime)| {
+                    link.send_message(Msg::ShowTask(Some((upid_str, endtime))))
+                }
             })
             .columns(self.columns.clone())
             .fixed_filters(fixed_filters);
@@ -225,7 +263,8 @@ impl Component for PbsRemoteTaskList {
     fn changed(&mut self, ctx: &yew::Context<Self>, old_props: &Self::Properties) -> bool {
         // the columns depend on the remote and the fixed filter
         if ctx.props() != old_props {
-            self.columns = columns(ctx.props(), ctx.link().callback(Some));
+            let link = ctx.link();
+            self.columns = columns(ctx.props(), link.callback(|task| Msg::ShowTask(Some(task))));
         }
         true
     }
