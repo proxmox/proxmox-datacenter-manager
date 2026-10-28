@@ -73,7 +73,7 @@ pub async fn get_tasks(
                             pstart: pve_upid.pstart,
                             starttime: pve_upid.starttime,
                             worker_type: pve_upid.worker_type,
-                            worker_id: None,
+                            worker_id: pve_upid.worker_id,
                             user: pve_upid.auth_id,
                             endtime: task.endtime,
                             status: task.status,
