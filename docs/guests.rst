@@ -113,6 +113,17 @@ The following operations are available:
 * **Rollback**: revert the guest to the selected snapshot.
 * **Delete**: remove the selected snapshot.
 
+.. _guest_tasks:
+
+Tasks
+-----
+
+The "Tasks" tab in a guest's detail panel lists that guest's tasks from the
+remote's task history across all nodes, including tasks from before a
+migration. As in Proxmox VE, only tasks associated with that single guest ID
+appear here; multi-guest backup tasks are excluded. To view a task's log, click
+the arrow at the end of its row or double-click the row.
+
 Permissions
 -----------
 
@@ -130,3 +141,6 @@ unless noted otherwise:
 
 The guest list disable actions for which you lack the required
 privilege on the guest.
+
+The "Tasks" tab of a guest needs the ``Resource.Audit`` privilege on its
+remote, that is on ``/resource/{remote}``, like the task list of the remote.

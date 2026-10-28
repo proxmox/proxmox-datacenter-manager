@@ -227,9 +227,10 @@ that contains the most important information for each remote in an easy to navig
 
 For Proxmox VE remotes this includes an overview of all nodes and guests in a cluster. By selecting
 a guest or a node in the tree on the right, you can access its more detailed tabs on the left. For
-nodes you can get an overview of their metrics, a read-only view of their notes and updates as well
-as access to a "Shell" tab. This last tabs gives you access to the nodes shell, making management
-easy.
+nodes you can get an overview of their metrics, a read-only view of their notes, their tasks and
+updates as well as access to a "Shell" tab. This last tabs gives you access to the nodes shell,
+making management easy. The "Tasks" tab of a node lists the tasks that ran on it, the one of a guest
+the tasks of the guest, see :ref:`guest_tasks`.
 
 .. image:: images/screenshots/remote-node-shell.png
   :target: _images/remote-node-shell.png
@@ -239,8 +240,8 @@ easy.
 Proxmox Backup Server remotes show an overview of all their datastores on the left. The icon of a
 datastore shows whether it is available, in a maintenance mode, not mounted, or has an error. The
 ``map`` widget of a dashboard shows a remote with a datastore that has an error as a warning. If you
-select the node itself, you can see an overview of its most important metrics and a separate tab
-that shows available updates. When selecting a datastore, its overview shows the current usage, the
-estimated time until it is full, any error, and the status of the last completed garbage collection,
-followed by graphs of its usage and disk I/O. A second tab provides a detailed view of its content
-by namespace.
+select the node itself, you can see an overview of its most important metrics, and separate tabs
+show the tasks of the remote and the available updates. When selecting a datastore, its overview
+shows the current usage, the estimated time until it is full, any error, and the status of the last
+completed garbage collection, followed by graphs of its usage and disk I/O. A second tab provides a
+detailed view of its content by namespace.
