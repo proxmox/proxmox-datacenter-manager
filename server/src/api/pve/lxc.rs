@@ -45,6 +45,7 @@ const LXC_VM_SUBDIRS: SubdirMap = &sorted!([
     ("status", &Router::new().get(&API_METHOD_LXC_GET_STATUS)),
     ("stop", &Router::new().post(&API_METHOD_LXC_STOP)),
     ("shutdown", &Router::new().post(&API_METHOD_LXC_SHUTDOWN)),
+    ("reboot", &Router::new().post(&API_METHOD_LXC_REBOOT)),
     (
         "snapshot",
         &Router::new()
@@ -521,6 +522,40 @@ pub async fn lxc_shutdown(
 
     let upid = pve
         .shutdown_lxc_async(&node, vmid, Default::default())
+        .await?;
+
+    new_remote_upid(remote, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+        },
+    },
+    returns: { type: RemoteUpid },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+    },
+)]
+/// Reboot a remote lxc container by shutting it down and starting it again, which applies pending
+/// changes.
+pub async fn lxc_reboot(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+) -> Result<RemoteUpid, Error> {
+    let pve = connect_to_remote_by_id(&remote)?;
+
+    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+
+    let upid = pve
+        .reboot_lxc_async(&node, vmid, Default::default())
         .await?;
 
     new_remote_upid(remote, upid).await

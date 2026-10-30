@@ -44,6 +44,9 @@ const QEMU_VM_SUBDIRS: SubdirMap = &sorted!([
     ("status", &Router::new().get(&API_METHOD_QEMU_GET_STATUS)),
     ("stop", &Router::new().post(&API_METHOD_QEMU_STOP)),
     ("shutdown", &Router::new().post(&API_METHOD_QEMU_SHUTDOWN)),
+    ("reboot", &Router::new().post(&API_METHOD_QEMU_REBOOT)),
+    ("reset", &Router::new().post(&API_METHOD_QEMU_RESET)),
+    ("suspend", &Router::new().post(&API_METHOD_QEMU_SUSPEND)),
     ("resume", &Router::new().post(&API_METHOD_QEMU_RESUME)),
     (
         "snapshot",
@@ -350,6 +353,116 @@ pub async fn qemu_shutdown(
     let upid = pve
         .shutdown_qemu_async(&node, vmid, Default::default())
         .await?;
+
+    new_remote_upid(remote, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+        },
+    },
+    returns: { type: RemoteUpid },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+    },
+)]
+/// Reboot a remote qemu vm by shutting it down and starting it again, which applies pending
+/// changes.
+pub async fn qemu_reboot(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+) -> Result<RemoteUpid, Error> {
+    let pve = connect_to_remote_by_id(&remote)?;
+
+    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+
+    let upid = pve
+        .reboot_qemu_async(&node, vmid, Default::default())
+        .await?;
+
+    new_remote_upid(remote, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+        },
+    },
+    returns: { type: RemoteUpid },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+    },
+)]
+/// Reset a remote qemu vm immediately, like pressing the reset button of a computer.
+pub async fn qemu_reset(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+) -> Result<RemoteUpid, Error> {
+    let pve = connect_to_remote_by_id(&remote)?;
+
+    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+
+    let upid = pve
+        .reset_qemu_async(&node, vmid, Default::default())
+        .await?;
+
+    new_remote_upid(remote, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+            todisk: {
+                description: "Hibernate the VM: save its memory to disk and stop it, instead of \
+                    pausing it. Starting the VM resumes it. Not possible for VMs managed by HA.",
+                optional: true,
+                default: false,
+            },
+        },
+    },
+    returns: { type: RemoteUpid },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+    },
+)]
+/// Suspend a remote qemu vm, which pauses it, or hibernates it with `todisk`. Use resume to
+/// continue a paused VM.
+pub async fn qemu_suspend(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    todisk: Option<bool>,
+) -> Result<RemoteUpid, Error> {
+    let pve = connect_to_remote_by_id(&remote)?;
+
+    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+
+    let params = pve_api_types::SuspendQemu {
+        todisk,
+        ..Default::default()
+    };
+    let upid = pve.suspend_qemu_async(&node, vmid, params).await?;
 
     new_remote_upid(remote, upid).await
 }
