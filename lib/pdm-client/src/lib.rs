@@ -33,7 +33,9 @@ pub mod types {
     pub use proxmox_access_control::types::{User, UserWithTokens};
 
     pub use pdm_api_types::remotes::Remote;
-    pub use pdm_api_types::{AclListItem, Authid, ConfigurationState, RemoteUpid};
+    pub use pdm_api_types::{
+        AclListItem, Authid, ConfigurationState, NodePowerCommand, RemoteUpid,
+    };
 
     pub use pve_api_types::{ClusterNodeIndexResponse, ClusterNodeIndexResponseStatus};
 
@@ -1445,6 +1447,19 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
+    /// Reboot or shut down a PBS remote.
+    pub async fn pbs_node_power_command(
+        &self,
+        remote: &str,
+        command: NodePowerCommand,
+    ) -> Result<(), Error> {
+        let path = format!("/api2/extjs/pbs/remotes/{remote}/status");
+        self.0
+            .post(&path, &json!({ "command": command }))
+            .await?
+            .nodata()
+    }
+
     pub async fn pbs_datastore_rrddata(
         &self,
         remote: &str,
@@ -1948,6 +1963,20 @@ impl<T: HttpApiClient> PdmClient<T> {
     pub async fn pve_node_status(&self, remote: &str, node: &str) -> Result<NodeStatus, Error> {
         let path = format!("/api2/extjs/pve/remotes/{remote}/nodes/{node}/status");
         Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// Reboot or shut down a node of a PVE remote. The node runs the command after answering.
+    pub async fn pve_node_power_command(
+        &self,
+        remote: &str,
+        node: &str,
+        command: NodePowerCommand,
+    ) -> Result<(), Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/nodes/{node}/status");
+        self.0
+            .post(&path, &json!({ "command": command }))
+            .await?
+            .nodata()
     }
 
     pub async fn pve_qemu_migrate_preconditions(
