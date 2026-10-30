@@ -307,6 +307,18 @@ impl<C: HttpApiClient<Body = proxmox_http::Body>> PbsClient<C> {
         Ok(self.0.get(path).await?.expect_json()?.data)
     }
 
+    /// Reboot or shut down the Proxmox Backup Server.
+    pub async fn node_power_command(
+        &self,
+        command: pdm_api_types::NodePowerCommand,
+    ) -> Result<(), Error> {
+        let path = "/api2/extjs/nodes/localhost/status";
+        self.0
+            .post(path, &serde_json::json!({ "command": command }))
+            .await?
+            .nodata()
+    }
+
     /// Return a term ticket for calling the vncwebsocket endpoint
     pub async fn node_shell_termproxy(&self) -> Result<pbs_api_types::NodeShellTicket, Error> {
         let path = "/api2/extjs/nodes/localhost/termproxy";

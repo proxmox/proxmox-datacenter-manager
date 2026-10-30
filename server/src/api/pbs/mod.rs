@@ -14,8 +14,8 @@ use pdm_api_types::remotes::{
 };
 use pdm_api_types::resource::Resource;
 use pdm_api_types::{
-    Authid, CERT_FINGERPRINT_SHA256_SCHEMA, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT,
-    PRIV_RESOURCE_MODIFY, RemoteUpid,
+    Authid, CERT_FINGERPRINT_SHA256_SCHEMA, HOST_OPTIONAL_PORT_FORMAT, NodePowerCommand,
+    PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_POWER_MANAGEMENT, RemoteUpid,
 };
 
 use crate::api::remotes::RemoteIterator;
@@ -55,7 +55,12 @@ const NODES_ROUTER: Router = Router::new().match_all("node", &node::ROUTER);
 #[sortable]
 const REMOTE_SUBDIRS: SubdirMap = &sorted!([
     ("nodes", &NODES_ROUTER),
-    ("status", &Router::new().get(&API_METHOD_GET_STATUS)),
+    (
+        "status",
+        &Router::new()
+            .get(&API_METHOD_GET_STATUS)
+            .post(&API_METHOD_NODE_POWER_COMMAND)
+    ),
     ("rrddata", &rrddata::PBS_NODE_RRD_ROUTER),
     ("datastore", &DATASTORE_ROUTER),
     ("resources", &Router::new().get(&API_METHOD_LIST_RESOURCES)),
@@ -429,6 +434,24 @@ pub async fn list_realm_remote_pbs(
 async fn get_status(remote: String) -> Result<pbs_api_types::NodeStatus, Error> {
     Ok(pbs_client::connect_to_remote_by_id(&remote)?
         .node_status()
+        .await?)
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            command: { type: NodePowerCommand },
+        },
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_SYS_POWER_MANAGEMENT, false),
+    },
+)]
+/// Reboot or shut down the PBS remote. There is no task to follow.
+async fn node_power_command(remote: String, command: NodePowerCommand) -> Result<(), Error> {
+    Ok(pbs_client::connect_to_remote_by_id(&remote)?
+        .node_power_command(command)
         .await?)
 }
 
