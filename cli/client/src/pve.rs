@@ -14,7 +14,9 @@ use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 use proxmox_schema::{ApiType, ArraySchema, ReturnType, Schema, api};
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
-use pdm_api_types::{CIDR_FORMAT, NODE_SCHEMA, RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA};
+use pdm_api_types::{
+    CIDR_FORMAT, NODE_SCHEMA, NodePowerCommand, RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
+};
 use pdm_client::PdmClient;
 use pve_api_types::StartQemuMigrationType;
 
@@ -40,6 +42,10 @@ fn node_cli() -> CommandLineInterface {
             CliCommand::new(&API_METHOD_LIST_NODES).arg_param(&["remote"]),
         )
         .insert(
+            "reboot",
+            CliCommand::new(&API_METHOD_REBOOT_NODE).arg_param(&["remote", "node"]),
+        )
+        .insert(
             "rrddata",
             CliCommand::new(&API_METHOD_GET_NODE_RRD_DATA).arg_param(&[
                 "remote",
@@ -47,6 +53,10 @@ fn node_cli() -> CommandLineInterface {
                 "mode",
                 "timeframe",
             ]),
+        )
+        .insert(
+            "shutdown",
+            CliCommand::new(&API_METHOD_SHUTDOWN_NODE).arg_param(&["remote", "node"]),
         )
         .into()
 }
@@ -253,6 +263,50 @@ async fn list_nodes(remote: String) -> Result<(), Error> {
     } else {
         format_and_print_result(&entries, &output_format.to_string());
     }
+    Ok(())
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: { schema: NODE_SCHEMA },
+        }
+    }
+)]
+/// Reboot a node. It first shuts down its guests, except those managed by HA, which follow the HA
+/// shutdown policy. Asks for confirmation when run on a terminal.
+async fn reboot_node(remote: String, node: String) -> Result<(), Error> {
+    crate::confirm_action(&format!(
+        "You are about to reboot node '{node}' of remote '{remote}'. It first shuts down its \
+         guests, except those managed by HA, which follow the HA shutdown policy.\nAre you sure \
+         you want to continue?"
+    ))?;
+    client()?
+        .pve_node_power_command(&remote, &node, NodePowerCommand::Reboot)
+        .await?;
+    Ok(())
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: { schema: NODE_SCHEMA },
+        }
+    }
+)]
+/// Shut down a node. It first shuts down its guests, except those managed by HA, which follow the
+/// HA shutdown policy. Asks for confirmation when run on a terminal.
+async fn shutdown_node(remote: String, node: String) -> Result<(), Error> {
+    crate::confirm_action(&format!(
+        "You are about to shut down node '{node}' of remote '{remote}'. It first shuts down its \
+         guests, except those managed by HA, which follow the HA shutdown policy. Proxmox \
+         Datacenter Manager cannot start the node again.\nAre you sure you want to continue?"
+    ))?;
+    client()?
+        .pve_node_power_command(&remote, &node, NodePowerCommand::Shutdown)
+        .await?;
     Ok(())
 }
 

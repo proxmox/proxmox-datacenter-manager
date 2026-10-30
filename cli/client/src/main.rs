@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, IsTerminal};
 use std::sync::OnceLock;
 
 use anyhow::{Error, bail, format_err};
@@ -8,7 +8,7 @@ use proxmox_auth_api::types::Userid;
 use proxmox_client::{Client, TlsOptions};
 use proxmox_login::Login;
 use proxmox_login::ticket::Validity;
-use proxmox_router::cli::{CliCommand, CliCommandMap, CliEnvironment, GlobalOptions};
+use proxmox_router::cli::{CliCommand, CliCommandMap, CliEnvironment, Confirmation, GlobalOptions};
 use proxmox_schema::api;
 
 use pdm_client::PdmClient;
@@ -78,6 +78,17 @@ pub fn client() -> Result<PdmClient<Client>, Error> {
     }
 
     Ok(PdmClient(client))
+}
+
+/// Ask on the terminal whether to go on with a disruptive action, defaulting to no. Without a
+/// terminal on standard input, for example in a script, the action goes on without asking.
+pub fn confirm_action(query: &str) -> Result<(), Error> {
+    if io::stdin().is_terminal()
+        && Confirmation::query_with_default(query, Confirmation::No)?.is_no()
+    {
+        bail!("Aborting.");
+    }
+    Ok(())
 }
 
 /// Renew the login ticket if it expires soon and store the new one, for commands that keep sending

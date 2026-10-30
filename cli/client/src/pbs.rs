@@ -9,6 +9,7 @@ use proxmox_router::cli::{
 use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 use proxmox_schema::{ApiType, ArraySchema, ReturnType, Schema, api};
 
+use pdm_api_types::NodePowerCommand;
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 
 use crate::{client, env, tasks};
@@ -52,12 +53,20 @@ fn snapshot_cli() -> CommandLineInterface {
 fn node_cli() -> CommandLineInterface {
     CliCommandMap::new()
         .insert(
+            "reboot",
+            CliCommand::new(&API_METHOD_REBOOT_NODE).arg_param(&["remote"]),
+        )
+        .insert(
             "rrddata",
             CliCommand::new(&API_METHOD_GET_PBS_NODE_RRD_DATA).arg_param(&[
                 "remote",
                 "mode",
                 "timeframe",
             ]),
+        )
+        .insert(
+            "shutdown",
+            CliCommand::new(&API_METHOD_SHUTDOWN_NODE).arg_param(&["remote"]),
         )
         .into()
 }
@@ -210,6 +219,44 @@ async fn get_pbs_datastore_rrd_data(
     } else {
         format_and_print_result(&config, &output_format.to_string());
     }
+    Ok(())
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+        }
+    }
+)]
+/// Reboot the server of a PBS remote. Asks for confirmation when run on a terminal.
+async fn reboot_node(remote: String) -> Result<(), Error> {
+    crate::confirm_action(&format!(
+        "You are about to reboot the Proxmox Backup Server of remote '{remote}'.\nAre you sure \
+         you want to continue?"
+    ))?;
+    client()?
+        .pbs_node_power_command(&remote, NodePowerCommand::Reboot)
+        .await?;
+    Ok(())
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+        }
+    }
+)]
+/// Shut down the server of a PBS remote. Asks for confirmation when run on a terminal.
+async fn shutdown_node(remote: String) -> Result<(), Error> {
+    crate::confirm_action(&format!(
+        "You are about to shut down the Proxmox Backup Server of remote '{remote}'. Proxmox \
+         Datacenter Manager cannot start it again.\nAre you sure you want to continue?"
+    ))?;
+    client()?
+        .pbs_node_power_command(&remote, NodePowerCommand::Shutdown)
+        .await?;
     Ok(())
 }
 
