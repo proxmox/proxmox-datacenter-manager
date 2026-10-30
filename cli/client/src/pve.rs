@@ -74,6 +74,22 @@ fn qemu_cli() -> CommandLineInterface {
             CliCommand::new(&API_METHOD_STOP_QEMU).arg_param(&["remote", "vmid"]),
         )
         .insert(
+            "reboot",
+            CliCommand::new(&API_METHOD_REBOOT_QEMU).arg_param(&["remote", "vmid"]),
+        )
+        .insert(
+            "reset",
+            CliCommand::new(&API_METHOD_RESET_QEMU).arg_param(&["remote", "vmid"]),
+        )
+        .insert(
+            "suspend",
+            CliCommand::new(&API_METHOD_SUSPEND_QEMU).arg_param(&["remote", "vmid"]),
+        )
+        .insert(
+            "resume",
+            CliCommand::new(&API_METHOD_RESUME_QEMU).arg_param(&["remote", "vmid"]),
+        )
+        .insert(
             "migrate",
             CliCommand::new(&API_METHOD_MIGRATE_QEMU).arg_param(&["remote", "vmid", "target"]),
         )
@@ -145,6 +161,10 @@ fn lxc_cli() -> CommandLineInterface {
         .insert(
             "stop",
             CliCommand::new(&API_METHOD_STOP_LXC).arg_param(&["remote", "vmid"]),
+        )
+        .insert(
+            "reboot",
+            CliCommand::new(&API_METHOD_REBOOT_LXC).arg_param(&["remote", "vmid"]),
         )
         .insert(
             "migrate",
@@ -521,6 +541,101 @@ async fn stop_qemu(
     let client = client()?;
     let upid = client
         .pve_qemu_stop(&remote, node.as_deref(), vmid, overrule_shutdown)
+        .await?;
+    wait_for_task(&client, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+        }
+    }
+)]
+/// Reboot a VM by shutting it down and starting it again, which applies pending changes.
+async fn reboot_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
+    let client = client()?;
+    let upid = client
+        .pve_qemu_reboot(&remote, node.as_deref(), vmid)
+        .await?;
+    wait_for_task(&client, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+        }
+    }
+)]
+/// Reset a VM immediately, like pressing the reset button of a computer.
+async fn reset_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
+    let client = client()?;
+    let upid = client
+        .pve_qemu_reset(&remote, node.as_deref(), vmid)
+        .await?;
+    wait_for_task(&client, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+            todisk: {
+                description: "Hibernate the VM: save its memory to disk and stop it, instead of \
+                    pausing it. Starting the VM resumes it.",
+                optional: true,
+                default: false,
+            },
+        }
+    }
+)]
+/// Pause a VM, or hibernate it.
+async fn suspend_qemu(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    todisk: bool,
+) -> Result<(), Error> {
+    let client = client()?;
+    let upid = client
+        .pve_qemu_suspend(&remote, node.as_deref(), vmid, todisk)
+        .await?;
+    wait_for_task(&client, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+        }
+    }
+)]
+/// Resume a paused or hibernated VM.
+async fn resume_qemu(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
+    let client = client()?;
+    let upid = client
+        .pve_qemu_resume(&remote, node.as_deref(), vmid)
         .await?;
     wait_for_task(&client, upid).await
 }
@@ -933,6 +1048,27 @@ async fn stop_lxc(
     let client = client()?;
     let upid = client
         .pve_lxc_stop(&remote, node.as_deref(), vmid, overrule_shutdown)
+        .await?;
+    wait_for_task(&client, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+        }
+    }
+)]
+/// Reboot a container by shutting it down and starting it again, which applies pending changes.
+async fn reboot_lxc(remote: String, node: Option<String>, vmid: u32) -> Result<(), Error> {
+    let client = client()?;
+    let upid = client
+        .pve_lxc_reboot(&remote, node.as_deref(), vmid)
         .await?;
     wait_for_task(&client, upid).await
 }
