@@ -75,7 +75,10 @@ impl PlacementIndex {
         Self::new(source.read(), folders::config(product))
     }
 
-    fn new(remotes: Source<SectionConfigData<Remote>>, folders: Source<FolderTree>) -> Self {
+    pub(crate) fn new(
+        remotes: Source<SectionConfigData<Remote>>,
+        folders: Source<FolderTree>,
+    ) -> Self {
         let mut members = HashMap::<_, Arc<HashSet<_>>>::new();
         if let Ok((folders, _)) = &folders {
             members.extend(

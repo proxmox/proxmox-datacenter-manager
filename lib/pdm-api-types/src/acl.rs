@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::LazyLock;
@@ -56,6 +57,25 @@ constnamedbitmap! {
 
         /// `Resource.PowerManagement` allows starting, shutting down, rebooting and stopping guests.
         PRIV_RESOURCE_POWER_MANAGEMENT("Resource.PowerManagement");
+    }
+}
+
+/// The components of an ACL path given as parts that may themselves contain separators, like
+/// `["resource/site", "guest"]`.
+pub fn acl_path_components<'a>(parts: &'a [&'a str]) -> Cow<'a, [&'a str]> {
+    if parts
+        .iter()
+        .any(|part| part.contains('/') || part.is_empty())
+    {
+        Cow::Owned(
+            parts
+                .iter()
+                .flat_map(|part| part.split('/'))
+                .filter(|part| !part.is_empty())
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(parts)
     }
 }
 

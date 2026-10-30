@@ -6,6 +6,9 @@ use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT};
 use proxmox_access_control::CachedUserInfo;
 use proxmox_router::RpcEnvironment;
 
+mod permissions;
+pub use permissions::PlacementPermissions;
+
 #[derive(Clone)]
 pub(crate) struct ResourceAudit {
     user_info: Arc<CachedUserInfo>,

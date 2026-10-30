@@ -1,0 +1,224 @@
+use std::sync::{Arc, OnceLock};
+
+use anyhow::Error;
+use proxmox_access_control::acl::{self, AclTree};
+use proxmox_access_control::init::AccessControlConfig as _;
+use proxmox_router::{UserInformation, http_err};
+
+use pdm_api_types::remotes::Remote;
+use pdm_api_types::{AccessControlConfig, Authid, ConfigDigest, acl_path_components};
+use proxmox_section_config::typed::SectionConfigData;
+
+use crate::context::{Home, PdmApplication, PlacementError, PlacementIndex};
+
+#[cfg(test)]
+mod tests;
+
+/// Privileges below a path, and the placement source that left part of the subtree out.
+type Below = (u64, Option<PlacementError>);
+
+/// One authorization snapshot. Ordinary namespaces need no remote or folder configuration.
+pub struct PlacementPermissions {
+    acl: Arc<AclTree>,
+    placement: Placement,
+}
+
+enum Placement {
+    /// From the shared cache, on first use.
+    Cached(
+        PdmApplication,
+        OnceLock<Result<Arc<PlacementIndex>, PlacementError>>,
+    ),
+}
+
+impl PlacementPermissions {
+    pub fn new(app: &PdmApplication) -> Result<Arc<Self>, Error> {
+        Self::with_placement(Placement::Cached(app.clone(), OnceLock::new()))
+    }
+
+    fn with_placement(placement: Placement) -> Result<Arc<Self>, Error> {
+        Ok(Arc::new(Self {
+            acl: acl::cached_config()?,
+            placement,
+        }))
+    }
+
+    pub fn placement(&self) -> Result<&PlacementIndex, PlacementError> {
+        match &self.placement {
+            Placement::Cached(app, index) => index
+                .get_or_init(|| app.placement())
+                .as_deref()
+                .map_err(|err| *err),
+        }
+    }
+
+    fn remote_config(&self) -> Result<&(SectionConfigData<Remote>, ConfigDigest), PlacementError> {
+        self.placement()?.remotes()
+    }
+
+    pub fn lookup_privs(&self, auth: &Authid, path: &[&str]) -> u64 {
+        self.lookup_privs_details(auth, path).0
+    }
+
+    pub fn lookup_privs_details(&self, auth: &Authid, path: &[&str]) -> (u64, u64) {
+        self.evaluate(auth, &acl_path_components(path), false)
+    }
+
+    /// Effective mask on a child without an ACL of its own. A leaf-only ACL no longer applies.
+    pub fn child_privs(&self, auth: &Authid, path: &[&str]) -> u64 {
+        self.evaluate(auth, &acl_path_components(path), true).0
+    }
+
+    fn evaluate(&self, auth: &Authid, path: &[&str], child: bool) -> (u64, u64) {
+        let acl = self.acl.as_ref();
+        if AccessControlConfig.is_superuser(auth) {
+            return AclTree::lookup_privs_on_walk(auth, [], None);
+        }
+        let folder;
+        let (home, suffix) = match path {
+            ["folder", names @ ..] if !child && !names.is_empty() => {
+                folder = names.join("/");
+                let index = self.placement().and_then(|index| index.folders());
+                if !index.is_ok_and(|(tree, _)| tree.contains(&folder)) {
+                    return (0, 0);
+                }
+                (Some(folder.as_str()), &[][..])
+            }
+            ["folder", ..] => return (0, 0),
+            ["resource", remote, ..] => match self.placement().and_then(|index| index.home(remote))
+            {
+                Ok(Home::Unfiled) => (None, path),
+                Ok(Home::Filed(home)) => (Some(home), &path[1..]),
+                Ok(Home::Unknown) | Err(_) => return (0, 0),
+            },
+            _ => (None, path),
+        };
+        if home.is_none() && !child {
+            return acl.lookup_privs_details(auth, path);
+        }
+        let mut walk = vec![Some(&acl.root)];
+        let mut parent = Some(&acl.root);
+        if let Some(home) = home {
+            parent = acl.node(&["resource"]);
+            walk.push(parent);
+            let mut node = acl.node(&["folder"]);
+            for name in home.split('/') {
+                node = node.and_then(|node| node.children.get(name));
+                walk.push(node);
+            }
+        }
+        for name in suffix {
+            parent = parent.and_then(|node| node.children.get(*name));
+            walk.push(parent);
+        }
+        // Pop before flattening: a missing object does not turn its nearest ancestor into a leaf.
+        let object = if child { None } else { walk.pop().flatten() };
+        AclTree::lookup_privs_on_walk(auth, walk.into_iter().flatten(), object)
+    }
+
+    pub fn check_privs(
+        &self,
+        auth: &Authid,
+        path: &[&str],
+        required: u64,
+        partial: bool,
+    ) -> Result<(), Error> {
+        acl::check_privs_mask(self.lookup_privs(auth, path), path, required, partial)
+            .map_err(|err| http_err!(FORBIDDEN, "{err}"))
+    }
+
+    fn change_points(&self, auth: &Authid, path: &[&str]) -> Result<Vec<String>, Error> {
+        let mut candidates = self.acl.get_child_paths(auth, path)?;
+        if auth.is_token() {
+            candidates.extend(
+                self.acl
+                    .get_child_paths(&auth.user().clone().into(), path)?,
+            );
+        }
+        Ok(candidates)
+    }
+
+    fn children_mask(&self, auth: &Authid, path: &[&str]) -> Result<u64, Error> {
+        let mut mask = self.child_privs(auth, path);
+        for candidate in self.change_points(auth, path)? {
+            let path = acl::split_acl_path(&candidate);
+            mask |= self.lookup_privs(auth, &path) | self.child_privs(auth, &path);
+        }
+        Ok(mask)
+    }
+
+    /// Privileges granted somewhere below `path`, excluding grants confined to `path` itself. A
+    /// placement source that cannot be read leaves out the part of the subtree it decides. The
+    /// search over remotes stops once the mask has all `wanted` privileges.
+    fn below_mask(&self, auth: &Authid, path: &[&str], wanted: u64) -> Result<Below, Error> {
+        let unknown = |err| Ok((0, Some(err)));
+        match path {
+            ["resource"] => {
+                let remotes = match self.remote_config() {
+                    Ok((remotes, _)) => remotes,
+                    Err(err) => return unknown(err),
+                };
+                // Every configured remote has its own walk, only an empty fleet uses the default.
+                if remotes.is_empty() {
+                    return Ok((self.child_privs(auth, path), None));
+                }
+                let mut below = (0, None);
+                for id in remotes.keys() {
+                    let remote = ["resource", id.as_str()];
+                    let (mask, missing) = self.below_mask(auth, &remote, wanted)?;
+                    below.0 |= self.lookup_privs(auth, &remote) | mask;
+                    below.1 = below.1.or(missing);
+                    if below.0 & wanted == wanted {
+                        break;
+                    }
+                }
+                Ok(below)
+            }
+            ["resource", id, ..] => match self.placement().and_then(|index| index.home(id)) {
+                Ok(Home::Unknown) => Ok((0, None)),
+                Ok(Home::Unfiled | Home::Filed(_)) => Ok((self.children_mask(auth, path)?, None)),
+                Err(err) => unknown(err),
+            },
+            ["folder"] => match self.placement().and_then(|index| index.folders()) {
+                Ok((tree, _)) => {
+                    let ids = tree.entries().keys();
+                    let mask = ids.fold(0, |mask, id| {
+                        mask | self.lookup_privs(auth, &["folder", id])
+                    });
+                    Ok((mask, None))
+                }
+                Err(err) => unknown(err),
+            },
+            ["folder", ..] => Ok((0, None)),
+            _ => Ok((self.children_mask(auth, path)?, None)),
+        }
+    }
+
+    pub fn any_privs_below(
+        &self,
+        auth: &Authid,
+        path: &[&str],
+        required: u64,
+    ) -> Result<bool, Error> {
+        match self.below_mask(auth, &acl_path_components(path), required)? {
+            (mask, Some(err)) if mask & required == 0 => Err(err.into()),
+            (mask, _) => Ok(mask & required != 0),
+        }
+    }
+}
+
+impl UserInformation for PlacementPermissions {
+    fn is_superuser(&self, id: &str) -> bool {
+        id.parse()
+            .is_ok_and(|auth| AccessControlConfig.is_superuser(&auth))
+    }
+
+    fn is_group_member(&self, id: &str, group: &str) -> bool {
+        id.parse()
+            .is_ok_and(|user| AccessControlConfig.is_group_member(&user, group))
+    }
+
+    fn lookup_privs(&self, id: &str, path: &[&str]) -> u64 {
+        id.parse().map_or(0, |auth| self.lookup_privs(&auth, path))
+    }
+}
