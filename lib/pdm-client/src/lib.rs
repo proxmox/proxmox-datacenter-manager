@@ -859,6 +859,47 @@ impl<T: HttpApiClient> PdmClient<T> {
             .await
     }
 
+    /// Reboot a VM by shutting it down and starting it again, which applies pending changes.
+    pub async fn pve_qemu_reboot(
+        &self,
+        remote: &str,
+        node: Option<&str>,
+        vmid: u32,
+    ) -> Result<RemoteUpid, Error> {
+        self.pve_change_guest_status(remote, node, vmid, "qemu", "reboot")
+            .await
+    }
+
+    /// Reset a VM immediately, like pressing the reset button of a computer.
+    pub async fn pve_qemu_reset(
+        &self,
+        remote: &str,
+        node: Option<&str>,
+        vmid: u32,
+    ) -> Result<RemoteUpid, Error> {
+        self.pve_change_guest_status(remote, node, vmid, "qemu", "reset")
+            .await
+    }
+
+    /// Pause a VM, or with `todisk` hibernate it, which saves its memory to disk and stops it.
+    pub async fn pve_qemu_suspend(
+        &self,
+        remote: &str,
+        node: Option<&str>,
+        vmid: u32,
+        todisk: bool,
+    ) -> Result<RemoteUpid, Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/qemu/{vmid}/suspend");
+        let mut request = json!({});
+        if let Some(node) = node {
+            request["node"] = node.into();
+        }
+        if todisk {
+            request["todisk"] = true.into();
+        }
+        Ok(self.0.post(&path, &request).await?.expect_json()?.data)
+    }
+
     pub async fn pve_qemu_resume(
         &self,
         remote: &str,
@@ -1154,6 +1195,17 @@ impl<T: HttpApiClient> PdmClient<T> {
         overrule_shutdown: Option<bool>,
     ) -> Result<RemoteUpid, Error> {
         self.pve_stop_guest(remote, node, vmid, "lxc", overrule_shutdown)
+            .await
+    }
+
+    /// Reboot a container by shutting it down and starting it again, which applies pending changes.
+    pub async fn pve_lxc_reboot(
+        &self,
+        remote: &str,
+        node: Option<&str>,
+        vmid: u32,
+    ) -> Result<RemoteUpid, Error> {
+        self.pve_change_guest_status(remote, node, vmid, "lxc", "reboot")
             .await
     }
 
