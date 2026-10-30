@@ -5,8 +5,11 @@ use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
-use pdm_api_types::{Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, remotes::REMOTE_ID_SCHEMA};
-use pve_api_types::{NodeConfig, StorageContent};
+use pdm_api_types::{
+    Authid, NODE_SCHEMA, NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_SYS_POWER_MANAGEMENT,
+    remotes::REMOTE_ID_SCHEMA,
+};
+use pve_api_types::{NodeConfig, NodePower, StorageContent};
 
 use crate::api::pve::{sdn, storage};
 
@@ -31,7 +34,12 @@ const SUBDIRS: SubdirMap = &sorted!([
     ),
     ("sdn", &sdn::ROUTER),
     ("storage", &STORAGE_ROUTER),
-    ("status", &Router::new().get(&API_METHOD_GET_STATUS)),
+    (
+        "status",
+        &Router::new()
+            .get(&API_METHOD_GET_STATUS)
+            .post(&API_METHOD_NODE_POWER_COMMAND)
+    ),
     (
         "subscription",
         &Router::new().get(&API_METHOD_GET_SUBSCRIPTION)
@@ -190,6 +198,37 @@ async fn get_status(remote: String, node: String) -> Result<pve_api_types::NodeS
     let client = super::connect_to_remote_by_id(&remote)?;
     let result = client.node_status(&node).await?;
     Ok(result)
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: { schema: NODE_SCHEMA },
+            command: { type: NodePowerCommand },
+        },
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}"], PRIV_SYS_POWER_MANAGEMENT, false),
+    },
+)]
+/// Reboot or shut down the node. There is no task to follow, the node runs the command shortly
+/// after answering. Proxmox VE shuts down the guests on the node first, and handles guests managed
+/// by HA according to the HA shutdown policy.
+async fn node_power_command(
+    remote: String,
+    node: String,
+    command: NodePowerCommand,
+) -> Result<(), Error> {
+    let command = match command {
+        NodePowerCommand::Reboot => pve_api_types::NodePowerCommand::Reboot,
+        NodePowerCommand::Shutdown => pve_api_types::NodePowerCommand::Shutdown,
+    };
+    let client = super::connect_to_remote_for_node(&remote, &node)?;
+    client
+        .node_power_command(&node, NodePower { command })
+        .await?;
+    Ok(())
 }
 
 #[api(

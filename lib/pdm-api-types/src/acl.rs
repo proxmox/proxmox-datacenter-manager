@@ -31,7 +31,7 @@ constnamedbitmap! {
         PRIV_SYS_MODIFY("System.Modify");
         /// `Sys.Console` allows access to the system's console
         PRIV_SYS_CONSOLE("Sys.Console");
-        /// `Sys.PowerManagement` allows powering off or rebooting the system.
+        /// `Sys.PowerManagement` allows powering off or rebooting the system or nodes of remotes.
         PRIV_SYS_POWER_MANAGEMENT("Sys.PowerManagement");
 
         /// `Resource.Audit` allows auditing guests, storages and other resources.

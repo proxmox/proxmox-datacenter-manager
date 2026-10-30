@@ -116,6 +116,15 @@ pub(crate) fn get_remote<'a>(
     Ok(remote)
 }
 
+pub(crate) fn get_remote_for_node<'a>(
+    config: &'a SectionConfigData<Remote>,
+    id: &str,
+    node: &str,
+) -> Result<&'a Remote, Error> {
+    let remote = get_remote(config, id)?;
+    super::remotes::get_remote_for_node(config, &remote.id, node)
+}
+
 pub async fn connect_or_login(remote: &Remote) -> Result<Arc<PveClient>, Error> {
     connection::make_pve_client_and_login(remote).await
 }
@@ -135,6 +144,13 @@ fn connect_to_remote(
 pub fn connect_to_remote_by_id(id: &str) -> Result<Arc<PveClient>, Error> {
     let (remotes, _) = pdm_config::remotes::config()?;
     connect_to_remote(&remotes, id)
+}
+
+/// Load remote config, look up a PVE remote by id for a call on `node`, refusing node aliases,
+/// and connect.
+pub(crate) fn connect_to_remote_for_node(id: &str, node: &str) -> Result<Arc<PveClient>, Error> {
+    let (remotes, _) = pdm_config::remotes::config()?;
+    connect(get_remote_for_node(&remotes, id, node)?)
 }
 
 #[api(
@@ -768,5 +784,52 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(classify_error(&err), Some(FailureKind::Forbidden));
+    }
+
+    #[test]
+    fn get_remote_for_node_refuses_aliases() {
+        use http::StatusCode;
+        use pdm_api_types::remotes::Remote;
+        use proxmox_router::HttpError;
+        use proxmox_section_config::typed::ApiSectionDataEntry;
+
+        use super::get_remote_for_node;
+
+        let config = Remote::parse_section_config(
+            "test",
+            "\
+pve: pve-prod
+\tauthid admin@test!token
+\tnodes 10.0.0.1
+\ttoken secret
+
+pbs: pbs-backup
+\tauthid backup@test!token
+\tnodes 10.0.0.2
+\ttoken secret
+",
+        )
+        .unwrap();
+
+        let pve = get_remote_for_node(&config, "pve-prod", "pve1").unwrap();
+        assert_eq!(pve.id, "pve-prod");
+
+        let err = get_remote_for_node(&config, "pve-prod", "localhost")
+            .unwrap_err()
+            .downcast::<HttpError>()
+            .unwrap();
+        assert_eq!(err.code, StatusCode::NOT_FOUND);
+        assert_eq!(err.message, "no such node 'localhost'");
+
+        for node in ["localhost", "pbs1"] {
+            let err = get_remote_for_node(&config, "pbs-backup", node).unwrap_err();
+            assert!(err.to_string().contains("not a pve remote"), "{err}");
+        }
+
+        let err = get_remote_for_node(&config, "no-such-remote", "pve1")
+            .unwrap_err()
+            .downcast::<HttpError>()
+            .unwrap();
+        assert_eq!(err.code, StatusCode::NOT_FOUND);
     }
 }
