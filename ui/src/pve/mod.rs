@@ -15,6 +15,7 @@ use pwt::css::{AlignItems, ColorScheme, FlexFit, FontColor};
 use pwt::props::{ContainerBuilder, WidgetBuilder};
 use pwt::state::NavigationContainer;
 use pwt::widget::form::Checkbox;
+use pwt::widget::menu::{Menu, MenuButton, MenuEvent, MenuItem};
 use pwt::widget::{
     ActionIcon, Button, Column, Container, Fa, MessageBox, MessageBoxButtons, Panel, Row, Tooltip,
 };
@@ -66,15 +67,40 @@ impl From<PveRemote> for VNode {
     }
 }
 
+/// The actions that Proxmox VE groups under the shutdown action of a guest, in its order.
+pub fn shutdown_menu_actions(guest_type: GuestType) -> &'static [PowerAction] {
+    match guest_type {
+        GuestType::Qemu => &[
+            PowerAction::Reboot,
+            PowerAction::Pause,
+            PowerAction::Hibernate,
+            PowerAction::Stop,
+            PowerAction::Reset,
+        ],
+        GuestType::Lxc => &[PowerAction::Reboot, PowerAction::Stop],
+    }
+}
+
 /// Web interface helpers for [`PowerAction`].
 pub trait PowerActionExt {
+    fn is_enabled(&self, guest: &ResourceView, may_manage: bool) -> bool;
+    fn availability(&self, guest: &ResourceView, may_manage: bool) -> (bool, Option<String>);
+    fn blocked_by(&self, guest: &ResourceView, may_manage: bool) -> Option<String>;
     fn label(&self) -> String;
+    fn icon_class(&self) -> &'static str;
+    fn tip(&self, blocked: Option<String>) -> Vec<String>;
     fn icon(
         &self,
         guest: &ResourceView,
         may_manage: bool,
         on_activate: impl IntoEventCallback<yew::Event>,
     ) -> Tooltip;
+    fn menu_item(
+        &self,
+        guest: &ResourceView,
+        may_manage: bool,
+        on_select: impl IntoEventCallback<MenuEvent>,
+    ) -> MenuItem;
     #[allow(async_fn_in_trait)]
     async fn run(
         self,
@@ -86,41 +112,108 @@ pub trait PowerActionExt {
 }
 
 impl PowerActionExt for PowerAction {
+    /// Returns whether the user can trigger this action on the guest now.
+    fn is_enabled(&self, guest: &ResourceView, may_manage: bool) -> bool {
+        self.availability(guest, may_manage).0
+    }
+
+    /// Returns whether the user can trigger this action on the guest now, and what blocks it apart
+    /// from the run state of the guest, see [`Self::blocked_by`].
+    fn availability(&self, guest: &ResourceView, may_manage: bool) -> (bool, Option<String>) {
+        let blocked = self.blocked_by(guest, may_manage);
+        (blocked.is_none() && self.is_possible(guest), blocked)
+    }
+
+    /// Returns what keeps this action from the guest apart from its run state: a missing privilege,
+    /// or HA for a hibernation, which Proxmox VE refuses for guests managed by HA.
+    fn blocked_by(&self, guest: &ResourceView, may_manage: bool) -> Option<String> {
+        let missing_privilege = (!may_manage).then_some("Resource.Manage");
+        blocked_reason(missing_privilege, None).or_else(|| {
+            (*self == PowerAction::Hibernate && is_ha_managed(guest))
+                .then(|| tr!("Not possible for guests managed by HA"))
+        })
+    }
+
     fn label(&self) -> String {
         match self {
             PowerAction::Start => tr!("Start"),
             PowerAction::Shutdown => tr!("Shutdown"),
             PowerAction::Stop => tr!("Stop"),
+            PowerAction::Reboot => tr!("Reboot"),
+            PowerAction::Reset => tr!("Reset"),
+            PowerAction::Pause => tr!("Pause"),
+            PowerAction::Hibernate => tr!("Hibernate"),
             PowerAction::Resume => tr!("Resume"),
         }
     }
 
+    fn icon_class(&self) -> &'static str {
+        match self {
+            PowerAction::Start | PowerAction::Resume => "fa fa-fw fa-play",
+            PowerAction::Shutdown => "fa fa-fw fa-power-off",
+            PowerAction::Stop => "fa fa-fw fa-stop",
+            PowerAction::Reboot => "fa fa-fw fa-refresh",
+            PowerAction::Reset => "fa fa-fw fa-bolt",
+            PowerAction::Pause => "fa fa-fw fa-pause",
+            PowerAction::Hibernate => "fa fa-fw fa-download",
+        }
+    }
+
+    /// Returns the lines of the tooltip of this action: what it does, if its label needs that, and
+    /// what blocks it.
+    fn tip(&self, blocked: Option<String>) -> Vec<String> {
+        // Proxmox VE explains the term, which is easily taken for a pause
+        let description = (*self == PowerAction::Hibernate).then(|| tr!("Suspend to disk"));
+        description.into_iter().chain(blocked).collect()
+    }
+
     /// An icon that triggers this action on the guest. It is disabled if the guest state does not
-    /// allow the action or the user may not manage the guest, and its tooltip then names a
-    /// missing privilege.
+    /// allow the action or the user may not manage the guest, and its tooltip then names what
+    /// blocks it.
     fn icon(
         &self,
         guest: &ResourceView,
         may_manage: bool,
         on_activate: impl IntoEventCallback<yew::Event>,
     ) -> Tooltip {
-        let (icon, scheme) = match self {
-            PowerAction::Start => ("fa fa-fw fa-play", ColorScheme::Success),
-            PowerAction::Shutdown => ("fa fa-fw fa-power-off", ColorScheme::Error),
-            PowerAction::Stop => ("fa fa-fw fa-stop", ColorScheme::Error),
-            PowerAction::Resume => ("fa fa-fw fa-play", ColorScheme::Warning),
+        let scheme = match self {
+            PowerAction::Start => ColorScheme::Success,
+            PowerAction::Resume
+            | PowerAction::Reboot
+            | PowerAction::Pause
+            | PowerAction::Hibernate => ColorScheme::Warning,
+            PowerAction::Shutdown | PowerAction::Stop | PowerAction::Reset => ColorScheme::Error,
         };
-        let missing_privilege = (!may_manage).then_some("Resource.Manage");
-        let blocked = blocked_reason(missing_privilege, None);
-        let enabled = blocked.is_none() && self.is_possible(guest);
+        let (enabled, blocked) = self.availability(guest, may_manage);
         action_tooltip(
-            ActionIcon::new(icon)
+            ActionIcon::new(self.icon_class())
                 .disabled(!enabled)
                 .class(enabled.then_some(scheme))
                 .on_activate(on_activate),
             self.label(),
             blocked,
         )
+    }
+
+    /// A menu entry for this action, disabled like [`Self::icon`].
+    fn menu_item(
+        &self,
+        guest: &ResourceView,
+        may_manage: bool,
+        on_select: impl IntoEventCallback<MenuEvent>,
+    ) -> MenuItem {
+        let (enabled, blocked) = self.availability(guest, may_manage);
+        let tip = self.tip(blocked);
+        // A tooltip widget would open inside the menu, squeezed and greyed with a disabled entry,
+        // so the browser shows this one.
+        let text: Html = match tip.is_empty() {
+            true => self.label().into(),
+            false => html! {<span title={tip.join("\n")}>{self.label()}</span>},
+        };
+        MenuItem::new(text)
+            .icon_class(self.icon_class())
+            .disabled(!enabled)
+            .on_select(on_select)
     }
 
     /// Runs this action on the guest on `node` of `remote` and returns its task.
@@ -147,6 +240,18 @@ impl PowerActionExt for PowerAction {
                     .pve_qemu_stop(remote, node, vmid, overrule_shutdown)
                     .await?
             }
+            (GuestType::Qemu, PowerAction::Reboot) => {
+                client.pve_qemu_reboot(remote, node, vmid).await?
+            }
+            (GuestType::Qemu, PowerAction::Reset) => {
+                client.pve_qemu_reset(remote, node, vmid).await?
+            }
+            (GuestType::Qemu, PowerAction::Pause) => {
+                client.pve_qemu_suspend(remote, node, vmid, false).await?
+            }
+            (GuestType::Qemu, PowerAction::Hibernate) => {
+                client.pve_qemu_suspend(remote, node, vmid, true).await?
+            }
             (GuestType::Qemu, PowerAction::Resume) => {
                 client.pve_qemu_resume(remote, node, vmid).await?
             }
@@ -162,8 +267,19 @@ impl PowerActionExt for PowerAction {
                     .pve_lxc_stop(remote, node, vmid, overrule_shutdown)
                     .await?
             }
-            // never offered, the API has no resume for containers
-            (GuestType::Lxc, PowerAction::Resume) => bail!("cannot resume a container"),
+            (GuestType::Lxc, PowerAction::Reboot) => {
+                client.pve_lxc_reboot(remote, node, vmid).await?
+            }
+            // never offered, the API has no such action for containers
+            (
+                GuestType::Lxc,
+                PowerAction::Reset
+                | PowerAction::Pause
+                | PowerAction::Hibernate
+                | PowerAction::Resume,
+            ) => {
+                bail!("not available for containers")
+            }
         };
         Ok(upid)
     }
@@ -187,6 +303,66 @@ pub fn action_tooltip(icon: ActionIcon, label: String, blocked: Option<String>) 
         Some(reason) => tooltip.rich_tip(lines([label, reason])),
         None => tooltip.tip(label),
     }
+}
+/// The menu with the [`shutdown_menu_actions`] of a guest, calling `on_action` with the selected
+/// one.
+pub fn shutdown_menu(
+    guest: &ResourceView,
+    may_manage: bool,
+    on_action: Callback<PowerAction>,
+) -> Menu {
+    let actions = guest
+        .guest_type()
+        .map(|guest_type| shutdown_menu_actions(guest_type.into()))
+        .unwrap_or_default();
+    Menu::new().items(actions.iter().map(|&action| {
+        let on_action = on_action.clone();
+        action
+            .menu_item(guest, may_manage, move |_| on_action.emit(action))
+            .into()
+    }))
+}
+
+/// An icon that opens the [`shutdown_menu`] of a guest, for placing next to its shutdown icon. It
+/// is disabled if none of the actions in the menu is enabled.
+pub fn shutdown_menu_icon(
+    guest: &ResourceView,
+    may_manage: bool,
+    on_action: impl Into<Callback<PowerAction>>,
+) -> Html {
+    let actions = guest
+        .guest_type()
+        .map(|guest_type| shutdown_menu_actions(guest_type.into()))
+        .unwrap_or_default();
+    let enabled = actions
+        .iter()
+        .any(|action| action.is_enabled(guest, may_manage));
+    let label = tr!("More Power Actions");
+    let button = MenuButton::new("")
+        .class("pwt-button-text")
+        .icon_class("fa fa-fw fa-caret-down")
+        .aria_label(label.clone())
+        .tabindex(-1)
+        .disabled(!enabled)
+        .menu(shutdown_menu(guest, may_manage, on_action.into()));
+    if enabled {
+        // A tooltip would cover the opened menu. The title of the button only shows when hovering
+        // the button itself.
+        return button.attribute("title", label).into();
+    }
+    let tooltip = Tooltip::new(button);
+    match shutdown_menu_blocked_by(guest, may_manage) {
+        Some(reason) => tooltip.rich_tip(lines([label, reason])),
+        None => tooltip.tip(label),
+    }
+    .into()
+}
+
+/// Returns what blocks the whole [`shutdown_menu`] of a guest apart from its run state. That is what
+/// blocks a stop, which is in the menu of every guest type and, unlike a hibernation of a guest
+/// managed by HA, has no reason of its own.
+fn shutdown_menu_blocked_by(guest: &ResourceView, may_manage: bool) -> Option<String> {
+    PowerAction::Stop.blocked_by(guest, may_manage)
 }
 /// A dialog to confirm a power action on a guest. For a stop, it offers to abort active shutdown
 /// tasks of the guest first, unless HA manages the guest.
@@ -260,6 +436,26 @@ fn confirm_guest_action(props: &ConfirmGuestAction) -> Html {
             guest,
             remote
         ),
+        PowerAction::Reboot => tr!(
+            "Are you sure you want to reboot guest '{0}' on remote '{1}'?",
+            guest,
+            remote
+        ),
+        PowerAction::Reset => tr!(
+            "Are you sure you want to reset guest '{0}' on remote '{1}' immediately? This is like pressing the reset button of a computer and may cause data loss.",
+            guest,
+            remote
+        ),
+        PowerAction::Pause => tr!(
+            "Are you sure you want to pause guest '{0}' on remote '{1}'?",
+            guest,
+            remote
+        ),
+        PowerAction::Hibernate => tr!(
+            "Are you sure you want to hibernate guest '{0}' on remote '{1}'? Its memory is saved to disk, and starting it again resumes it.",
+            guest,
+            remote
+        ),
         PowerAction::Resume => tr!(
             "Are you sure you want to resume guest '{0}' on remote '{1}'?",
             guest,
@@ -287,8 +483,8 @@ fn confirm_guest_action(props: &ConfirmGuestAction) -> Html {
     };
 
     let mut dialog = MessageBox::new(tr!("Confirm"), content).buttons(MessageBoxButtons::YesNo);
-    if is_stop {
-        // like Proxmox VE, mark the stop as the action that can lose data
+    if is_stop || props.action == PowerAction::Reset {
+        // mark the actions that can lose data, like Proxmox VE does for a stop
         dialog = dialog.icon_class(classes!(
             "fa",
             "fa-exclamation-triangle",
@@ -677,12 +873,25 @@ mod tests {
         })
     }
 
+    fn with_ha_state(mut guest: PveResource, state: &str) -> PveResource {
+        match &mut guest {
+            PveResource::Qemu(qemu) => qemu.ha_state = Some(state.into()),
+            PveResource::Lxc(lxc) => lxc.ha_state = Some(state.into()),
+            _ => unreachable!("not a guest"),
+        }
+        guest
+    }
+
     fn possible_actions(guest: &PveResource) -> Vec<&'static str> {
         let guest = guest.as_resource_view();
         [
             (PowerAction::Start, "start"),
             (PowerAction::Shutdown, "shutdown"),
             (PowerAction::Stop, "stop"),
+            (PowerAction::Reboot, "reboot"),
+            (PowerAction::Reset, "reset"),
+            (PowerAction::Pause, "pause"),
+            (PowerAction::Hibernate, "hibernate"),
             (PowerAction::Resume, "resume"),
         ]
         .into_iter()
@@ -692,20 +901,59 @@ mod tests {
 
     #[test]
     fn actions_by_state() {
+        let running_qemu = ["shutdown", "stop", "reboot", "reset", "pause", "hibernate"];
         let cases = [
-            (qemu("running", false), vec!["shutdown", "stop"]),
+            (qemu("running", false), running_qemu.to_vec()),
             (qemu("stopped", false), vec!["start"]),
-            (qemu("paused", false), vec!["stop", "resume"]),
-            (qemu("prelaunch", false), vec!["stop", "resume"]),
-            (qemu("guest-panicked", false), vec!["stop"]),
-            (qemu("shutdown", false), vec!["start", "stop"]),
-            (qemu("unknown", false), vec!["start", "stop"]),
+            (qemu("paused", false), vec!["stop", "reset", "resume"]),
+            (qemu("prelaunch", false), vec!["stop", "reset", "resume"]),
+            (qemu("suspended", false), vec!["stop", "reset", "resume"]),
+            (qemu("guest-panicked", false), vec!["stop", "reset"]),
+            (qemu("shutdown", false), vec!["start", "stop", "reset"]),
+            (qemu("unknown", false), vec!["start", "stop", "reset"]),
             (qemu("running", true), vec![]),
-            (lxc("running"), vec!["shutdown", "stop"]),
+            (lxc("running"), vec!["shutdown", "stop", "reboot"]),
             (lxc("stopped"), vec!["start"]),
+            (lxc("unknown"), vec!["start", "stop"]),
         ];
         for (guest, expected) in cases {
             assert_eq!(possible_actions(&guest), expected, "{guest:?}");
+        }
+    }
+    #[test]
+    fn hibernate_needs_guest_without_ha() {
+        let managed = with_ha_state(qemu("running", false), "started");
+        assert_eq!(
+            possible_actions(&managed),
+            ["shutdown", "stop", "reboot", "reset", "pause"],
+        );
+        let ignored = with_ha_state(qemu("running", false), "ignored");
+        assert!(possible_actions(&ignored).contains(&"hibernate"));
+    }
+
+    #[test]
+    fn shutdown_menu_blocked_only_by_reasons_for_all_actions() {
+        // the menu of a stopped VM is disabled by its state, not by HA blocking a hibernation
+        let stopped = with_ha_state(qemu("stopped", false), "stopped");
+        assert_eq!(
+            shutdown_menu_blocked_by(&stopped.as_resource_view(), true),
+            None
+        );
+        let running = qemu("running", false);
+        assert!(shutdown_menu_blocked_by(&running.as_resource_view(), false).is_some());
+    }
+
+    #[test]
+    fn shutdown_menu_actions_apply_to_running_guests() {
+        let guests = [
+            (qemu("running", false), GuestType::Qemu),
+            (lxc("running"), GuestType::Lxc),
+        ];
+        for (guest, guest_type) in guests {
+            let guest = guest.as_resource_view();
+            for action in shutdown_menu_actions(guest_type) {
+                assert!(action.is_possible(&guest), "{}", action.label());
+            }
         }
     }
 }

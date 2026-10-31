@@ -37,7 +37,7 @@ use crate::{
 
 use super::{
     ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
-    blocked_reason, check_guest_privs, is_ha_managed, utils,
+    blocked_reason, check_guest_privs, is_ha_managed, shutdown_menu_icon, utils,
 };
 
 #[derive(Clone, PartialEq)]
@@ -695,11 +695,13 @@ fn columns(
                             .as_ref()
                             .map(|guest| action_icon(PowerAction::Shutdown, guest)),
                     )
-                    .with_optional_child(
-                        guest
-                            .as_ref()
-                            .map(|guest| action_icon(PowerAction::Stop, guest)),
-                    )
+                    .with_optional_child(guest.as_ref().map(|guest| {
+                        let id = id.to_string();
+                        let link = link.clone();
+                        shutdown_menu_icon(guest, may_manage, move |action| {
+                            link.change_view(Some(ViewState::Confirm(action, id.clone())))
+                        })
+                    }))
                     .with_optional_child(
                         guest
                             .as_ref()

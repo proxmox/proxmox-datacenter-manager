@@ -10,6 +10,14 @@ pub enum PowerAction {
     Shutdown,
     /// A hard stop.
     Stop,
+    /// A shutdown followed by a start, which applies pending changes.
+    Reboot,
+    /// A hard reset of a QEMU guest.
+    Reset,
+    /// Pausing a QEMU guest, which keeps its state in memory until it is resumed.
+    Pause,
+    /// Suspending a QEMU guest to disk, which stops it until it is started again.
+    Hibernate,
     Resume,
 }
 
@@ -18,8 +26,10 @@ pub enum PowerAction {
 pub enum NotPossible<'a> {
     /// Templates allow no power action.
     Template,
-    /// Containers cannot be resumed.
+    /// Containers cannot be reset, paused, hibernated or resumed.
     Container,
+    /// Proxmox VE refuses to hibernate guests managed by HA.
+    HaManaged,
     /// The status of the guest does not allow the action.
     Status(&'a str),
 }
@@ -40,12 +50,17 @@ impl PowerAction {
         let Some((status, template)) = guest_status(guest) else {
             return Some(NotPossible::Status(guest.status()));
         };
-        let qemu_only = self == PowerAction::Resume;
+        let qemu_only = matches!(
+            self,
+            PowerAction::Reset | PowerAction::Pause | PowerAction::Hibernate | PowerAction::Resume
+        );
 
         if template {
             Some(NotPossible::Template)
         } else if qemu_only && !matches!(guest, ResourceView::PveQemu(_)) {
             Some(NotPossible::Container)
+        } else if self == PowerAction::Hibernate && is_ha_managed(guest) {
+            Some(NotPossible::HaManaged)
         } else if !self.possible_in_status(guest, status) {
             Some(NotPossible::Status(status))
         } else {
@@ -53,23 +68,30 @@ impl PowerAction {
         }
     }
 
-    /// Returns whether this action applies to the guest in its status.
+    /// Returns whether this action applies to the guest in its status, even if HA blocks it.
     pub fn applies_to(self, guest: &ResourceView) -> bool {
-        self.not_possible(guest).is_none()
+        match self.not_possible(guest) {
+            None => true,
+            Some(NotPossible::HaManaged) => guest_status(guest)
+                .is_some_and(|(status, _)| self.possible_in_status(guest, status)),
+            Some(NotPossible::Template | NotPossible::Container | NotPossible::Status(_)) => false,
+        }
     }
 
-    /// Returns whether the state of the guest allows this action. Templates allow none.
+    /// Returns whether the state of the guest allows this action. Templates allow none and HA
+    /// refuses hibernation.
     pub fn is_possible(self, guest: &ResourceView) -> bool {
         self.not_possible(guest).is_none()
     }
 
     fn possible_in_status(self, guest: &ResourceView, status: &str) -> bool {
         match self {
-            // Proxmox VE refuses to shut down a paused, suspended or prelaunch QEMU guest
-            PowerAction::Shutdown => status == "running",
+            // Proxmox VE refuses to shut down or reboot a paused, suspended or prelaunch QEMU guest
+            PowerAction::Shutdown | PowerAction::Reboot => status == "running",
             // anything with a running process, also a guest that fails to shut down, and an
             // unknown state, for example of a guest on a node whose status daemon hangs
-            PowerAction::Stop => status != "stopped",
+            PowerAction::Stop | PowerAction::Reset => status != "stopped",
+            PowerAction::Pause | PowerAction::Hibernate => status == "running",
             // A QEMU guest that powers off during a backup keeps its process until the backup ends,
             // and starting it resumes the process. In all other states with a process, the guest
             // cannot be started again.

@@ -48,7 +48,7 @@ use crate::pve::utils::{
 };
 use crate::pve::{
     ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
-    blocked_reason, check_guest_privs, is_ha_managed,
+    blocked_reason, check_guest_privs, is_ha_managed, shutdown_menu_icon,
 };
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
@@ -781,7 +781,18 @@ fn guest_actions(
     Row::new()
         .class(JustifyContent::FlexEnd)
         .with_optional_child((!template).then(|| action_icon(PowerAction::Shutdown)))
-        .with_optional_child((!template).then(|| action_icon(PowerAction::Stop)))
+        .with_optional_child((!template).then(|| {
+            let link = link.clone();
+            let key = key.clone();
+            let remote = remote.clone();
+            shutdown_menu_icon(&guest, may_manage, move |action| {
+                link.change_view(Some(ViewState::Confirm(
+                    action,
+                    key.clone(),
+                    remote.clone(),
+                )))
+            })
+        }))
         .with_optional_child((!template).then(|| action_icon(PowerAction::start_or_resume(&guest))))
         .with_child({
             // Templates keep their existing snapshots; listing is always useful.
