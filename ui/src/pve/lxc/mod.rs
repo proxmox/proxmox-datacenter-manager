@@ -14,10 +14,10 @@ use pwt::prelude::*;
 use pwt::widget::{Button, Column, Container, Fa, Row, TabBarItem, TabPanel, Tooltip};
 use pwt_macros::builder;
 
-use pdm_api_types::resource::PveLxcResource;
+use pdm_api_types::resource::{PveLxcResource, PveResource};
 
 use crate::pve::utils::{render_console, render_lxc_name};
-use crate::pve::{GuestInfo, GuestType};
+use crate::pve::{GuestInfo, GuestTools, GuestType};
 use crate::remotes::RemoteTaskList;
 use crate::renderer::render_title_row;
 use crate::widget::SnapshotWindow;
@@ -73,6 +73,10 @@ impl yew::Component for LxcPanelComp {
             .router(true)
             .class(pwt::css::FlexFit)
             .title(title)
+            .tool(GuestTools::new(
+                props.remote.clone(),
+                PveResource::Lxc(props.info.clone()),
+            ))
             .tool(
                 Tooltip::new(
                     Button::new(tr!("Open Web UI"))

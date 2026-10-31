@@ -13,10 +13,10 @@ use pwt_macros::builder;
 
 use proxmox_yew_comp::configuration::pve::{QemuHardwarePanel, QemuOptionsPanel};
 
-use pdm_api_types::resource::PveQemuResource;
+use pdm_api_types::resource::{PveQemuResource, PveResource};
 
 use crate::pve::utils::{render_console, render_qemu_name};
-use crate::pve::{GuestInfo, GuestType};
+use crate::pve::{GuestInfo, GuestTools, GuestType};
 use crate::remotes::RemoteTaskList;
 use crate::renderer::render_title_row;
 use crate::widget::SnapshotWindow;
@@ -72,6 +72,10 @@ impl yew::Component for QemuPanelComp {
             .router(true)
             .class(pwt::css::FlexFit)
             .title(title)
+            .tool(GuestTools::new(
+                props.remote.clone(),
+                PveResource::Qemu(props.info.clone()),
+            ))
             .tool(
                 Tooltip::new(
                     Button::new(tr!("Open Web UI"))

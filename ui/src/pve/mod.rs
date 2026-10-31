@@ -32,12 +32,15 @@ use pdm_api_types::{
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
-pub use pdm_ui_shared::guest_actions::{PowerAction, is_ha_managed};
+pub use pdm_ui_shared::guest_actions::{PowerAction, guest_status, is_ha_managed};
 use proxmox_deb_version::Version;
 
 use crate::remotes::RemoteCertCheck;
 use crate::renderer::lines;
 use crate::{LoadResult, extract_package_version, get_deep_url, get_remote};
+
+mod guest_tools;
+pub use guest_tools::GuestTools;
 
 pub mod lxc;
 pub mod node;
@@ -81,6 +84,26 @@ pub fn shutdown_menu_actions(guest_type: GuestType) -> &'static [PowerAction] {
     }
 }
 
+/// The action that the main part of the shutdown split button of a guest runs: a shutdown, or, if
+/// only the status of the guest does not allow one, as for a paused VM, the first action of
+/// [`shutdown_menu_actions`] that the user can trigger, like a stop. `None` if the button only
+/// opens its menu.
+pub fn shutdown_button_action(guest: &ResourceView, may_manage: bool) -> Option<PowerAction> {
+    if PowerAction::Shutdown.is_enabled(guest, may_manage) {
+        return Some(PowerAction::Shutdown);
+    }
+    if PowerAction::Shutdown
+        .blocked_by(guest, may_manage)
+        .is_some()
+    {
+        return None;
+    }
+    shutdown_menu_actions(guest.guest_type()?.into())
+        .iter()
+        .find(|action| action.is_enabled(guest, may_manage))
+        .copied()
+}
+
 /// Web interface helpers for [`PowerAction`].
 pub trait PowerActionExt {
     fn is_enabled(&self, guest: &ResourceView, may_manage: bool) -> bool;
@@ -95,6 +118,12 @@ pub trait PowerActionExt {
         may_manage: bool,
         on_activate: impl IntoEventCallback<yew::Event>,
     ) -> Tooltip;
+    fn button(
+        &self,
+        guest: &ResourceView,
+        may_manage: bool,
+        on_activate: impl IntoEventCallback<MouseEvent>,
+    ) -> Html;
     fn menu_item(
         &self,
         guest: &ResourceView,
@@ -193,6 +222,25 @@ impl PowerActionExt for PowerAction {
             self.label(),
             blocked,
         )
+    }
+
+    /// A button with the label of this action, disabled like [`Self::icon`].
+    fn button(
+        &self,
+        guest: &ResourceView,
+        may_manage: bool,
+        on_activate: impl IntoEventCallback<MouseEvent>,
+    ) -> Html {
+        let (enabled, blocked) = self.availability(guest, may_manage);
+        let button = Button::new(self.label())
+            .icon_class(self.icon_class())
+            .disabled(!enabled)
+            .on_activate(on_activate);
+        let tip = self.tip(blocked);
+        if tip.is_empty() {
+            return button.into();
+        }
+        Tooltip::new(button).rich_tip(lines(tip)).into()
     }
 
     /// A menu entry for this action, disabled like [`Self::icon`].
@@ -954,6 +1002,22 @@ mod tests {
             for action in shutdown_menu_actions(guest_type) {
                 assert!(action.is_possible(&guest), "{}", action.label());
             }
+        }
+    }
+
+    #[test]
+    fn shutdown_button_takes_a_menu_action_only_for_the_status() {
+        let cases = [
+            (qemu("running", false), true, Some(PowerAction::Shutdown)),
+            (lxc("running"), true, Some(PowerAction::Shutdown)),
+            (qemu("paused", false), true, Some(PowerAction::Stop)),
+            (qemu("running", false), false, None),
+            (qemu("stopped", false), true, None),
+        ];
+        let label = |action: Option<PowerAction>| action.map(|action| action.label());
+        for (guest, may_manage, expected) in cases {
+            let action = shutdown_button_action(&guest.as_resource_view(), may_manage);
+            assert_eq!(label(action), label(expected), "{guest:?}");
         }
     }
 }
