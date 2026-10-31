@@ -20,7 +20,11 @@ mod overview;
 use overview::PveNodeOverviewPanel;
 
 use crate::pve::utils::render_console;
-use crate::{get_deep_url, remotes::RemoteTaskList, renderer::render_resource_extra_info};
+use crate::{
+    get_deep_url,
+    remotes::{RemoteNodePowerTools, RemoteTaskList},
+    renderer::render_resource_extra_info,
+};
 
 #[derive(Clone, Debug, PartialEq, Properties)]
 #[builder]
@@ -81,6 +85,13 @@ impl yew::Component for PveNodePanelComp {
             .router(true)
             .class(pwt::css::FlexFit)
             .title(title)
+            .tool(html! {
+                <RemoteNodePowerTools
+                    remote={props.remote.clone()}
+                    node={Some(AttrValue::from(props.node.clone()))}
+                    offline={!matches!(props.info.status.as_str(), "online" | "unknown")}
+                />
+            })
             .class(ColorScheme::Neutral)
             .with_item_builder(
                 TabBarItem::new()

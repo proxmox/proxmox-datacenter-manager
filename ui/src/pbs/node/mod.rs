@@ -17,7 +17,10 @@ pub(crate) mod overview;
 
 use overview::PbsNodeOverviewPanel;
 
-use crate::{get_deep_url_low_level, remotes::RemoteTaskList};
+use crate::{
+    get_deep_url_low_level,
+    remotes::{RemoteNodePowerTools, RemoteTaskList},
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, Properties)]
 pub struct PbsNodePanel {
@@ -67,6 +70,9 @@ impl yew::Component for PbsNodePanelComp {
             .router(true)
             .class(pwt::css::FlexFit)
             .title(title)
+            .tool(html! {
+                <RemoteNodePowerTools key={props.remote.clone()} remote={props.remote.clone()} />
+            })
             .class(ColorScheme::Neutral)
             .with_item_builder(
                 TabBarItem::new()

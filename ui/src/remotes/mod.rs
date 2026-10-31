@@ -49,15 +49,165 @@ use yew::{Html, function_component};
 
 use pwt::prelude::*;
 use pwt::{
+    css::ColorScheme,
     props::StorageLocation,
     state::NavigationContainer,
-    widget::{MiniScrollMode, TabBarItem, TabPanel},
+    widget::{AlertDialog, MessageBox, MiniScrollMode, TabBarItem, TabPanel, Tooltip},
 };
 
-use proxmox_yew_comp::{AclContext, Status};
+use proxmox_yew_comp::{AclContext, ConfirmButton, Status};
 
 use pdm_api_types::resource::RemoteStatus;
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_AUDIT};
+use pdm_api_types::{
+    NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_SYS_AUDIT, PRIV_SYS_POWER_MANAGEMENT,
+};
+
+#[derive(Clone, PartialEq, Properties)]
+pub(crate) struct NodePowerProps {
+    pub remote: AttrValue,
+    #[prop_or_default]
+    pub node: Option<AttrValue>,
+    #[prop_or_default]
+    pub offline: bool,
+}
+
+fn node_power_copy(command: NodePowerCommand, remote: &str, node: Option<&str>) -> (Html, Html) {
+    let (question, notice) = match (command, node) {
+        (NodePowerCommand::Reboot, Some(n)) => (
+            tr!(
+                "Are you sure you want to reboot node '{0}' of remote '{1}'?",
+                n,
+                remote
+            ),
+            tr!(
+                "Node '{0}' of remote '{1}' is rebooting and unreachable until it is back up.",
+                n,
+                remote
+            ),
+        ),
+        (NodePowerCommand::Shutdown, Some(n)) => (
+            tr!(
+                "Are you sure you want to shut down node '{0}' of remote '{1}'?",
+                n,
+                remote
+            ),
+            tr!(
+                "Node '{0}' of remote '{1}' is shutting down and unreachable until it is started again.",
+                n,
+                remote
+            ),
+        ),
+        (NodePowerCommand::Reboot, None) => (
+            tr!(
+                "Are you sure you want to reboot the Proxmox Backup Server of remote '{0}'?",
+                remote
+            ),
+            tr!(
+                "The Proxmox Backup Server of remote '{0}' is rebooting. The remote is unreachable until it is back up.",
+                remote
+            ),
+        ),
+        (NodePowerCommand::Shutdown, None) => (
+            tr!(
+                "Are you sure you want to shut down the Proxmox Backup Server of remote '{0}'?",
+                remote
+            ),
+            tr!(
+                "The Proxmox Backup Server of remote '{0}' is shutting down. The remote is unreachable until it is started again.",
+                remote
+            ),
+        ),
+    };
+    let guests = node.is_some().then(|| {
+        tr!("Proxmox VE first shuts down the guests on the node, and stops those that do not shut down in time. Guests managed by HA are handled according to the HA shutdown policy, which can also migrate them.")
+    });
+    let no_restart = (command == NodePowerCommand::Shutdown)
+        .then(|| tr!("Proxmox Datacenter Manager cannot start it again."));
+    let endpoint = node.is_some().then(|| {
+        tr!("If the node is the only endpoint of the remote, the whole remote is unreachable meanwhile, and its resources keep showing their last known state.")
+    });
+    let confirm = crate::renderer::lines(std::iter::once(question).chain(guests).chain(no_restart))
+        .gap(2)
+        .into();
+    let notice = crate::renderer::lines(std::iter::once(notice).chain(endpoint))
+        .gap(2)
+        .into();
+    (confirm, notice)
+}
+
+/// Reboot and Shutdown [`ConfirmButton`]s for a Proxmox VE node or Proxmox Backup Server remote.
+#[function_component]
+pub(crate) fn RemoteNodePowerTools(props: &NodePowerProps) -> Html {
+    let dialog = use_state(|| None::<Result<NodePowerCommand, String>>);
+    let sending = use_state(|| false);
+    let acl = use_context::<AclContext>();
+    let (remote, node) = (props.remote.as_str(), props.node.as_deref());
+    let acl_path: &[&str] = match node {
+        Some(n) => &["resource", remote, "node", n],
+        None => &["resource", remote],
+    };
+    let may_power = acl
+        .as_ref()
+        .is_some_and(|a| a.check_privs(acl_path, PRIV_SYS_POWER_MANAGEMENT));
+    let blocked = crate::pve::blocked_reason((!may_power).then_some("Sys.PowerManagement"), None)
+        .or_else(|| props.offline.then(|| tr!("The node is offline")));
+
+    let run = Callback::from({
+        let (dialog, sending) = (dialog.clone(), sending.clone());
+        let (remote, node) = (props.remote.clone(), props.node.clone());
+        move |command: NodePowerCommand| {
+            let (dialog, sending) = (dialog.clone(), sending.clone());
+            let (remote, node) = (remote.clone(), node.clone());
+            sending.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                let client = crate::pdm_client();
+                let res = match &node {
+                    Some(n) => client.pve_node_power_command(&remote, n, command).await,
+                    None => client.pbs_node_power_command(&remote, command).await,
+                };
+                sending.set(false);
+                dialog.set(Some(
+                    res.map(|()| command).map_err(|e| crate::error_text(&e)),
+                ));
+            });
+        }
+    });
+
+    let meta = |cmd: NodePowerCommand| match cmd {
+        NodePowerCommand::Reboot => (tr!("Reboot"), "fa pwt-color-warning fa-undo"),
+        NodePowerCommand::Shutdown => (tr!("Shutdown"), "fa pwt-color-error fa-power-off"),
+    };
+    let button = |command: NodePowerCommand| -> Html {
+        let (label, icon) = meta(command);
+        Tooltip::new(
+            ConfirmButton::new(label)
+                .dangerous(true)
+                .disabled(blocked.is_some() || *sending)
+                .confirm_message(node_power_copy(command, remote, node).0)
+                .on_activate(run.reform(move |_| command))
+                .class(ColorScheme::Neutral)
+                .icon_class(icon),
+        )
+        .tip(blocked.clone())
+        .into()
+    };
+
+    let dialog_view: Option<Html> = (*dialog).as_ref().map(|res| {
+        let dialog = dialog.clone();
+        match res {
+            Ok(cmd) => MessageBox::new(meta(*cmd).0, node_power_copy(*cmd, remote, node).1)
+                .icon_class("fa fa-info-circle")
+                .on_close(move |_| dialog.set(None))
+                .into(),
+            Err(err) => AlertDialog::new(err.clone())
+                .title(tr!("Error"))
+                .on_close(move |_: ()| dialog.set(None))
+                .into(),
+        }
+    });
+
+    html! { <>{button(NodePowerCommand::Reboot)}{button(NodePowerCommand::Shutdown)}{dialog_view}</> }
+}
 
 /// Icon status and label for a remote's state, shared across the dashboard map and remote list.
 pub(crate) fn remote_status_display(status: &RemoteStatus) -> (Status, String) {
