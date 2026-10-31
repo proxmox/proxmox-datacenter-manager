@@ -17,7 +17,7 @@ use crate::widget::MigrateWindow;
 
 use super::{
     ConfirmGuestAction, GuestInfo, PowerAction, PowerActionExt, blocked_reason, check_guest_privs,
-    guest_status, is_ha_managed, shutdown_button_action, shutdown_menu, shutdown_menu_actions,
+    guest_status, shutdown_button_action, shutdown_menu, shutdown_menu_actions,
 };
 
 /// Start or Resume, Shutdown with the other power actions in its menu, and Migrate, like the
@@ -166,7 +166,7 @@ fn guest_tools(props: &GuestTools) -> Html {
                 },
                 close.clone(),
             )
-            .ha_managed(is_ha_managed(&guest))
+            .can_overrule_shutdown(PowerAction::can_overrule_shutdown(&guest))
             .into(),
         ),
         Some(Dialog::Migrate) => Some(

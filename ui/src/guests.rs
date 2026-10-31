@@ -48,7 +48,7 @@ use crate::pve::utils::{
 };
 use crate::pve::{
     ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
-    blocked_reason, check_guest_privs, is_ha_managed, shutdown_menu_icon,
+    blocked_reason, check_guest_privs, shutdown_menu_icon,
 };
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
@@ -600,7 +600,9 @@ impl LoadableComponent for GuestPanelComp {
                     ctx.link().change_view_callback(|_| None),
                 );
                 if let Some(entry) = entry {
-                    dialog = dialog.ha_managed(is_ha_managed(&entry.resource.as_resource_view()));
+                    dialog = dialog.can_overrule_shutdown(PowerAction::can_overrule_shutdown(
+                        &entry.resource.as_resource_view(),
+                    ));
                 }
                 Some(dialog.into())
             }

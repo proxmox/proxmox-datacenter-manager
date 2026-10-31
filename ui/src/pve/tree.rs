@@ -37,7 +37,7 @@ use crate::{
 
 use super::{
     ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
-    blocked_reason, check_guest_privs, is_ha_managed, shutdown_menu_icon, utils,
+    blocked_reason, check_guest_privs, shutdown_menu_icon, utils,
 };
 
 #[derive(Clone, PartialEq)]
@@ -535,9 +535,9 @@ impl LoadableComponent for PveTreeComp {
                     .as_ref()
                     .map(|resource| render_resource_name(resource, false))
                     .unwrap_or_else(|| id.clone());
-                let ha_managed = resource
-                    .as_ref()
-                    .is_some_and(|resource| is_ha_managed(&resource.as_resource_view()));
+                let can_overrule_shutdown = resource.as_ref().is_none_or(|resource| {
+                    PowerAction::can_overrule_shutdown(&resource.as_resource_view())
+                });
                 Some(
                     ConfirmGuestAction::new(
                         *action,
@@ -552,7 +552,7 @@ impl LoadableComponent for PveTreeComp {
                         },
                         ctx.link().change_view_callback(|_| None),
                     )
-                    .ha_managed(ha_managed)
+                    .can_overrule_shutdown(can_overrule_shutdown)
                     .into(),
                 )
             }

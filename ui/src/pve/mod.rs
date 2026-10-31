@@ -413,7 +413,7 @@ fn shutdown_menu_blocked_by(guest: &ResourceView, may_manage: bool) -> Option<St
     PowerAction::Stop.blocked_by(guest, may_manage)
 }
 /// A dialog to confirm a power action on a guest. For a stop, it offers to abort active shutdown
-/// tasks of the guest first, unless HA manages the guest.
+/// tasks of the guest first, like Proxmox VE does, where the guest allows that.
 #[derive(Clone, PartialEq, Properties)]
 pub struct ConfirmGuestAction {
     action: PowerAction,
@@ -422,8 +422,9 @@ pub struct ConfirmGuestAction {
     /// The remote of the guest, named in every question, as guest names and VMIDs repeat across
     /// remotes.
     remote: AttrValue,
-    #[prop_or_default]
-    ha_managed: bool,
+    /// Whether to offer aborting active shutdown tasks of the guest before stopping it.
+    #[prop_or(true)]
+    can_overrule_shutdown: bool,
     /// Called with `(action, overrule_shutdown)` once the user confirms it.
     on_confirm: Callback<(PowerAction, bool)>,
     on_close: Callback<()>,
@@ -446,9 +447,10 @@ impl ConfirmGuestAction {
         })
     }
 
-    /// Whether HA manages the guest, which rules out aborting its shutdown tasks.
-    pub fn ha_managed(mut self, ha_managed: bool) -> Self {
-        self.ha_managed = ha_managed;
+    /// Whether a stop may first abort active shutdown tasks of the guest, see
+    /// [`PowerAction::can_overrule_shutdown`].
+    pub fn can_overrule_shutdown(mut self, can_overrule_shutdown: bool) -> Self {
+        self.can_overrule_shutdown = can_overrule_shutdown;
         self
     }
 }
@@ -512,7 +514,7 @@ fn confirm_guest_action(props: &ConfirmGuestAction) -> Html {
     };
 
     let is_stop = props.action == PowerAction::Stop;
-    let content: Html = if is_stop && !props.ha_managed {
+    let content: Html = if is_stop && props.can_overrule_shutdown {
         Column::new()
             .gap(2)
             .with_child(message)
@@ -543,7 +545,7 @@ fn confirm_guest_action(props: &ConfirmGuestAction) -> Html {
         .on_close({
             let action = props.action;
             // not sent where the checkbox is hidden
-            let overrule = is_stop && *overrule_shutdown && !props.ha_managed;
+            let overrule = is_stop && *overrule_shutdown && props.can_overrule_shutdown;
             let on_confirm = props.on_confirm.clone();
             let on_close = props.on_close.clone();
             move |confirm| {

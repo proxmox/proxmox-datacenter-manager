@@ -84,6 +84,12 @@ impl PowerAction {
         self.not_possible(guest).is_none()
     }
 
+    /// Returns whether a stop of the guest can first abort its active shutdown tasks. Proxmox VE
+    /// rejects that for guests managed by HA.
+    pub fn can_overrule_shutdown(guest: &ResourceView) -> bool {
+        !is_ha_managed(guest)
+    }
+
     fn possible_in_status(self, guest: &ResourceView, status: &str) -> bool {
         match self {
             // Proxmox VE refuses to shut down or reboot a paused, suspended or prelaunch QEMU guest
