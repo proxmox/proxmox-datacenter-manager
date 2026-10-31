@@ -66,17 +66,33 @@ The actions column offers the common life-cycle operations for each guest,
 enabled according to its current state:
 
 * **Start**: power on a stopped guest.
-* **Resume**: resume a paused or suspended QEMU virtual machine, complementing
-  the start, shutdown, and stop actions. Offered only for QEMU guests in a
-  paused, suspended, or prelaunch state.
+* **Resume**: continue a paused QEMU virtual machine. Offered instead of Start
+  for QEMU guests in a paused, suspended, or prelaunch state.
 * **Shutdown**: gracefully shut down a running guest.
-* **Stop**: stop a guest immediately, also one in a paused or failed state. This
-  is like pulling the power plug and may cause data loss, so use it only if the
-  guest does not react to a shutdown. With "Overrule active shutdown tasks"
-  selected in the confirmation, the remote first aborts the shutdown tasks of
-  the guest, as far as its API token may stop them. Otherwise, while a shutdown
-  task for the guest is still running, the stop fails after waiting a few
-  seconds for it. That option is not offered for guests managed by HA.
+* The arrow next to Shutdown opens a menu with the other power actions, like the
+  "Shutdown" button of a guest in Proxmox VE. For containers, it offers only
+  Reboot and Stop.
+
+  * **Reboot**: shut down a running guest and start it again, which applies
+    pending configuration changes.
+  * **Pause**: pause a running QEMU virtual machine, which keeps it in memory.
+    Resume continues it.
+  * **Hibernate**: save the memory of a running QEMU virtual machine to disk and
+    stop it. Start resumes it where it was stopped. Not offered for guests
+    managed by HA, and Proxmox VE refuses it for virtual machines with PCI
+    passthrough.
+  * **Stop**: stop a guest immediately, also one in a paused or failed state.
+    This is like pulling the power plug and may cause data loss, so use it only
+    if the guest does not react to a shutdown. With "Overrule active shutdown
+    tasks" selected in the confirmation (unchecked by default), the remote first
+    aborts the shutdown tasks of the guest, as far as its API token may stop
+    them. Otherwise, while a shutdown task for the guest is still running, the
+    stop fails after waiting a few seconds for it. That option is not offered
+    for guests managed by HA.
+  * **Reset**: reset a QEMU virtual machine immediately, also one in a paused
+    or failed state. This is like pressing the reset button of a computer and
+    may cause data loss.
+
 * **Snapshots**: open the snapshot management dialog for the guest (see below).
 * **Migrate**: migrate the guest to another node, within the same remote
   (cluster) or across remotes.
@@ -86,6 +102,13 @@ enabled according to its current state:
 While a task such as a backup, migration, or snapshot holds the configuration
 lock of a guest, a badge with the lock shows next to its name. The tooltip of a
 disabled action names a missing privilege if one blocks it.
+
+The resource tree of a Proxmox VE remote offers the same power actions and
+Migrate. A selected guest's panel header offers Start or Resume, Shutdown with a menu of
+the other power actions, and Migrate (templates show only Migrate). If the
+guest's status does not allow a shutdown, such as a paused virtual machine, the
+Shutdown button offers the first available action from its menu instead, such as
+Stop.
 
 Snapshots
 ---------
