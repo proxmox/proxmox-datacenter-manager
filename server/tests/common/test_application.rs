@@ -39,6 +39,11 @@ impl TestRemoteState {
             serde_json::from_value(value).expect("failed to deserialize test state value")
         })
     }
+
+    /// Forget all recorded values.
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
 }
 
 /// A PVE remote registered in a [`TestApplication`], passed to the client factory whenever a
@@ -101,6 +106,27 @@ impl TestApplication {
             pve_remotes: HashMap::new(),
             base_dir,
         }
+    }
+
+    /// The state shared by the clients of the PVE remote `name`.
+    pub fn remote_state(&self, name: &str) -> TestRemoteState {
+        self.pve_remotes[name].remote.state.clone()
+    }
+
+    /// Remove all configuration files and forget the state recorded by the remotes' clients.
+    pub fn reset(&self) -> Result<(), Error> {
+        for entry in std::fs::read_dir(self.base_dir.path().join("config"))? {
+            let path = entry?.path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(path)?;
+            } else {
+                std::fs::remove_file(path)?;
+            }
+        }
+        for entry in self.pve_remotes.values() {
+            entry.remote.state.clear();
+        }
+        Ok(())
     }
 
     /// Register a PVE remote called `name`, using `f` to create its client implementation.

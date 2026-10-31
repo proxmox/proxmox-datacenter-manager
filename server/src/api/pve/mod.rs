@@ -238,7 +238,8 @@ pub async fn list_nodes(
         items: { type: PveResource },
     },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
+        permission: &Permission::Anybody,
+        description: "Returns only resources on which the caller has Resource.Audit.",
     },
 )]
 /// Query the cluster's resources.
@@ -248,14 +249,29 @@ pub async fn cluster_resources(
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<PveResource>, Error> {
     let audit = ResourceAudit::new(rpcenv)?;
-    let cluster_resources = connect_to_remote_by_id(&remote)?
-        .cluster_resources(kind)
-        .await?
+    let path = ["resource", remote.as_str()];
+    let remote_visible = audit.allows(&path);
+    if !remote_visible && !audit.any_below(&path)? {
+        http_bail!(FORBIDDEN, "no audited resources on '{remote}'");
+    }
+
+    let query = async {
+        Ok::<_, Error>(
+            connect_to_remote_by_id(&remote)?
+                .cluster_resources(kind)
+                .await?,
+        )
+    };
+    let rows = match query.await {
+        Ok(rows) => rows,
+        Err(err) if remote_visible => return Err(err),
+        Err(_) => http_bail!(BAD_GATEWAY, "cannot query cluster resources"),
+    };
+    Ok(rows
         .into_iter()
         .filter_map(|r| map_pve_resource(&remote, r))
-        .filter(|r| audit.resource(&remote, r));
-
-    Ok(cluster_resources.collect())
+        .filter(|r| audit.resource(&remote, r))
+        .collect())
 }
 
 #[api(
