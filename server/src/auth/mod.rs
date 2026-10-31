@@ -55,10 +55,13 @@ pub async fn check_auth(
     headers: &http::HeaderMap,
     method: &hyper::Method,
 ) -> Result<(String, Box<dyn UserInformation + Sync + Send>), AuthError> {
-    let user_info = CachedUserInfo::new()?;
-
-    proxmox_auth_api::api::http_check_auth(headers, method)
-        .map(move |name| (name, Box::new(user_info) as _))
+    let name = proxmox_auth_api::api::http_check_auth(headers, method)?;
+    Ok((
+        name,
+        Box::new(crate::acl::PlacementPermissions::new(
+            &crate::context::pdm_application(),
+        )?),
+    ))
 }
 
 static AUTH_CONTEXT: OnceLock<PdmAuthContext> = OnceLock::new();
@@ -158,7 +161,8 @@ impl proxmox_auth_api::api::AuthContext for PdmAuthContext {
                 Some(&format!("{}{}{}", auth_id, path, port)),
             )
         }) {
-            let user_info = CachedUserInfo::new()?;
+            let user_info =
+                crate::acl::PlacementPermissions::new(&crate::context::pdm_application())?;
             for (name, privilege) in pdm_api_types::PRIVILEGES {
                 if *name == privs {
                     let mut path_vec = Vec::new();
