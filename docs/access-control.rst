@@ -79,7 +79,7 @@ permission checks in the API.
   Allows access to the system's console
 
 **Sys.PowerManagement**
-  Allows powering off or rebooting the system.
+  Allows powering off or rebooting the system, or the nodes of remotes.
 
 **Resource.Audit**
   Allows auditing guests, storages and other resources.

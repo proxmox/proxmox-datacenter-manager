@@ -230,7 +230,8 @@ a guest or a node in the tree on the right, you can access its more detailed tab
 nodes you can get an overview of their metrics, a read-only view of their notes, their tasks and
 updates as well as access to a "Shell" tab. This last tabs gives you access to the nodes shell,
 making management easy. The "Tasks" tab of a node lists the tasks that ran on it, the one of a guest
-the tasks of the guest, see :ref:`guest_tasks`.
+the tasks of the guest, see :ref:`guest_tasks`. The header of a node panel offers buttons to reboot
+and shut down the node, see :ref:`remote_node_power`.
 
 .. image:: images/screenshots/remote-node-shell.png
   :target: _images/remote-node-shell.png

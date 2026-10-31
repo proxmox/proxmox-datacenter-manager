@@ -93,6 +93,35 @@ displaying content and storage utilization.
 Metrics from Proxmox Backup Server remotes are integrated directly into the central dashboard
 widgets, including RRD graphs for performance and usage monitoring.
 
+.. _remote_node_power:
+
+Rebooting and Shutting Down Nodes
+---------------------------------
+
+A node of a Proxmox VE remote can be rebooted or shut down with the "Reboot" and "Shutdown" buttons
+in the header of its panel, for example to activate a new kernel after an update. The panel of a
+Proxmox Backup Server remote offers the same for its server. This needs the
+``Sys.PowerManagement`` privilege on the node, ``/resource/{remote}/node/{node}``, or for a Proxmox
+Backup Server on ``/resource/{remote}``. The buttons are disabled for a node that its remote reports
+offline.
+
+Before a Proxmox VE node goes down, it shuts down its guests, and stops those that do not shut down
+in time. Guests managed by HA are handled according to the HA shutdown policy of the cluster, which
+can also migrate them to other nodes.
+
+The confirmation names the node and its remote, and for a shutdown warns that
+Proxmox Datacenter Manager cannot start the node again.
+
+The remote answers before the node goes down, so there is no task to follow. The node is then
+unreachable until it is back up, and shows as offline once the other nodes of its cluster notice
+that it is down. If the node is the only endpoint of the remote, the whole remote is unreachable
+meanwhile, and Proxmox Datacenter Manager keeps showing the last known state of its resources,
+including the node as online, until the remote is reachable again.
+
+On the command line, ``proxmox-datacenter-manager-client pve node reboot <remote> <node>`` and
+``proxmox-datacenter-manager-client pbs node reboot <remote>`` reboot a node, and the ``shutdown``
+commands shut it down. When run on a terminal, they ask for confirmation first.
+
 Connection and Certificate Troubleshooting
 -------------------------------------------
 
