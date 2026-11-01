@@ -1232,10 +1232,12 @@ pub async fn probe_tls_connection(
         None => hostname,
     };
     let endpoint = Endpoint::new(authority, Fingerprint::Given(fingerprint.is_some()));
-    client
-        .request(Method::GET, "/", None::<()>)
-        .await
-        .map_err(|err| endpoint.annotate(err, None))?;
+    // Any answer means that the handshake succeeded, which is all this checks. Proxmox VE and
+    // Proxmox Backup Server answer with their web interface, but a proxy in front may not.
+    match client.request(Method::GET, "/", None::<()>).await {
+        Ok(_) | Err(proxmox_client::Error::Api(..) | proxmox_client::Error::Unauthorized) => {}
+        Err(err) => return Err(endpoint.annotate(err, None).into()),
+    }
 
     let cert = invalid_cert.lock().unwrap().take();
     let outcome = if let Some(cert) = cert {
@@ -1258,6 +1260,15 @@ mod tests {
     use futures::channel::mpsc;
     use http::Method;
     use http_body_util::BodyExt;
+    use openssl::asn1::Asn1Time;
+    use openssl::bn::BigNum;
+    use openssl::ec::{EcGroup, EcKey};
+    use openssl::hash::MessageDigest;
+    use openssl::nid::Nid;
+    use openssl::pkey::{PKey, Private};
+    use openssl::ssl::{SslAcceptor, SslMethod};
+    use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
+    use openssl::x509::{X509, X509NameBuilder};
     use proxmox_client::{
         Error as ClientError, HttpApiClient, HttpApiResponse, HttpApiResponseStream,
     };
@@ -1265,9 +1276,11 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Notify;
 
+    use pdm_api_types::remotes::{RemoteType, TlsProbeOutcome};
+
     use super::{
         MultiClient, MultiClientEntry, ONBOARDING_TIMEOUT, RequestTimeoutClient,
-        make_single_endpoint_pve_client, run_remote_operation,
+        make_single_endpoint_pve_client, probe_tls_connection, run_remote_operation,
     };
     use crate::remote_error::{Endpoint, Fingerprint};
 
@@ -1743,6 +1756,115 @@ mod tests {
             .expect_err("completed error unexpectedly succeeded");
 
         assert!(error.is::<CompletedError>());
+    }
+
+    /// A certificate for `name`, valid for 127.0.0.1, signed by `issuer` or by its own key.
+    fn certificate(
+        name: &str,
+        key: &PKey<Private>,
+        issuer: Option<(&X509, &PKey<Private>)>,
+    ) -> X509 {
+        let mut subject = X509NameBuilder::new().unwrap();
+        subject.append_entry_by_text("CN", name).unwrap();
+        let subject = subject.build();
+
+        let mut cert = X509::builder().unwrap();
+        cert.set_version(2).unwrap();
+        let serial = BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap();
+        cert.set_serial_number(&serial).unwrap();
+        cert.set_subject_name(&subject).unwrap();
+        cert.set_pubkey(key).unwrap();
+        cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        let (issuer_name, signing_key) = match issuer {
+            Some((issuer, issuer_key)) => (issuer.subject_name(), issuer_key),
+            None => (subject.as_ref(), key),
+        };
+        cert.set_issuer_name(issuer_name).unwrap();
+        if issuer.is_none() {
+            cert.append_extension(BasicConstraints::new().critical().ca().build().unwrap())
+                .unwrap();
+        } else {
+            let san = SubjectAlternativeName::new()
+                .ip("127.0.0.1")
+                .build(&cert.x509v3_context(None, None))
+                .unwrap();
+            cert.append_extension(san).unwrap();
+        }
+        cert.sign(signing_key, MessageDigest::sha256()).unwrap();
+        cert.build()
+    }
+
+    fn key() -> PKey<Private> {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap()
+    }
+
+    /// A local TLS endpoint that presents `cert` with the rest of its `chain` and answers one
+    /// request with `answer`.
+    fn tls_endpoint(
+        cert: X509,
+        chain: Vec<X509>,
+        key: PKey<Private>,
+        answer: &'static str,
+    ) -> String {
+        let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        acceptor.set_certificate(&cert).unwrap();
+        for cert in chain {
+            acceptor.add_extra_chain_cert(cert).unwrap();
+        }
+        let acceptor = acceptor.build();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let Ok(mut stream) = acceptor.accept(socket) else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut buffer = [0; 1024];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                match std::io::Read::read(&mut stream, &mut buffer) {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => head.extend_from_slice(&buffer[..read]),
+                }
+            }
+            let _ = std::io::Write::write_all(&mut stream, answer.as_bytes());
+        });
+        address.to_string()
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[tokio::test]
+    async fn tls_probe_accepts_any_answer() {
+        let (ca_key, host_key) = (key(), key());
+        let ca = certificate("probe test CA", &ca_key, None);
+        let host = certificate("probe test host", &host_key, Some((&ca, &ca_key)));
+
+        // any answer to the request tells that the handshake succeeded, without a fingerprint and
+        // with the one of the certificate that the probe offers
+        for answer in [
+            OK,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
+        ] {
+            let serve = || tls_endpoint(host.clone(), vec![ca.clone()], host_key.clone(), answer);
+            let offered = match probe_tls_connection(RemoteType::Pbs, serve(), None).await {
+                Ok(TlsProbeOutcome::UntrustedCertificate(info)) => info.fingerprint,
+                Ok(TlsProbeOutcome::TrustedCertificate) => panic!("untrusted CA accepted"),
+                Err(err) => panic!("probe failed with {answer:?}: {err:#}"),
+            };
+            match probe_tls_connection(RemoteType::Pbs, serve(), offered).await {
+                Ok(TlsProbeOutcome::TrustedCertificate) => (),
+                Ok(TlsProbeOutcome::UntrustedCertificate(_)) => panic!("fingerprint not checked"),
+                Err(err) => panic!("offered fingerprint rejected with {answer:?}: {err:#}"),
+            }
+        }
     }
 
     #[tokio::test]
