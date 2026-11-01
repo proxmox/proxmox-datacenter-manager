@@ -17,7 +17,7 @@
 use std::future::Future;
 use std::pin::pin;
 
-use anyhow::{Error, bail};
+use anyhow::Error;
 use tokio::task::JoinHandle;
 
 use proxmox_config_digest::ConfigDigest;
@@ -185,23 +185,40 @@ impl CachingTask {
             log::debug!("querying remote {:?} node {:?}", remote.id, node.hostname);
 
             // if the host is new, we need to query its name
-            let (query_result, connection_state) =
-                match query_node_name(remote, &node.hostname).await {
-                    Ok(node_name) => (Some(node_name), ConnectionState::Reachable),
-                    Err(err) => {
-                        log::error!(
-                            "failed to query info for remote '{}' node '{}' - {err:?}",
-                            remote.id,
-                            node.hostname
-                        );
-                        let reason = remote_error::describe_error(&err);
-                        (None, ConnectionState::Unreachable(reason))
+            let query_result = query_node_name(remote, &node.hostname).await;
+            let connection_state = match &query_result {
+                Ok(_) => Some(ConnectionState::Reachable),
+                Err(err) => {
+                    let reason = remote_error::describe_error(err);
+                    log::error!(
+                        "failed to query info for remote '{}' node '{}' - {reason}",
+                        remote.id,
+                        node.hostname
+                    );
+                    match remote_error::classify_error(err) {
+                        Some(kind) if kind.is_unreachable() => {
+                            Some(ConnectionState::Unreachable(reason))
+                        }
+                        // for example rejected credentials or a missing privilege, which requests
+                        // to other endpoints do not avoid
+                        Some(kind) if kind.is_api_answer() => Some(ConnectionState::Reachable),
+                        // an answer not from the API, such as a gateway error: the endpoint
+                        // answers the cluster status itself, as it is for no node
+                        Some(kind) if kind.is_answer() => {
+                            Some(ConnectionState::Unreachable(reason))
+                        }
+                        // a failure that tells nothing about the endpoint, for example one before
+                        // the request was sent
+                        _ => None,
                     }
-                };
+                }
+            };
 
             let mut cache = RemoteMappingCache::write()?;
-            cache.mark_host_reachable(&remote.id, &node.hostname, connection_state);
-            if let Some(node_name) = query_result {
+            if let Some(connection_state) = connection_state {
+                cache.mark_host_reachable(&remote.id, &node.hostname, connection_state);
+            }
+            if let Ok(Some(node_name)) = query_result {
                 cache.set_node_name(&remote.id, &node.hostname, Some(node_name));
             }
             cache.save()?;
@@ -211,15 +228,21 @@ impl CachingTask {
     }
 }
 
-/// Calls `/cluster/status` directly on a specific node to find its name.
-async fn query_node_name(remote: &Remote, hostname: &str) -> Result<String, Error> {
+/// Calls `/cluster/status` directly on a specific node to find its name, which the status lacks if
+/// it does not mark one node as the local one.
+async fn query_node_name(remote: &Remote, hostname: &str) -> Result<Option<String>, Error> {
     log::trace!("querying node name {hostname:?} for remote {:?}", remote.id);
     let client = server::connection::make_pve_client_with_endpoint(remote, Some(hostname))?;
     let node_status_list = client.cluster_status().await?;
-    for node in node_status_list {
-        if node.local == Some(true) {
-            return Ok(node.name);
-        }
+    let name = node_status_list
+        .into_iter()
+        .find(|node| node.local == Some(true))
+        .map(|node| node.name);
+    if name.is_none() {
+        log::warn!(
+            "the cluster status of remote '{}' node '{hostname}' names no local node",
+            remote.id
+        );
     }
-    bail!("failed to connect to node {hostname}");
+    Ok(name)
 }
