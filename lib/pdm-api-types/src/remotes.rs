@@ -4,7 +4,7 @@ use http::Uri;
 use serde::{Deserialize, Serialize};
 
 use proxmox_schema::property_string::PropertyString;
-use proxmox_schema::{ApiType, Schema, StringSchema, Updater, api};
+use proxmox_schema::{ApiStringFormat, ApiType, Schema, StringSchema, Updater, api};
 use proxmox_section_config::typed::ApiSectionDataEntry;
 use proxmox_section_config::{SectionConfig, SectionConfigPlugin};
 
@@ -89,6 +89,7 @@ pub const CREATE_TOKEN_SCHEMA: Schema = crate::PROXMOX_TOKEN_NAME_SCHEMA
             items: {
                 type: String,
                 description: "A cluster node IP or hostname.",
+                format: &ApiStringFormat::PropertyString(&NodeUrl::API_SCHEMA),
             },
         },
         "web-url": {

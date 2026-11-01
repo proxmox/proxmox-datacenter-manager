@@ -270,6 +270,7 @@ impl TaskStateType {
 #[api(
     properties: {
         upid: { schema: UPID::API_SCHEMA },
+        node: { schema: NODE_SCHEMA },
     },
 )]
 #[derive(Clone, Serialize, Deserialize)]
@@ -710,6 +711,14 @@ mod tests {
         assert_schema_accepts(&from_json::<firewall::RemoteFirewallStatus>(json!({
             "remote": "remote",
             "nodes": [],
+        })));
+        let fingerprint = ["0a"; 32].join(":");
+        assert_schema_accepts(&from_json::<remotes::Remote>(json!({
+            "type": "pve",
+            "id": "remote",
+            "nodes": ["pve1:8006", format!("hostname=10.0.0.2,fingerprint={fingerprint}")],
+            "authid": "root@pam!pdm",
+            "token": "secret",
         })));
         assert_schema_accepts(&from_json::<remote_updates::NodeUpdateSummary>(json!({
             "number-of-updates": 0, "last-refresh": 0, "status": "success",
