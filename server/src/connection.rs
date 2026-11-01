@@ -950,6 +950,8 @@ macro_rules! try_request {
             let mut last_err: Option<proxmox_client::Error> = None;
             // the endpoint that timed out last
             let mut timed_out: Option<Endpoint> = None;
+            // why the last endpoint that was skipped for its back-off failed before
+            let mut backed_off: Option<String> = None;
             // remember the first endpoint to retry once at the end if it only failed to connect
             let mut connect_retry = None;
             let mut first = true;
@@ -964,7 +966,7 @@ macro_rules! try_request {
                 // check if we're still in the back-off time frame of the host
                 {
                     let cache = crate::remote_cache::RemoteMappingCache::get();
-                    if let Some((back_off_time, _)) =
+                    if let Some((back_off_time, last_error)) =
                         cache.host_time_to_next_try(&$self.remote, &hostname, epoch_i64())
                     {
                         if back_off_time > 0 {
@@ -974,6 +976,7 @@ macro_rules! try_request {
                                 hostname,
                                 back_off_time
                             );
+                            backed_off = Some(last_error);
                             continue;
                         }
                     }
@@ -1105,6 +1108,10 @@ macro_rules! try_request {
                 let path = $path_and_query;
                 log::error!("client timed out on request {path}, no remotes reachable, giving up");
                 Err(request_timeout_error(&endpoint))
+            } else if let Some(reason) = backed_off {
+                // other requests put every endpoint into its back-off after the check of the
+                // remote above
+                Err(remote_error::unreachable_error(&reason))
             } else {
                 let path = $path_and_query;
                 log::error!("Unknown client error out on request {path}");
