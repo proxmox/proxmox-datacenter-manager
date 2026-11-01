@@ -48,6 +48,8 @@ pub(super) enum ControlMsg {
     TriggerMetricCollection(Option<String>, oneshot::Sender<()>),
     /// Collect a remote's newest metrics for a view, unless it was attempted recently.
     CollectForView(String, oneshot::Sender<()>),
+    /// Drop the collection state of a removed remote.
+    ForgetRemote(String),
 }
 
 /// Task which periodically collects metrics from all remotes and stores
@@ -144,16 +146,33 @@ impl RemoteMetricCollectionTask {
 
     /// Handle a control message for force-triggered collection.
     async fn handle_control_message(&mut self, message: ControlMsg) {
+        let (remote, for_view, done_tx) = match message {
+            ControlMsg::TriggerMetricCollection(remote, done_tx) => (remote, false, done_tx),
+            ControlMsg::CollectForView(remote, done_tx) => (Some(remote), true, done_tx),
+            ControlMsg::ForgetRemote(remote) => {
+                // The cleanup on each tick misses a remote that was added again in between.
+                self.state.retain(|name| *name != remote);
+                return;
+            }
+        };
+
         if let Some(remotes) = Self::load_remote_config() {
-            let done_tx = match message {
-                ControlMsg::TriggerMetricCollection(Some(remote), done_tx) => {
+            match remote {
+                Some(remote) if for_view => {
+                    if self.view_collection_due(&remote) {
+                        log::debug!(
+                            "starting metric collection for remote '{remote}' - triggered by a view"
+                        );
+                        self.fetch_remotes(&remotes, &[remote]).await;
+                    }
+                }
+                Some(remote) => {
                     log::debug!(
                         "starting metric collection for remote '{remote}'- triggered by control message"
                     );
                     self.fetch_remotes(&remotes, &[remote]).await;
-                    done_tx
                 }
-                ControlMsg::TriggerMetricCollection(None, done_tx) => {
+                None => {
                     log::debug!(
                         "starting metric collection from all remotes - triggered by control message"
                     );
@@ -162,18 +181,8 @@ impl RemoteMetricCollectionTask {
                         .map(|(name, _)| name.into())
                         .collect::<Vec<String>>();
                     self.fetch_remotes(&remotes, &to_fetch).await;
-                    done_tx
                 }
-                ControlMsg::CollectForView(remote, done_tx) => {
-                    if self.view_collection_due(&remote) {
-                        log::debug!(
-                            "starting metric collection for remote '{remote}' - triggered by a view"
-                        );
-                        self.fetch_remotes(&remotes, &[remote]).await;
-                    }
-                    done_tx
-                }
-            };
+            }
 
             // We don't care about the result, if the caller does not wait for the result, it
             // might have dropped the receiver already.
@@ -750,6 +759,37 @@ pub(super) mod tests {
 
         drop(task);
         assert_eq!(handle.await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_forget_remote() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(10);
+        let state_file = tempfile::NamedTempFile::new().unwrap();
+        let mut state = MetricCollectionState::new(state_file.path().into(), get_create_options());
+        for remote in ["pve-0-pass", "pve-1-pass"] {
+            state.set_status(
+                remote.into(),
+                RemoteStatus {
+                    last_collection: Some(NOW),
+                    ..Default::default()
+                },
+            );
+        }
+        let (_control_tx, control_rx) = tokio::sync::mpsc::channel(10);
+        let app = TestContextFactory().make_pdm_application().unwrap();
+
+        let mut task = RemoteMetricCollectionTask {
+            app,
+            state,
+            metric_data_tx: tx,
+            control_message_rx: control_rx,
+        };
+
+        task.handle_control_message(ControlMsg::ForgetRemote("pve-0-pass".into()))
+            .await;
+
+        assert!(task.state.get_status("pve-0-pass").is_none());
+        assert!(task.state.get_status("pve-1-pass").is_some());
     }
 
     #[tokio::test]

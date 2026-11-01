@@ -322,6 +322,7 @@ async fn run(app: PdmApplication, debug: bool) -> Result<(), Error> {
 
     let init_result: Result<(), Error> = try_block!({
         proxmox_rest_server::register_task_control_commands(&mut command_sock)?;
+        metric_collection::register_forget_remote_command(&mut command_sock)?;
         command_sock.spawn(proxmox_rest_server::last_worker_future())?;
         proxmox_daemon::catch_shutdown_signal(proxmox_rest_server::last_worker_future())?;
         proxmox_daemon::catch_reload_signal(proxmox_rest_server::last_worker_future())?;

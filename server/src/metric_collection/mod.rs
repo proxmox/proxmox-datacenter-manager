@@ -4,9 +4,12 @@ use std::sync::OnceLock;
 
 use anyhow::{Error, bail, format_err};
 use nix::sys::stat::Mode;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::oneshot;
+
+use proxmox_daemon::command_socket::CommandSocket;
 
 use pdm_api_types::RemoteMetricCollectionStatus;
 use pdm_buildcfg::PDM_STATE_DIR_M;
@@ -120,6 +123,54 @@ pub async fn collect_metrics_for_view(remote: String) -> Result<(), Error> {
     Ok(())
 }
 
+/// The command of the API daemon's command socket that drops the state of a removed remote.
+const FORGET_REMOTE_COMMAND: &str = "metric-collection-forget-remote";
+
+/// Drop the metric collection state of a removed remote, so that a new remote with the same ID
+/// does not show it as its own.
+///
+/// The collection task runs in the API daemon, while remotes are removed in the privileged daemon
+/// or the admin CLI, which pass this on through the command socket of the API daemon. Does not
+/// wait for the state to be dropped, but a collection requested afterwards sees it dropped.
+pub async fn forget_remote(remote: String) -> Result<(), Error> {
+    if let Some(sender) = CONTROL_MESSAGE_TX.get() {
+        sender.send(ControlMsg::ForgetRemote(remote)).await?;
+        return Ok(());
+    }
+
+    let pid = proxmox_rest_server::read_pid(pdm_buildcfg::PDM_API_PID_FN)?;
+    let socket = proxmox_daemon::command_socket::path_from_pid(pid);
+    proxmox_daemon::command_socket::send(socket, &forget_remote_command(&remote)).await?;
+    Ok(())
+}
+
+/// Register the command through which other processes drop the state of a removed remote, see
+/// [`forget_remote`].
+pub fn register_forget_remote_command(command_socket: &mut CommandSocket) -> Result<(), Error> {
+    command_socket.register_command(FORGET_REMOTE_COMMAND.to_string(), |args| {
+        let sender = CONTROL_MESSAGE_TX
+            .get()
+            .ok_or_else(|| format_err!("the metric collection is not running"))?;
+        queue_forget_remote(sender, args)
+    })
+}
+
+/// The command that [`forget_remote`] sends to the command socket of the API daemon.
+fn forget_remote_command(remote: &str) -> Value {
+    json!({ "command": FORGET_REMOTE_COMMAND, "args": { "remote": remote } })
+}
+
+/// Handle the arguments of the command of [`forget_remote_command`]. The message is queued before
+/// the command is answered, so it comes before a collection that a later add of the remote asks
+/// for.
+fn queue_forget_remote(sender: &Sender<ControlMsg>, args: Option<&Value>) -> Result<Value, Error> {
+    let remote = args
+        .and_then(|args| args["remote"].as_str())
+        .ok_or_else(|| format_err!("no remote given"))?;
+    sender.try_send(ControlMsg::ForgetRemote(remote.to_string()))?;
+    Ok(Value::Null)
+}
+
 async fn send_trigger(
     sender: &Sender<ControlMsg>,
     message: impl FnOnce(oneshot::Sender<()>) -> ControlMsg,
@@ -170,6 +221,36 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn forget_remote_through_the_command_socket() {
+        let (sender, mut receiver) = mpsc::channel(2);
+        let (done_sender, _done_receiver) = oneshot::channel();
+        sender
+            .try_send(ControlMsg::TriggerMetricCollection(None, done_sender))
+            .unwrap();
+
+        // the handler takes what the other processes send, and queues it after earlier messages
+        let command = forget_remote_command("pve-1");
+        assert_eq!(command["command"], FORGET_REMOTE_COMMAND);
+        queue_forget_remote(&sender, command.get("args")).unwrap();
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ControlMsg::TriggerMetricCollection(None, _))
+        ));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ControlMsg::ForgetRemote(remote)) if remote == "pve-1"
+        ));
+
+        assert!(queue_forget_remote(&sender, None).is_err());
+        assert!(queue_forget_remote(&sender, Some(&json!({ "remote": 1 }))).is_err());
+        // a full queue is an error for the removal to log, not a wait inside the command socket
+        for _ in 0..2 {
+            queue_forget_remote(&sender, command.get("args")).unwrap();
+        }
+        assert!(queue_forget_remote(&sender, command.get("args")).is_err());
+    }
 
     #[tokio::test]
     async fn best_effort_trigger_does_not_wait_for_queue_capacity() {

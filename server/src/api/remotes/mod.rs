@@ -845,6 +845,11 @@ pub async fn remove_remote(id: String, delete_token: bool) -> Result<(), Error> 
         log::error!("failed to clean up the task cache of removed remote {id}: {err}");
     }
 
+    // A new remote with the same ID would otherwise show the last collection of this one.
+    if let Err(err) = crate::metric_collection::forget_remote(id.clone()).await {
+        log::error!("failed to drop the metric collection state of removed remote {id}: {err}");
+    }
+
     // Drop any Ceph members that referenced this remote (and clusters left
     // empty). Best-effort: the remote is already gone, so a cleanup failure
     // must not fail the removal.
