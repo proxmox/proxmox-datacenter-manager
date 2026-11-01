@@ -944,7 +944,7 @@ pub struct ResourcesStatus {
 }
 
 #[api]
-#[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 /// Basic remote status
 pub enum RemoteStatus {
     /// Remote is healthy and reachable
