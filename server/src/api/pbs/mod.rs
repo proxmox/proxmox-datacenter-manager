@@ -11,7 +11,8 @@ use pdm_api_types::remotes::{
     NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteListEntry, RemoteType, TlsProbeOutcome,
 };
 use pdm_api_types::{
-    Authid, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid,
+    Authid, CERT_FINGERPRINT_SHA256_SCHEMA, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT,
+    PRIV_RESOURCE_MODIFY, RemoteUpid,
 };
 
 use crate::api::remotes::RemoteIterator;
@@ -215,8 +216,7 @@ async fn list_snapshots(
                 description: "Hostname (with optional port) of the target remote",
             },
             fingerprint: {
-                type: String,
-                description: "Fingerprint of the target remote.",
+                schema: CERT_FINGERPRINT_SHA256_SCHEMA,
                 optional: true,
             },
         },
@@ -265,8 +265,7 @@ where
                 description: "Hostname (with optional port) of the target remote",
             },
             fingerprint: {
-                type: String,
-                description: "Fingerprint of the target remote.",
+                schema: CERT_FINGERPRINT_SHA256_SCHEMA,
                 optional: true,
             },
             "authid": {
@@ -334,8 +333,7 @@ pub async fn scan_remote_pbs(
                 description: "Hostname (with optional port) of the target remote",
             },
             fingerprint: {
-                type: String,
-                description: "Fingerprint of the target remote.",
+                schema: CERT_FINGERPRINT_SHA256_SCHEMA,
                 optional: true,
             },
         },

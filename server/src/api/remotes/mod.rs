@@ -24,7 +24,9 @@ use pdm_api_types::remotes::{
     RemoteUpdater, TlsProbeOutcome,
 };
 use pdm_api_types::rrddata::RemoteDatapoint;
-use pdm_api_types::{Authid, ConfigDigest, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
+use pdm_api_types::{
+    Authid, ConfigDigest, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY,
+};
 use pve_api_types::ClusterOptionsTokenPolicy;
 
 use crate::metric_collection::trigger_remote_metric_collection;
@@ -742,6 +744,7 @@ pub fn update_remote(
             id: { schema: REMOTE_ID_SCHEMA },
             node: {
                 type: String,
+                format: &HOST_OPTIONAL_PORT_FORMAT,
                 description: "Hostname of the configured node to probe.",
             },
         },

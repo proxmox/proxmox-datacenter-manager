@@ -21,8 +21,8 @@ use pdm_api_types::remotes::{
 };
 use pdm_api_types::resource::PveResource;
 use pdm_api_types::{
-    Authid, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_DELETE,
-    PRIV_RESOURCE_MODIFY, RemoteUpid,
+    Authid, CERT_FINGERPRINT_SHA256_SCHEMA, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT,
+    PRIV_RESOURCE_DELETE, PRIV_RESOURCE_MODIFY, RemoteUpid,
 };
 
 use pve_api_types::ClusterNodeIndexResponseStatus;
@@ -489,8 +489,7 @@ fn check_guest_delete_perms(
                 description: "Hostname (with optional port) of the target remote",
             },
             fingerprint: {
-                type: String,
-                description: "Fingerprint of the target remote.",
+                schema: CERT_FINGERPRINT_SHA256_SCHEMA,
                 optional: true,
             },
         },
@@ -525,8 +524,7 @@ async fn probe_tls(
                 description: "Hostname (with optional port) of the target remote",
             },
             fingerprint: {
-                type: String,
-                description: "Fingerprint of the target remote.",
+                schema: CERT_FINGERPRINT_SHA256_SCHEMA,
                 optional: true,
             },
             "authid": {
@@ -622,8 +620,7 @@ fn scanned_node_url(node: pve_api_types::ClusterNodeIndexResponse) -> PropertySt
                 description: "Hostname (with optional port) of the target remote",
             },
             fingerprint: {
-                type: String,
-                description: "Fingerprint of the target remote.",
+                schema: CERT_FINGERPRINT_SHA256_SCHEMA,
                 optional: true,
             },
         },
