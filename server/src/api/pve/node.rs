@@ -5,11 +5,12 @@ use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
+use pdm_api_types::pve::PVE_CONFIG_DIGEST_SCHEMA;
 use pdm_api_types::{
-    Authid, NODE_SCHEMA, NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_SYS_POWER_MANAGEMENT,
-    remotes::REMOTE_ID_SCHEMA,
+    Authid, NODE_SCHEMA, NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY,
+    PRIV_SYS_POWER_MANAGEMENT, remotes::REMOTE_ID_SCHEMA,
 };
-use pve_api_types::{NodeConfig, NodePower, StorageContent};
+use pve_api_types::{NodeConfig, NodePower, StorageContent, UpdateNodeConfig};
 
 use crate::api::pve::{sdn, storage};
 
@@ -21,7 +22,12 @@ pub const ROUTER: Router = Router::new()
 const SUBDIRS: SubdirMap = &sorted!([
     ("apt", &crate::api::remotes::updates::APT_ROUTER),
     ("capabilities", &CAPABILITIES_ROUTER),
-    ("config", &Router::new().get(&API_METHOD_GET_CONFIG)),
+    (
+        "config",
+        &Router::new()
+            .get(&API_METHOD_GET_CONFIG)
+            .put(&API_METHOD_UPDATE_CONFIG)
+    ),
     ("firewall", &super::firewall::NODE_FW_ROUTER),
     ("rrddata", &super::rrddata::NODE_RRD_ROUTER),
     ("network", &Router::new().get(&API_METHOD_GET_NETWORK)),
@@ -64,6 +70,49 @@ async fn get_config(remote: String, node: String) -> Result<NodeConfig, Error> {
     let client = super::connect_to_remote_by_id(&remote)?;
     let result = client.node_config(&node, None).await?;
     Ok(result)
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: { schema: NODE_SCHEMA },
+            description: {
+                type: String,
+                description: "The notes of the node, shown as Markdown.",
+                max_length: 65536,
+            },
+            digest: {
+                schema: PVE_CONFIG_DIGEST_SCHEMA,
+                optional: true,
+            },
+        },
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}"], PRIV_RESOURCE_MODIFY, false),
+    },
+)]
+/// Change the notes of the node.
+async fn update_config(
+    remote: String,
+    node: String,
+    description: String,
+    digest: Option<String>,
+) -> Result<(), Error> {
+    let client = super::connect_to_remote_for_node(&remote, &node)?;
+    let params = UpdateNodeConfig {
+        description: Some(description),
+        digest,
+        acme: None,
+        acmedomain: Default::default(),
+        ballooning_target: None,
+        delete: None,
+        location: None,
+        startall_onboot_delay: None,
+        wakeonlan: None,
+    };
+    client.set_node_config(&node, params).await?;
+    Ok(())
 }
 
 const STORAGE_ROUTER: Router = Router::new()
