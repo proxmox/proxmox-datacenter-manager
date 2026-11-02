@@ -15,6 +15,7 @@ use proxmox_section_config::{SectionConfig, SectionConfigPlugin, typed::ApiSecti
 
 use crate::{
     PROXMOX_SAFE_ID_REGEX, SINGLE_LINE_COMMENT_SCHEMA, VIEW_ID_SCHEMA,
+    pve::PVE_TAG_REGEX,
     remotes::{REMOTE_ID_SCHEMA, RemoteType},
     resource::{GuestType, ResourceType},
 };
@@ -22,9 +23,6 @@ use crate::{
 const_regex! {
     /// Regex for matching global resource IDs
     pub GLOBAL_RESOURCE_ID_REGEX = concatcp!(r"^", SAFE_ID_REGEX_STR, r"(\/", SAFE_ID_REGEX_STR, r")+$");
-
-    /// Regex for the guest tags Proxmox VE accepts.
-    PVE_TAG_REGEX = r"^(?i)[a-z0-9_][a-z0-9_\-+.]*$";
 
     /// Regex for the Proxmox VE resource pool names, which can be nested up to three levels.
     PVE_POOL_ID_REGEX = r"^[A-Za-z0-9.\-_]+(?:/[A-Za-z0-9.\-_]+){0,2}$";

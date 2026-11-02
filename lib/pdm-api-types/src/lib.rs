@@ -17,6 +17,8 @@ pub use acl::*;
 
 pub mod pbs;
 
+pub mod pve;
+
 mod node_config;
 pub use node_config::*;
 

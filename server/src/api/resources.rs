@@ -1378,12 +1378,8 @@ pub(super) fn map_pve_lxc(remote: &str, resource: ClusterResource) -> Option<Pve
             status: resource.status.unwrap_or_default(),
             tags: resource
                 .tags
-                .map(|tags| {
-                    tags.as_str()
-                        .split(&[';', ',', ' '])
-                        .filter_map(|s| (!s.is_empty()).then_some(s.to_string()))
-                        .collect()
-                })
+                .as_deref()
+                .map(pdm_api_types::pve::split_pve_tags)
                 .unwrap_or_default(),
             template: resource.template.unwrap_or_default(),
             uptime: resource.uptime.unwrap_or_default() as u64,
@@ -1414,12 +1410,8 @@ pub(super) fn map_pve_qemu(remote: &str, resource: ClusterResource) -> Option<Pv
             status: resource.status.unwrap_or_default(),
             tags: resource
                 .tags
-                .map(|tags| {
-                    tags.as_str()
-                        .split(&[';', ',', ' '])
-                        .filter_map(|s| (!s.is_empty()).then_some(s.to_string()))
-                        .collect()
-                })
+                .as_deref()
+                .map(pdm_api_types::pve::split_pve_tags)
                 .unwrap_or_default(),
             template: resource.template.unwrap_or_default(),
             uptime: resource.uptime.unwrap_or_default() as u64,
