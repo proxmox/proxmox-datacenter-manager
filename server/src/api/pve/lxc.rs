@@ -8,22 +8,26 @@ use proxmox_router::{
 };
 use proxmox_schema::{IntegerSchema, ObjectSchema, StringSchema, api};
 use proxmox_sortable_macro::sortable;
-use pve_api_types::PendingConfigValue;
+use pve_api_types::{PendingConfigValue, UpdateLxcConfig};
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::{
     Authid, ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE,
-    PRIV_RESOURCE_MIGRATE, PRIV_SYS_CONSOLE, RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
+    PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_SYS_CONSOLE, RemoteUpid,
+    SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
 };
 
 use crate::api::nodes::vncwebsocket::required_integer_param;
 use crate::api::pve::get_remote;
 use crate::api::remotes::shell::TermTicketType;
+use crate::api::resources::refresh_cached_resources;
 
 use super::{
-    check_guest_delete_perms, check_guest_list_permissions, check_guest_permissions,
+    LXC_UPDATE_DELETABLE, LXC_UPDATE_PROPERTIES, check_guest_delete_perms,
+    check_guest_list_permissions, check_guest_permissions, check_tag_change_privs,
     connect_to_remote, connect_to_remote_by_id, new_remote_upid, query_all_nodes,
+    validate_guest_config_update,
 };
 
 use super::find_node_for_vm;
@@ -37,7 +41,12 @@ const LXC_VM_ROUTER: Router = Router::new()
     .subdirs(LXC_VM_SUBDIRS);
 #[sortable]
 const LXC_VM_SUBDIRS: SubdirMap = &sorted!([
-    ("config", &Router::new().get(&API_METHOD_LXC_GET_CONFIG)),
+    (
+        "config",
+        &Router::new()
+            .get(&API_METHOD_LXC_GET_CONFIG)
+            .put(&API_METHOD_LXC_UPDATE_CONFIG)
+    ),
     ("pending", &Router::new().get(&API_METHOD_LXC_GET_PENDING)),
     ("firewall", &super::firewall::LXC_FW_ROUTER),
     ("rrddata", &super::rrddata::LXC_RRD_ROUTER),
@@ -179,6 +188,59 @@ pub async fn lxc_get_config(
     Ok(pve
         .lxc_get_config(&node, vmid, state.current(), snapshot)
         .await?)
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+            update: {
+                type: UpdateLxcConfig,
+                flatten: true,
+            },
+        },
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MODIFY, false),
+        description: "Changing the tags also requires Resource.Modify on /resource/{remote}.",
+    },
+)]
+/// Change allowed CPU, memory, hostname, general options, tags, or notes of a remote LXC
+/// container. Changes that a running container cannot apply stay pending until it is stopped and
+/// started again.
+pub async fn lxc_update_config(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    update: UpdateLxcConfig,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<(), Error> {
+    let value = serde_json::to_value(&update)?;
+    let changes =
+        validate_guest_config_update(&value, LXC_UPDATE_PROPERTIES, LXC_UPDATE_DELETABLE)?;
+
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let remote_privs = CachedUserInfo::new()?.lookup_privs(&auth_id, &["resource", &remote]);
+    check_tag_change_privs(changes.tags, &remote, remote_privs)?;
+
+    let (remotes, _) = pdm_config::remotes::config()?;
+    let remote = get_remote(&remotes, &remote)?;
+    let pve = super::connect(remote)?;
+
+    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+
+    pve.lxc_update_config(&node, vmid, update).await?;
+
+    refresh_cached_resources(remote);
+    Ok(())
 }
 
 #[api(

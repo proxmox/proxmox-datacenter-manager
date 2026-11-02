@@ -20,6 +20,7 @@ pub const ROUTER: Router = Router::new()
 #[sortable]
 const SUBDIRS: SubdirMap = &sorted!([
     ("apt", &crate::api::remotes::updates::APT_ROUTER),
+    ("capabilities", &CAPABILITIES_ROUTER),
     ("config", &Router::new().get(&API_METHOD_GET_CONFIG)),
     ("firewall", &super::firewall::NODE_FW_ROUTER),
     ("rrddata", &super::rrddata::NODE_RRD_ROUTER),
@@ -251,4 +252,52 @@ async fn get_subscription(
     let client = super::connect_to_remote_by_id(&remote)?;
     let result = client.get_subscription(&node).await?;
     Ok(result)
+}
+
+const CAPABILITIES_ROUTER: Router = Router::new()
+    .get(&list_subdirs_api_method!(CAPABILITIES_SUBDIRS))
+    .subdirs(CAPABILITIES_SUBDIRS);
+
+const CAPABILITIES_SUBDIRS: SubdirMap = &[("qemu", &QEMU_CAPABILITIES_ROUTER)];
+
+const QEMU_CAPABILITIES_ROUTER: Router = Router::new()
+    .get(&list_subdirs_api_method!(QEMU_CAPABILITIES_SUBDIRS))
+    .subdirs(QEMU_CAPABILITIES_SUBDIRS);
+
+const QEMU_CAPABILITIES_SUBDIRS: SubdirMap =
+    &[("cpu", &Router::new().get(&API_METHOD_QEMU_CPU_CAPABILITIES))];
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: { schema: NODE_SCHEMA },
+            arch: {
+                type: pve_api_types::ClusterResourceHostArch,
+                optional: true,
+            },
+        },
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "node", "{node}"], PRIV_RESOURCE_AUDIT, false),
+    },
+    returns: {
+        type: Array,
+        description: "A list of QEMU CPU models supported by the node.",
+        items: {
+            type: pve_api_types::QemuCpuModel,
+        }
+    }
+)]
+/// List all custom and default QEMU CPU models available on a node.
+async fn qemu_cpu_capabilities(
+    remote: String,
+    node: String,
+    arch: Option<pve_api_types::ClusterResourceHostArch>,
+) -> Result<Vec<pve_api_types::QemuCpuModel>, Error> {
+    let client = super::connect_to_remote_for_node(&remote, &node)?;
+    client
+        .qemu_cpu_capabilities(&node, arch)
+        .await
+        .map_err(Into::into)
 }

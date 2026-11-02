@@ -1228,6 +1228,15 @@ pub(crate) async fn get_resources_for_remote(
     }
 }
 
+/// Fetch the resources of a remote in the background and replace its cached ones, for a change
+/// made through PDM to show in the resource lists with their next load rather than once the cache
+/// expires. Coalesced per remote through [`refresh_resources`].
+pub(crate) fn refresh_cached_resources(remote: &Remote) {
+    std::mem::drop(refresh_resources(remote, || {
+        fetch_and_cache_resources(remote.clone())
+    }));
+}
+
 const REMOTE_RESOURCES_CACHE_KEY: &str = "resources";
 
 /// Read cached resource data from the cache

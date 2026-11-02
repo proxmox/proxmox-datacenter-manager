@@ -11,20 +11,25 @@ use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::{
     Authid, CIDR_FORMAT, ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT,
-    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_SYS_CONSOLE, RemoteUpid,
-    SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
+    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_SYS_CONSOLE,
+    RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
 };
 
-use pve_api_types::{PendingConfigValue, QemuMigratePreconditions, StartQemuMigrationType};
+use pve_api_types::{
+    PendingConfigValue, QemuMigratePreconditions, StartQemuMigrationType, UpdateQemuConfig,
+};
 use serde_json::Value;
 
 use crate::api::nodes::vncwebsocket::required_integer_param;
 use crate::api::pve::get_remote;
 use crate::api::remotes::shell::TermTicketType;
+use crate::api::resources::refresh_cached_resources;
 
 use super::{
-    check_guest_delete_perms, check_guest_list_permissions, check_guest_permissions,
-    connect_to_remote, connect_to_remote_by_id, find_node_for_vm, new_remote_upid, query_all_nodes,
+    QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, check_guest_delete_perms,
+    check_guest_list_permissions, check_guest_permissions, check_qemu_startup_change_privs,
+    check_tag_change_privs, connect_to_remote, connect_to_remote_by_id, find_node_for_vm,
+    new_remote_upid, query_all_nodes, validate_guest_config_update,
 };
 
 pub const ROUTER: Router = Router::new()
@@ -36,7 +41,12 @@ const QEMU_VM_ROUTER: Router = Router::new()
     .subdirs(QEMU_VM_SUBDIRS);
 #[sortable]
 const QEMU_VM_SUBDIRS: SubdirMap = &sorted!([
-    ("config", &Router::new().get(&API_METHOD_QEMU_GET_CONFIG)),
+    (
+        "config",
+        &Router::new()
+            .get(&API_METHOD_QEMU_GET_CONFIG)
+            .put(&API_METHOD_QEMU_UPDATE_CONFIG)
+    ),
     ("pending", &Router::new().get(&API_METHOD_QEMU_GET_PENDING)),
     ("firewall", &super::firewall::QEMU_FW_ROUTER),
     ("rrddata", &super::rrddata::QEMU_RRD_ROUTER),
@@ -187,6 +197,59 @@ pub async fn qemu_get_config(
     Ok(pve
         .qemu_get_config(&node, vmid, state.current(), snapshot)
         .await?)
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+            update: {
+                type: UpdateQemuConfig,
+                flatten: true,
+            },
+        },
+    },
+    access: {
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MODIFY, false),
+        description: "Changing the tags also requires Resource.Modify on /resource/{remote}, and changing, deleting, or reverting the startup order requires System.Modify on /resource/{remote}.",
+    },
+)]
+/// Change allowed CPU, memory, and general options, tags, or notes of a remote QEMU VM. Changes
+/// that a running VM cannot apply stay pending until it is stopped and started again.
+pub async fn qemu_update_config(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    update: UpdateQemuConfig,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<(), Error> {
+    let value = serde_json::to_value(&update)?;
+    let changes =
+        validate_guest_config_update(&value, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)?;
+
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let remote_privs = CachedUserInfo::new()?.lookup_privs(&auth_id, &["resource", &remote]);
+    check_tag_change_privs(changes.tags, &remote, remote_privs)?;
+    check_qemu_startup_change_privs(changes.startup, &remote, remote_privs)?;
+
+    let (remotes, _) = pdm_config::remotes::config()?;
+    let remote = get_remote(&remotes, &remote)?;
+    let pve = super::connect(remote)?;
+
+    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+
+    pve.qemu_update_config(&node, vmid, update).await?;
+
+    refresh_cached_resources(remote);
+    Ok(())
 }
 
 #[api(

@@ -22,7 +22,7 @@ use pdm_api_types::remotes::{
 use pdm_api_types::resource::PveResource;
 use pdm_api_types::{
     Authid, CERT_FINGERPRINT_SHA256_SCHEMA, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT,
-    PRIV_RESOURCE_DELETE, PRIV_RESOURCE_MODIFY, RemoteUpid,
+    PRIV_RESOURCE_DELETE, PRIV_RESOURCE_MODIFY, PRIV_SYS_MODIFY, RemoteUpid,
 };
 
 use pve_api_types::ClusterNodeIndexResponseStatus;
@@ -483,6 +483,269 @@ where
     }
 }
 
+/// CPU (`VM.Config.CPU`), memory (`VM.Config.Memory`), and general options (`VM.Config.Options`)
+/// of a QEMU guest that can be modified or reverted through PDM, plus tags (requiring
+/// `Resource.Modify` on the remote).
+pub(super) const QEMU_UPDATE_PROPERTIES: &[&str] = &[
+    // VM.Config.CPU
+    "sockets",
+    "cores",
+    "cpu",
+    "vcpus",
+    "cpulimit",
+    "cpuunits",
+    "numa",
+    // VM.Config.Memory
+    "memory",
+    "balloon",
+    "shares",
+    "allow-ksm",
+    // VM.Config.Options
+    "name",
+    "description",
+    "tags",
+    "onboot",
+    // Changing, deleting, or reverting also requires System.Modify on `/resource/{remote}`.
+    "startup",
+    "ostype",
+    "localtime",
+    "startdate",
+    "agent",
+    "protection",
+    "autostart",
+    "keyboard",
+    "migrate_downtime",
+    "migrate_speed",
+    "reboot",
+    "tdf",
+];
+
+/// Properties of a QEMU guest that can be deleted through PDM.
+pub(super) const QEMU_UPDATE_DELETABLE: &[&str] = &[
+    "sockets",
+    "cores",
+    "cpu",
+    "vcpus",
+    "cpulimit",
+    "cpuunits",
+    "numa",
+    "balloon",
+    "shares",
+    "allow-ksm",
+    "name",
+    "description",
+    "tags",
+    "onboot",
+    "startup",
+    "ostype",
+    "localtime",
+    "startdate",
+    "agent",
+    "protection",
+    "autostart",
+    "keyboard",
+    "migrate_downtime",
+    "migrate_speed",
+    "reboot",
+    "tdf",
+];
+
+/// CPU (`VM.Config.CPU`), memory (`VM.Config.Memory`), and general options (`VM.Config.Options`) of
+/// an LXC guest that can be modified or reverted through PDM, plus hostname (`VM.Config.Network`,
+/// matching VM name) and tags (requiring `Resource.Modify` on the remote).
+pub(super) const LXC_UPDATE_PROPERTIES: &[&str] = &[
+    // VM.Config.CPU
+    "cores",
+    "cpulimit",
+    "cpuunits",
+    // VM.Config.Memory
+    "memory",
+    "swap",
+    // VM.Config.Network (hostname counterpart to QEMU name)
+    "hostname",
+    // VM.Config.Options
+    "description",
+    "tags",
+    "onboot",
+    "startup",
+    "console",
+    "tty",
+    "cmode",
+    "protection",
+    "timezone",
+    "debug",
+];
+
+/// Properties of an LXC guest that can be deleted through PDM.
+pub(super) const LXC_UPDATE_DELETABLE: &[&str] = &[
+    "cores",
+    "cpulimit",
+    "cpuunits",
+    "swap",
+    "hostname",
+    "description",
+    "tags",
+    "onboot",
+    "startup",
+    "console",
+    "tty",
+    "cmode",
+    "protection",
+    "timezone",
+    "debug",
+];
+
+const GUEST_UPDATE_META: &[&str] = &["delete", "revert", "digest"];
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct GuestConfigUpdateChanges {
+    pub(super) tags: bool,
+    pub(super) startup: bool,
+}
+
+/// Validate a serialized guest configuration update against the allowed properties and deletable
+/// settings, reject empty or invalid tags, and report whether the update modifies, deletes, or
+/// reverts `tags` or `startup`.
+pub(super) fn validate_guest_config_update(
+    value: &serde_json::Value,
+    properties: &[&str],
+    deletable: &[&str],
+) -> Result<GuestConfigUpdateChanges, Error> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| http_err!(BAD_REQUEST, "invalid guest config update object"))?;
+    for key in map.keys() {
+        let key = key.as_str();
+        if !properties.contains(&key) && !GUEST_UPDATE_META.contains(&key) {
+            http_bail!(BAD_REQUEST, "property '{key}' cannot be modified");
+        }
+    }
+
+    let mut changes = GuestConfigUpdateChanges {
+        startup: map.contains_key("startup"),
+        ..Default::default()
+    };
+
+    if let Some(delete) = map.get("delete") {
+        let Some(delete) = delete.as_array() else {
+            http_bail!(BAD_REQUEST, "invalid 'delete' list");
+        };
+        for prop in delete {
+            let Some(prop) = prop.as_str() else {
+                http_bail!(BAD_REQUEST, "invalid property name in 'delete'");
+            };
+            if !deletable.contains(&prop) {
+                http_bail!(BAD_REQUEST, "property '{prop}' cannot be deleted");
+            }
+            match prop {
+                "tags" => changes.tags = true,
+                "startup" => changes.startup = true,
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(revert) = map.get("revert") {
+        let Some(revert) = revert.as_array() else {
+            http_bail!(BAD_REQUEST, "invalid 'revert' list");
+        };
+        for prop in revert {
+            let Some(prop) = prop.as_str() else {
+                http_bail!(BAD_REQUEST, "invalid property name in 'revert'");
+            };
+            if !properties.contains(&prop) {
+                http_bail!(BAD_REQUEST, "property '{prop}' cannot be reverted");
+            }
+            match prop {
+                "tags" => changes.tags = true,
+                "startup" => changes.startup = true,
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(tags) = map.get("tags") {
+        let Some(tags) = tags.as_array() else {
+            http_bail!(BAD_REQUEST, "invalid 'tags' list");
+        };
+        if tags.is_empty() {
+            http_bail!(
+                BAD_REQUEST,
+                "tags cannot be empty; delete 'tags' to remove all tags"
+            );
+        }
+        for tag in tags {
+            let Some(tag) = tag.as_str() else {
+                http_bail!(BAD_REQUEST, "invalid tag in 'tags'");
+            };
+            pdm_api_types::pve::PVE_TAG_SCHEMA
+                .parse_simple_value(tag)
+                .map_err(|err| http_err!(BAD_REQUEST, "invalid tag '{tag}': {err}"))?;
+        }
+        changes.tags = true;
+    }
+
+    Ok(changes)
+}
+
+fn check_remote_change_priv(
+    changed: bool,
+    remote: &str,
+    remote_privs: u64,
+    required_priv: u64,
+    priv_name: &str,
+    action: &str,
+) -> Result<(), Error> {
+    if changed && remote_privs & required_priv == 0 {
+        http_bail!(
+            FORBIDDEN,
+            "{action} requires {priv_name} on /resource/{remote}"
+        );
+    }
+    Ok(())
+}
+
+/// Refuse an update of a guest that changes its tags unless the caller has Resource.Modify on the
+/// remote itself, given the privileges on it.
+///
+/// Proxmox VE checks tag changes against its own tag access rules, like registered tags, but with
+/// the privileges of the API token of the remote, which usually may set any tag. So PDM does not
+/// delegate tag changes below the level of the remote.
+pub(super) fn check_tag_change_privs(
+    changes_tags: bool,
+    remote: &str,
+    remote_privs: u64,
+) -> Result<(), Error> {
+    check_remote_change_priv(
+        changes_tags,
+        remote,
+        remote_privs,
+        PRIV_RESOURCE_MODIFY,
+        "Resource.Modify",
+        "changing the tags of a guest",
+    )
+}
+
+/// Refuse an update of a QEMU VM that changes, deletes, or reverts its startup order unless the
+/// caller has System.Modify on the remote itself, given the privileges on it.
+///
+/// Proxmox VE requires `Sys.Modify` on `/` for `startup` on VMs, whereas container startup order
+/// only requires modifying the container's configuration.
+pub(super) fn check_qemu_startup_change_privs(
+    changes_startup: bool,
+    remote: &str,
+    remote_privs: u64,
+) -> Result<(), Error> {
+    check_remote_change_priv(
+        changes_startup,
+        remote,
+        remote_privs,
+        PRIV_SYS_MODIFY,
+        "System.Modify",
+        "changing, deleting, or reverting the startup order of a VM",
+    )
+}
+
 fn check_guest_delete_perms(
     rpcenv: &mut dyn RpcEnvironment,
     remote: &str,
@@ -731,6 +994,256 @@ mod tests {
     use serde_json::json;
 
     use super::scanned_node_url;
+
+    #[test]
+    fn tag_changes_need_the_remote() {
+        use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
+
+        use super::check_tag_change_privs;
+
+        // a caller with privileges on a guest only has none on the remote itself
+        assert!(check_tag_change_privs(false, "remote", 0).is_ok());
+        assert!(check_tag_change_privs(true, "remote", 0).is_err());
+        assert!(check_tag_change_privs(true, "remote", PRIV_RESOURCE_AUDIT).is_err());
+        assert!(check_tag_change_privs(true, "remote", PRIV_RESOURCE_MODIFY).is_ok());
+    }
+
+    #[test]
+    fn qemu_startup_changes_need_sys_modify_on_remote() {
+        use http::StatusCode;
+        use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_MODIFY};
+        use proxmox_router::HttpError;
+        use pve_api_types::UpdateQemuConfig;
+
+        use super::{
+            GuestConfigUpdateChanges, QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES,
+            check_qemu_startup_change_privs, validate_guest_config_update,
+        };
+
+        let modify = serde_json::to_value(UpdateQemuConfig {
+            startup: Some("order=1".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            validate_guest_config_update(&modify, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)
+                .unwrap(),
+            GuestConfigUpdateChanges {
+                tags: false,
+                startup: true,
+            }
+        );
+
+        let delete = json!({ "delete": ["startup"] });
+        assert!(
+            validate_guest_config_update(&delete, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)
+                .unwrap()
+                .startup
+        );
+
+        let revert = json!({ "revert": ["startup"] });
+        assert!(
+            validate_guest_config_update(&revert, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)
+                .unwrap()
+                .startup
+        );
+
+        let unrelated = json!({ "name": "web" });
+        assert!(
+            !validate_guest_config_update(
+                &unrelated,
+                QEMU_UPDATE_PROPERTIES,
+                QEMU_UPDATE_DELETABLE
+            )
+            .unwrap()
+            .startup
+        );
+
+        assert!(check_qemu_startup_change_privs(false, "remote", 0).is_ok());
+        for privs in [0, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY] {
+            let err = check_qemu_startup_change_privs(true, "remote", privs)
+                .unwrap_err()
+                .downcast::<HttpError>()
+                .unwrap();
+            assert_eq!(err.code, StatusCode::FORBIDDEN);
+            assert!(err.message.contains("System.Modify"), "{}", err.message);
+            assert!(err.message.contains("/resource/remote"), "{}", err.message);
+        }
+        assert!(check_qemu_startup_change_privs(true, "remote", PRIV_SYS_MODIFY).is_ok());
+    }
+
+    #[test]
+    fn guest_config_update_validation() {
+        use pve_api_types::{UpdateLxcConfig, UpdateQemuConfig};
+
+        use super::{
+            LXC_UPDATE_DELETABLE, LXC_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE,
+            QEMU_UPDATE_PROPERTIES, validate_guest_config_update,
+        };
+
+        let qemu = UpdateQemuConfig {
+            name: Some("web".into()),
+            sockets: Some(2),
+            cores: Some(4),
+            memory: Some("2048".into()),
+            balloon: Some(1024),
+            agent: Some("enabled=1".into()),
+            tags: Some(vec!["prod".into()]),
+            revert: Some(vec!["memory".into(), "cores".into()]),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&qemu).unwrap();
+        let changes =
+            validate_guest_config_update(&value, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)
+                .unwrap();
+        assert!(changes.tags);
+        assert!(!changes.startup);
+
+        let lxc = UpdateLxcConfig {
+            hostname: Some("ct".into()),
+            cores: Some(2),
+            memory: Some(512),
+            swap: Some(0),
+            tty: Some(4),
+            delete: Some(vec!["cores".into(), "tags".into()]),
+            revert: Some(vec!["swap".into()]),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&lxc).unwrap();
+        let changes =
+            validate_guest_config_update(&value, LXC_UPDATE_PROPERTIES, LXC_UPDATE_DELETABLE)
+                .unwrap();
+        assert!(changes.tags);
+        assert!(!changes.startup);
+
+        let revert_tags = json!({ "revert": ["tags"] });
+        assert!(
+            validate_guest_config_update(
+                &revert_tags,
+                QEMU_UPDATE_PROPERTIES,
+                QEMU_UPDATE_DELETABLE
+            )
+            .unwrap()
+            .tags
+        );
+
+        let no_tags = serde_json::to_value(UpdateQemuConfig {
+            description: Some("notes".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let changes =
+            validate_guest_config_update(&no_tags, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)
+                .unwrap();
+        assert!(!changes.tags);
+        assert!(!changes.startup);
+
+        // Reject root-only, HWType, disk, and network properties on modify, delete, and revert.
+        for key in [
+            "affinity",
+            "args",
+            "hookscript",
+            "amd-sev",
+            "intel-tdx",
+            "spice_enhancements",
+            "bios",
+            "boot",
+            "lock",
+            "template",
+            "net0",
+            "scsi0",
+        ] {
+            let bad_prop = json!({ key: "x" });
+            assert!(
+                validate_guest_config_update(
+                    &bad_prop,
+                    QEMU_UPDATE_PROPERTIES,
+                    QEMU_UPDATE_DELETABLE
+                )
+                .is_err(),
+                "{key}"
+            );
+            let bad_revert = json!({ "revert": [key] });
+            assert!(
+                validate_guest_config_update(
+                    &bad_revert,
+                    QEMU_UPDATE_PROPERTIES,
+                    QEMU_UPDATE_DELETABLE
+                )
+                .is_err(),
+                "revert {key}"
+            );
+        }
+        for key in [
+            "features",
+            "hookscript",
+            "lock",
+            "template",
+            "unprivileged",
+            "rootfs",
+            "net0",
+        ] {
+            let bad_prop = json!({ key: "x" });
+            assert!(
+                validate_guest_config_update(
+                    &bad_prop,
+                    LXC_UPDATE_PROPERTIES,
+                    LXC_UPDATE_DELETABLE
+                )
+                .is_err(),
+                "lxc {key}"
+            );
+        }
+        let bad_delete = json!({ "delete": ["memory"] });
+        assert!(
+            validate_guest_config_update(
+                &bad_delete,
+                QEMU_UPDATE_PROPERTIES,
+                QEMU_UPDATE_DELETABLE
+            )
+            .is_err()
+        );
+        assert!(
+            validate_guest_config_update(&bad_delete, LXC_UPDATE_PROPERTIES, LXC_UPDATE_DELETABLE)
+                .is_err()
+        );
+        let empty_tags = json!({ "tags": [] });
+        assert!(
+            validate_guest_config_update(
+                &empty_tags,
+                QEMU_UPDATE_PROPERTIES,
+                QEMU_UPDATE_DELETABLE
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn guest_config_update_parameters_accept_minimal_updates() {
+        use proxmox_schema::ObjectSchemaType;
+
+        use super::{lxc, qemu};
+
+        for params in [
+            json!({ "remote": "pve", "vmid": 100, "memory": "2048" }),
+            json!({ "remote": "pve", "vmid": 100, "delete": ["name"] }),
+        ] {
+            qemu::API_METHOD_QEMU_UPDATE_CONFIG
+                .parameters
+                .verify_json(&params)
+                .unwrap_or_else(|err| panic!("qemu update rejected {params}: {err}"));
+        }
+
+        for params in [
+            json!({ "remote": "pve", "vmid": 100, "memory": 2048 }),
+            json!({ "remote": "pve", "vmid": 100, "delete": ["hostname"] }),
+        ] {
+            lxc::API_METHOD_LXC_UPDATE_CONFIG
+                .parameters
+                .verify_json(&params)
+                .unwrap_or_else(|err| panic!("lxc update rejected {params}: {err}"));
+        }
+    }
 
     #[test]
     fn scanned_node_keeps_api_fingerprint() {
