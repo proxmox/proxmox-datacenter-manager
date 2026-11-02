@@ -18,9 +18,10 @@ use pdm_api_types::{
     PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_POWER_MANAGEMENT, RemoteUpid,
 };
 
-use crate::acl::ResourceAudit;
+use crate::acl::Access;
 use crate::api::remotes::RemoteIterator;
 use crate::connection::{self, probe_tls_connection};
+use crate::context::PdmApplication;
 use crate::pbs_client::{self, PbsClient, get_remote};
 use crate::remote_tasks;
 
@@ -143,12 +144,14 @@ fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>,
 async fn list_datastores(
     remote: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<pbs_api_types::DataStoreConfig>, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
-    let mut stores = pbs_client::connect_to_remote_by_id(&remote)?
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    let mut stores = pbs_client::connect_to_remote(access.remotes()?, &remote)?
         .list_datastores()
         .await?;
-    stores.retain(|s| audit.allows(&["resource", &remote, "datastore", &s.name]));
+    stores.retain(|s| access.may_audit(&["resource", &remote, "datastore", &s.name]));
     Ok(stores)
 }
 
@@ -177,14 +180,15 @@ async fn list_resources(
     remote: String,
     max_age: u64,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<Resource>, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
-    let (remotes, _) = pdm_config::remotes::config()?;
-    let remote = get_remote(&remotes, &remote)?;
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    let remote = get_remote(access.remotes()?, &remote)?;
     let mut resources = crate::api::resources::get_resources_for_remote(remote, max_age)
         .await
         .map_err(|err| http_err!(BAD_GATEWAY, "{err}"))?;
-    resources.retain(|r| audit.resource(&remote.id, r));
+    resources.retain(|r| access.may_audit_resource(&remote.id, r));
     Ok(resources)
 }
 

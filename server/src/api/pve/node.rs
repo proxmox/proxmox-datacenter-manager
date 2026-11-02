@@ -12,6 +12,7 @@ use pdm_api_types::{
 use pve_api_types::{NodeConfig, NodePower, StorageContent, UpdateNodeConfig};
 
 use crate::api::pve::{sdn, storage};
+use crate::context::PdmApplication;
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -209,17 +210,19 @@ async fn get_storages(
     storage: Option<String>,
     target: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<pve_api_types::StorageInfo>, Error> {
-    let audit = crate::acl::ResourceAudit::new(rpcenv)?;
+    let access = crate::acl::Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote, "node", &node])?;
     if let Some(target) = &target {
-        audit.require(&["resource", &remote, "node", target])?;
+        access.check_audit(&["resource", &remote, "node", target])?;
     }
 
-    let client = super::connect_to_remote_by_id(&remote)?;
+    let client = super::connect_to_remote(access.remotes()?, &remote)?;
     let mut list = client
         .list_storages(&node, content, enabled, format, storage, target)
         .await?;
-    list.retain(|s| audit.allows(&["resource", &remote, "storage", &s.storage]));
+    list.retain(|s| access.may_audit(&["resource", &remote, "storage", &s.storage]));
     Ok(list)
 }
 

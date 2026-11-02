@@ -23,6 +23,7 @@ use crate::api::nodes::vncwebsocket::required_integer_param;
 use crate::api::pve::get_remote;
 use crate::api::remotes::shell::{RemoteConsoleTarget, TermTicketType};
 use crate::api::resources::refresh_cached_resources;
+use crate::context::PdmApplication;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
@@ -118,10 +119,11 @@ pub async fn list_lxc(
     remote: String,
     node: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<pve_api_types::LxcEntry>, Error> {
-    let audit = crate::acl::ResourceAudit::new(rpcenv)?;
-
-    let pve = connect_to_remote_by_id(&remote)?;
+    let access = crate::acl::Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    let pve = super::connect_to_remote(access.remotes()?, &remote)?;
 
     let mut list = if let Some(node) = node {
         pve.list_lxc(&node).await?
@@ -132,7 +134,7 @@ pub async fn list_lxc(
         .await?
     };
 
-    list.retain(|entry| audit.allows(&["resource", &remote, "guest", &entry.vmid.to_string()]));
+    list.retain(|entry| access.may_audit(&["resource", &remote, "guest", &entry.vmid.to_string()]));
     Ok(list)
 }
 
@@ -229,7 +231,7 @@ pub async fn lxc_update_config(
             TagAccess::read(
                 pve.as_ref(),
                 &remote.id,
-                &crate::acl::ResourceAudit::new(rpcenv)?,
+                &crate::acl::Access::new(rpcenv, &crate::context::pdm_application())?,
             )
             .await,
             update.tags.as_deref(),

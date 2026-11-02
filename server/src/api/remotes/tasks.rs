@@ -15,8 +15,9 @@ use proxmox_router::{
 use proxmox_schema::{api, param_bail};
 use proxmox_sortable_macro::sortable;
 
-use crate::acl::ResourceAudit;
+use crate::acl::Access;
 use crate::connection::ensure_remote_enabled;
+use crate::context::PdmApplication;
 use crate::remote_tasks::{self, TaskScope};
 
 use super::{get_remote, remotes_to_refresh};
@@ -93,6 +94,7 @@ async fn list_tasks(
     vmid: Option<u32>,
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<TaskListItem>, Error> {
     if vmid.is_some() && remote.is_none() {
         param_bail!(
@@ -101,17 +103,21 @@ async fn list_tasks(
         );
     }
 
-    let audit = task_audit(rpcenv, view.as_deref())?;
+    let audit = task_audit(rpcenv, &app, view.as_deref())?;
     let scope = TaskScope { node, vmid };
     remote_tasks::get_tasks(filters, remote, scope, audit, view).await
 }
 
-fn task_audit(rpcenv: &dyn RpcEnvironment, view: Option<&str>) -> Result<ResourceAudit, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
+fn task_audit(
+    rpcenv: &dyn RpcEnvironment,
+    app: &PdmApplication,
+    view: Option<&str>,
+) -> Result<Access, Error> {
+    let access = Access::new(rpcenv, app)?;
     if let Some(view) = view {
-        audit.require(&["view", view])?;
+        access.check_audit(&["view", view])?;
     }
-    Ok(audit)
+    Ok(access)
 }
 
 #[api(
@@ -142,8 +148,9 @@ fn task_audit(rpcenv: &dyn RpcEnvironment, view: Option<&str>) -> Result<Resourc
 async fn list_running_migrations(
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<RunningMigration>, Error> {
-    let audit = task_audit(rpcenv, view.as_deref())?;
+    let audit = task_audit(rpcenv, &app, view.as_deref())?;
     remote_tasks::migrations::running_migrations(view, audit).await
 }
 
@@ -176,8 +183,9 @@ async fn task_statistics(
     remote: Option<String>,
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<TaskStatistics, Error> {
-    let audit = task_audit(rpcenv, view.as_deref())?;
+    let audit = task_audit(rpcenv, &app, view.as_deref())?;
     let tasks = remote_tasks::get_tasks(filters, remote, TaskScope::default(), audit, view).await?;
 
     let mut by_type: HashMap<String, TaskCount> = HashMap::new();

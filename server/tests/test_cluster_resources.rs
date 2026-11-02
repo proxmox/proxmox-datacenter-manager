@@ -44,7 +44,7 @@ async fn list(app: &PdmApplication, user: &str) -> Result<Value, Error> {
 }
 
 #[tokio::test]
-async fn child_audit_lists_its_rows() -> Result<(), Error> {
+async fn child_audit_lists_its_rows_from_one_config_read() -> Result<(), Error> {
     let test = setup()?;
     let app = &test.app;
     let state = test.factory.remote_state("site");
@@ -58,7 +58,9 @@ async fn child_audit_lists_its_rows() -> Result<(), Error> {
             &info
         ));
         state.set("queried", &false);
+        let reads = test.factory.remote_config_reads();
         let result = list(app, user).await;
+        assert_eq!(test.factory.remote_config_reads() - reads, 1, "{user}");
         assert_eq!(state.get("queried"), Some(count != 0));
         if count == 0 {
             common::assert_http_error!(result, StatusCode::FORBIDDEN);
@@ -80,5 +82,30 @@ async fn remote_errors_reach_remote_auditors_only() -> Result<(), Error> {
         let err = list(app, user).await.unwrap_err();
         assert_eq!(err.to_string().contains("endpoint details"), sees_details);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn node_list_rechecks_audit_after_router_admission() -> Result<(), Error> {
+    let test = setup()?;
+    let app = &test.app;
+    let info = PlacementPermissions::new(app)?;
+    assert!(common::admits(
+        &server::api::pve::ROUTER,
+        Method::GET,
+        &["remotes", "site", "nodes"],
+        "remote@pdm",
+        &info
+    ));
+    common::set_acl("acl:0:/resource/site/node/site-node-0:remote@pdm:ResourceAuditor")?;
+    common::assert_http_error!(
+        server::api::pve::list_nodes(
+            "site".into(),
+            &mut common::rpcenv_as("remote@pdm", app),
+            app.clone()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
     Ok(())
 }

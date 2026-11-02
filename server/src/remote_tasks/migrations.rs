@@ -12,7 +12,7 @@ use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::{NativeUpid, RemoteUpid, RunningMigration, TaskFilters, guest_task_vmid};
 use pve_api_types::{PveUpid, TaskLogLine};
 
-use crate::acl::ResourceAudit;
+use crate::acl::Access;
 use crate::remote_cache::RemoteMappingCache;
 use crate::views;
 
@@ -103,7 +103,7 @@ static LOOKUPS: LazyLock<Mutex<Lookups>> = LazyLock::new(Default::default);
 /// Return running guest migrations, with the destination only if it is visible too.
 pub(crate) async fn running_migrations(
     view: Option<String>,
-    audit: ResourceAudit,
+    audit: Access,
 ) -> Result<Vec<RunningMigration>, Error> {
     let view = views::get_optional_view(view.as_deref())?;
     let filters = TaskFilters {
@@ -191,9 +191,9 @@ pub(crate) async fn running_migrations(
                             .as_deref()
                             .is_some_and(|node| view.is_node_included(&target.remote, node))
                     } else {
-                        audit.allows(&["resource", &target.remote])
+                        audit.may_audit(&["resource", &target.remote])
                             && target.node.as_deref().is_none_or(|node| {
-                                audit.allows(&["resource", &target.remote, "node", node])
+                                audit.may_audit(&["resource", &target.remote, "node", node])
                             })
                     }
                 });

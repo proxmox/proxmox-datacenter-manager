@@ -37,7 +37,7 @@ use proxmox_subscription::SubscriptionStatus;
 use pve_api_types::{ClusterResource, ClusterResourceNetworkType, ClusterResourceType};
 use serde::{Deserialize, Serialize};
 
-use crate::acl::ResourceAudit;
+use crate::acl::Access;
 use crate::api::remotes::RemoteIterator;
 use crate::api_cache::ApiCache;
 use crate::context::PdmApplication;
@@ -199,12 +199,9 @@ impl From<RemoteWithResources> for RemoteResources {
     }
 }
 
-fn get_checked_view(
-    audit: &ResourceAudit,
-    view: Option<&str>,
-) -> Result<Option<views::View>, Error> {
+fn get_checked_view(access: &Access, view: Option<&str>) -> Result<Option<views::View>, Error> {
     if let Some(view) = view {
-        audit.require(&["view", view])?;
+        access.check_audit(&["view", view])?;
     }
     views::get_optional_view(view)
 }
@@ -336,24 +333,36 @@ pub(crate) async fn get_resources_impl(
     let view = take_view_from_search(view, &mut filters)?;
     let view = view.as_deref();
 
-    let mut audit = rpcenv.as_deref().map(ResourceAudit::new).transpose()?;
+    let app = crate::context::pdm_application();
+    let caller = rpcenv
+        .as_deref()
+        .map(|env| Access::new(env, &app))
+        .transpose()?;
+    let cached;
+    let placement = match &caller {
+        Some(access) => access.placement()?,
+        None => {
+            cached = app.placement()?;
+            &*cached
+        }
+    };
+    let mut audit = caller.clone();
     if let Some(access) = &audit {
         if let Some(view) = view {
-            access.require(&["view", view])?;
+            access.check_audit(&["view", view])?;
             audit = None; // The view is a separate grant.
-        } else if !access.any_below(&["resource"])? {
+        } else if !access.may_audit_below(&["resource"])? {
             http_bail!(FORBIDDEN, "user has no access to resources");
         }
     }
 
-    let (remotes_config, _) = pdm_config::remotes::config()?;
     let mut join_handles = Vec::new();
 
     let view = views::get_optional_view(view)?;
 
     let remotes_only = is_remotes_only(&filters);
 
-    for (remote_name, remote) in RemoteIterator::from_config(remotes_config) {
+    for (remote_name, remote) in RemoteIterator::from_placement(placement)? {
         if view
             .as_ref()
             .is_some_and(|v| v.can_skip_remote(&remote_name))
@@ -362,10 +371,10 @@ pub(crate) async fn get_resources_impl(
         }
         let remote_visible = audit
             .as_ref()
-            .is_none_or(|a| a.allows(&["resource", &remote_name]));
+            .is_none_or(|a| a.may_audit(&["resource", &remote_name]));
         if let Some(access) = &audit {
             if !remote_visible
-                && (remotes_only || !access.any_below(&["resource", &remote_name])?)
+                && (remotes_only || !access.may_audit_below(&["resource", &remote_name])?)
             {
                 continue;
             }
@@ -394,7 +403,7 @@ pub(crate) async fn get_resources_impl(
             };
 
             if let Some(access) = audit {
-                resources.retain(|r| access.resource(&remote_name, r));
+                resources.retain(|r| access.may_audit_resource(&remote_name, r));
             }
             let mut remote_with_resources = RemoteWithResources {
                 remote_name,
@@ -681,16 +690,14 @@ pub async fn get_subscription_status(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteSubscriptions>, Error> {
-    let remotes = RemoteIterator::new(app.remote_config())?;
-
     let mut futures = Vec::new();
-
-    let audit = ResourceAudit::new(rpcenv)?;
-    let view = get_checked_view(&audit, view.as_deref())?;
+    let access = Access::new(rpcenv, &app)?;
+    let remotes = RemoteIterator::from_placement(access.placement()?)?;
+    let view = get_checked_view(&access, view.as_deref())?;
 
     for (remote_name, remote) in remotes {
         // a view grants access to its resources, but not to the keys of their remotes
-        let show_keys = audit.allows(&["resource", &remote_name]);
+        let show_keys = access.may_audit(&["resource", &remote_name]);
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
@@ -793,17 +800,18 @@ fn get_top_entities(
     view: Option<String>,
     leaderboard_type: Option<Vec<LeaderboardType>>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<TopEntities, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
+    let access = Access::new(rpcenv, &app)?;
     if let Some(view) = &view {
-        audit.require(&["view", view])?;
-    } else if !audit.any_below(&["resource"])? {
+        access.check_audit(&["view", view])?;
+    } else if !access.may_audit_below(&["resource"])? {
         http_bail!(FORBIDDEN, "user has no access to resources");
     }
 
     let view = views::get_optional_view(view.as_deref())?;
 
-    let (remotes_config, _) = pdm_config::remotes::config()?;
+    let remotes_config = access.remotes()?;
 
     let check_remote_privs = |remote_name: &str| {
         if let Some(view) = &view {
@@ -811,7 +819,9 @@ fn get_top_entities(
             // number of remotes to check.
             !view.can_skip_remote(remote_name)
         } else {
-            audit.any_below(&["resource", remote_name]).unwrap_or(false)
+            access
+                .may_audit_below(&["resource", remote_name])
+                .unwrap_or(false)
         }
     };
 
@@ -819,13 +829,13 @@ fn get_top_entities(
         if let Some(view) = &view {
             view.resource_matches(remote, resource)
         } else {
-            audit.resource(remote, resource)
+            access.may_audit_resource(remote, resource)
         }
     };
 
     let timeframe = timeframe.unwrap_or(RrdTimeframe::Day);
     let res = top_entities::calculate_top(
-        &remotes_config,
+        remotes_config,
         timeframe,
         10,
         leaderboard_type
@@ -1602,20 +1612,19 @@ async fn get_location_info(
     max_age: u64,
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<HashMap<String, CachedLocationInfo>, Error> {
-    let remotes = RemoteIterator::new(pdm_config::remotes::instance())?;
-
     let mut futures = Vec::new();
-
-    let audit = ResourceAudit::new(rpcenv)?;
-    let view = get_checked_view(&audit, view.as_deref())?;
+    let access = Access::new(rpcenv, &app)?;
+    let remotes = RemoteIterator::from_placement(access.placement()?)?;
+    let view = get_checked_view(&access, view.as_deref())?;
 
     for (remote_name, remote) in remotes {
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
             }
-        } else if !audit.allows(&["resource", &remote_name]) {
+        } else if !access.may_audit(&["resource", &remote_name]) {
             continue;
         }
 

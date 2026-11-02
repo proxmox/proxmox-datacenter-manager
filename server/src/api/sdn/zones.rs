@@ -69,7 +69,7 @@ pub async fn list_zones(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<ListZone>, Error> {
-    let remotes = super::audited_pve_remotes(rpcenv, app.remote_config(), remotes.as_ref())?;
+    let remotes = super::audited_pve_remotes(rpcenv, &app, remotes.as_ref())?;
 
     let mut vnets = Vec::new();
     let fetcher = ParallelFetcher::new(app, (pending, running, ty));

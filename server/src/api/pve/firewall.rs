@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Error;
 
-use crate::acl::ResourceAudit;
+use crate::acl::Access;
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
@@ -104,7 +104,7 @@ const NODE_STATUS_ROUTER: Router = Router::new().get(&API_METHOD_NODE_FIREWALL_S
 
 #[derive(Clone)]
 struct FirewallFetchContext {
-    audit: ResourceAudit,
+    access: Access,
     guests: Arc<Vec<ClusterResource>>,
 }
 
@@ -157,7 +157,7 @@ async fn load_guests_firewall_status(
     node: String,
     guests: &[ClusterResource],
     remote: &str,
-    audit: &ResourceAudit,
+    access: &Access,
 ) -> Vec<GuestFirewallStatus> {
     let mut result = vec![];
 
@@ -166,7 +166,7 @@ async fn load_guests_firewall_status(
         .filter(|g| g.node.as_ref() == Some(&node))
         .filter_map(|g| {
             let vmid = g.vmid?;
-            if !audit.allows(&["resource", remote, "guest", &vmid.to_string()]) {
+            if !access.may_audit(&["resource", remote, "guest", &vmid.to_string()]) {
                 return None;
             }
             let name = g.name.clone().unwrap_or_default();
@@ -235,8 +235,8 @@ async fn load_node_firewall_status(pve: &PveClient, node: &str) -> Option<Firewa
 async fn fetch_node_firewall_status(
     args: ParallelFetcherArgs<FirewallFetchContext>,
 ) -> Result<Option<NodeFirewallStatus>, Error> {
-    let audit = &args.context().audit;
-    if !audit.allows(&["resource", &args.remote().id, "node", args.node()]) {
+    let access = &args.context().access;
+    if !access.may_audit(&["resource", &args.remote().id, "node", args.node()]) {
         return Ok(None);
     }
     let pve = args
@@ -251,7 +251,7 @@ async fn fetch_node_firewall_status(
         args.node().to_string(),
         &args.context().guests,
         &args.remote().id,
-        audit,
+        access,
     )
     .await;
 
@@ -278,12 +278,12 @@ pub async fn pve_firewall_status(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteFirewallStatus>, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
+    let access = Access::new(rpcenv, &app)?;
 
-    let pve_remotes: Vec<Remote> = RemoteIterator::new(app.remote_config())?
+    let pve_remotes: Vec<Remote> = RemoteIterator::from_placement(access.placement()?)?
         .remote_type(pdm_api_types::remotes::RemoteType::Pve)
         .into_remotes()
-        .filter(|remote| audit.allows(&["resource", &remote.id]))
+        .filter(|remote| access.may_audit(&["resource", &remote.id]))
         .collect();
 
     if pve_remotes.is_empty() {
@@ -306,7 +306,7 @@ pub async fn pve_firewall_status(
     }
 
     let context = FirewallFetchContext {
-        audit,
+        access,
         guests: Arc::new(vec![]),
     };
 
@@ -389,8 +389,9 @@ pub async fn cluster_firewall_status(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<RemoteFirewallStatus, Error> {
-    let (remote_config, _) = app.remote_config().read()?;
-    let remote_obj = super::get_remote(&remote_config, &remote)?.clone();
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    let remote_obj = super::get_remote(access.remotes()?, &remote)?.clone();
     crate::connection::ensure_remote_enabled(&remote_obj)?;
 
     // 1: fetch cluster-level data (status + guests)
@@ -419,7 +420,7 @@ pub async fn cluster_firewall_status(
 
     // 2: fetch node-level data
     let context = FirewallFetchContext {
-        audit: ResourceAudit::new(rpcenv)?,
+        access,
         guests: Arc::new(guests),
     };
 
@@ -493,19 +494,19 @@ pub async fn node_firewall_status(
     remote: String,
     node: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<NodeFirewallStatus, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
-    if !audit.allows(&["resource", &remote, "node", &node]) {
-        proxmox_router::http_bail!(FORBIDDEN, "permission check failed");
-    }
-    let pve = connect_to_remote_by_id(&remote)?;
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    access.check_audit(&["resource", &remote, "node", &node])?;
+    let pve = super::connect_to_remote(access.remotes()?, &remote)?;
 
     let guests = pve.cluster_resources(Some(ClusterResourceKind::Vm)).await?;
 
     let status = load_node_firewall_status(pve.as_ref(), &node).await;
 
     let guests_status =
-        load_guests_firewall_status(pve, node.clone(), &guests, &remote, &audit).await;
+        load_guests_firewall_status(pve, node.clone(), &guests, &remote, &access).await;
 
     Ok(NodeFirewallStatus {
         node,

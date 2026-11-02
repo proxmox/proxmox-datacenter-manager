@@ -13,9 +13,10 @@ use pdm_api_types::{
     TASKLOG_DOWNLOAD_PARAM_SCHEMA, TASKLOG_LIMIT_PARAM_SCHEMA, may_read_task,
 };
 
-use super::{connect_to_remote_by_id, query_all_nodes};
-use crate::acl::ResourceAudit;
+use super::{connect_to_remote, connect_to_remote_by_id, query_all_nodes};
+use crate::acl::Access;
 use crate::connection::PveClient;
+use crate::context::PdmApplication;
 
 pub const ROUTER: Router = Router::new()
     .get(&API_METHOD_LIST_TASKS)
@@ -59,16 +60,18 @@ async fn list_tasks(
     remote: String,
     node: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<pve_api_types::ListTasksResponse>, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
-    let pve = connect_to_remote_by_id(&remote)?;
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    let pve = super::connect_to_remote(access.remotes()?, &remote)?;
     if let Some(node) = node {
-        Ok(visible_node_tasks(pve.as_ref(), &remote, &node, &audit).await?)
+        Ok(visible_node_tasks(pve.as_ref(), &remote, &node, &access).await?)
     } else {
         let remote = remote.as_str();
-        let audit = &audit;
+        let access = &access;
         query_all_nodes(remote, &pve, |pve, node| async move {
-            visible_node_tasks(pve.as_ref(), remote, &node, audit).await
+            visible_node_tasks(pve.as_ref(), remote, &node, access).await
         })
         .await
     }
@@ -78,7 +81,7 @@ async fn visible_node_tasks(
     pve: &PveClient,
     remote: &str,
     node: &str,
-    audit: &ResourceAudit,
+    access: &Access,
 ) -> Result<Vec<pve_api_types::ListTasksResponse>, proxmox_client::Error> {
     // Preserve PVE's default page size, counting only tasks the caller can read.
     const LIMIT: usize = 50;
@@ -101,7 +104,7 @@ async fn visible_node_tasks(
                 .filter(|row| {
                     row.upid.parse().is_ok_and(|task| {
                         may_read_task(remote, &row.upid, &NativeUpid::PveUpid(task), |path| {
-                            audit.allows(path)
+                            access.may_audit(path)
                         })
                     })
                 })
@@ -162,9 +165,12 @@ async fn read_task_status(
     upid: RemoteUpid,
     wait: bool,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<pve_api_types::TaskStatus, Error> {
-    check_task_read_privs(&remote, &upid, rpcenv)?;
-    let status = get_task_status(remote, upid.clone(), wait).await?;
+    let access = Access::new(rpcenv, &app)?;
+    check_task_read_privs(&access, &remote, &upid)?;
+    let client = connect_to_remote(access.remotes()?, &remote)?;
+    let status = wait_for_task_status(client.as_ref(), &upid, wait).await?;
     if !status.is_running() {
         crate::remote_tasks::refresh_task::refresh_remote_if_task_active(upid);
     }
@@ -178,10 +184,16 @@ pub async fn get_task_status(
     wait: bool,
 ) -> Result<pve_api_types::TaskStatus, Error> {
     crate::api::verify_upid(&remote, RemoteType::Pve, &upid)?;
-
-    let pve_upid = upid.pve_upid()?;
     let client = connect_to_remote_by_id(upid.remote())?;
+    wait_for_task_status(client.as_ref(), &upid, wait).await
+}
 
+async fn wait_for_task_status(
+    client: &PveClient,
+    upid: &RemoteUpid,
+    wait: bool,
+) -> Result<pve_api_types::TaskStatus, Error> {
+    let pve_upid = upid.pve_upid()?;
     loop {
         let status = client.get_task_status(&pve_upid.node, upid.upid()).await?;
         if !wait || !status.is_running() {
@@ -236,12 +248,13 @@ async fn read_task_log(
     start: Option<u64>,
     limit: Option<u64>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<pve_api_types::TaskLogLine>, Error> {
-    check_task_read_privs(&remote, &upid, rpcenv)?;
-    crate::api::verify_upid(&remote, RemoteType::Pve, &upid)?;
+    let access = Access::new(rpcenv, &app)?;
+    check_task_read_privs(&access, &remote, &upid)?;
 
     let pve_upid = upid.pve_upid()?;
-    let client = connect_to_remote_by_id(upid.remote())?;
+    let client = connect_to_remote(access.remotes()?, &remote)?;
 
     let response = client
         .get_task_log(&pve_upid.node, upid.upid(), download, limit, start)
@@ -254,15 +267,10 @@ async fn read_task_log(
     Ok(response.data)
 }
 
-fn check_task_read_privs(
-    remote: &str,
-    upid: &RemoteUpid,
-    rpcenv: &dyn RpcEnvironment,
-) -> Result<(), Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
+fn check_task_read_privs(access: &Access, remote: &str, upid: &RemoteUpid) -> Result<(), Error> {
     crate::api::verify_upid(remote, RemoteType::Pve, upid)?;
     if !may_read_task(remote, upid.upid(), &upid.native_upid()?, |path| {
-        audit.allows(path)
+        access.may_audit(path)
     }) {
         http_bail!(FORBIDDEN, "permission check failed");
     }

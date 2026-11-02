@@ -181,6 +181,10 @@ impl RemoteIterator {
         }
     }
 
+    pub(crate) fn from_placement(index: &crate::context::PlacementIndex) -> Result<Self, Error> {
+        Ok(Self::from_config(index.remotes()?.0.clone()))
+    }
+
     /// Keep only remotes of the given type.
     pub fn remote_type(mut self, ty: RemoteType) -> Self {
         self.remotes.retain(|(_, r)| r.ty == ty);

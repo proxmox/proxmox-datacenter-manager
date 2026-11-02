@@ -13,7 +13,7 @@ pub mod task_cache;
 
 use task_cache::{GetTasks, MigrationTarget, TaskCache, TaskCacheItem};
 
-use crate::acl::ResourceAudit;
+use crate::acl::Access;
 use crate::views::{self, View};
 
 /// Base directory for the remote task cache.
@@ -56,7 +56,7 @@ pub(crate) async fn get_tasks(
     filters: TaskFilters,
     remote_filter: Option<String>,
     scope: TaskScope,
-    audit: ResourceAudit,
+    audit: Access,
     view: Option<String>,
 ) -> Result<Vec<TaskListItem>, Error> {
     let view = views::get_optional_view(view.as_deref())?;
@@ -101,7 +101,7 @@ async fn select_tasks<T: Send + 'static>(
     filters: TaskFilters,
     remote_filter: Option<String>,
     scope: TaskScope,
-    audit: ResourceAudit,
+    audit: Access,
     view: Option<View>,
     mut select: impl FnMut(TaskCacheItem, NativeUpid) -> Option<T> + Send + 'static,
 ) -> Result<Vec<T>, Error> {
@@ -141,7 +141,7 @@ async fn select_tasks<T: Send + 'static>(
                 let visible = match &view {
                     Some(view) => view.is_node_included(task.upid.remote(), upid.inventory_node()),
                     None => may_read_task(task.upid.remote(), task.upid.upid(), &upid, |path| {
-                        audit.allows(path)
+                        audit.may_audit(path)
                     }),
                 };
                 if !visible || !scope.includes(&upid) || !matches_filters(&filters, &task, &upid) {

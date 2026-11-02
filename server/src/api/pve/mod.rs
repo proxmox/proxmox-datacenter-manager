@@ -35,10 +35,11 @@ use pve_api_types::{ClusterResourceKind, ClusterResourceType};
 
 use super::resources::{map_pve_lxc, map_pve_node, map_pve_qemu, map_pve_storage};
 
-use crate::acl::ResourceAudit;
+use crate::acl::Access;
 use crate::api::remotes::RemoteIterator;
 use crate::connection::PveClient;
 use crate::connection::{self, probe_tls_connection};
+use crate::context::PdmApplication;
 use crate::parallel_fetcher::DEFAULT_MAX_CONNECTIONS_PER_REMOTE;
 use crate::remote_tasks;
 use crate::remote_tasks::task_cache::MigrationTarget;
@@ -215,10 +216,14 @@ fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>,
 pub async fn list_nodes(
     remote: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<pve_api_types::ClusterNodeIndexResponse>, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
-    let mut nodes = connect_to_remote_by_id(&remote)?.list_nodes().await?;
-    nodes.retain(|n| audit.allows(&["resource", &remote, "node", &n.node]));
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    let mut nodes = connect_to_remote(access.remotes()?, &remote)?
+        .list_nodes()
+        .await?;
+    nodes.retain(|n| access.may_audit(&["resource", &remote, "node", &n.node]));
     Ok(nodes)
 }
 
@@ -247,17 +252,18 @@ pub async fn cluster_resources(
     remote: String,
     kind: Option<ClusterResourceKind>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<PveResource>, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
+    let access = Access::new(rpcenv, &app)?;
     let path = ["resource", remote.as_str()];
-    let remote_visible = audit.allows(&path);
-    if !remote_visible && !audit.any_below(&path)? {
+    let remote_visible = access.may_audit(&path);
+    if !remote_visible && !access.may_audit_below(&path)? {
         http_bail!(FORBIDDEN, "no audited resources on '{remote}'");
     }
 
     let query = async {
         Ok::<_, Error>(
-            connect_to_remote_by_id(&remote)?
+            connect_to_remote(access.remotes()?, &remote)?
                 .cluster_resources(kind)
                 .await?,
         )
@@ -270,7 +276,7 @@ pub async fn cluster_resources(
     Ok(rows
         .into_iter()
         .filter_map(|r| map_pve_resource(&remote, r))
-        .filter(|r| audit.resource(&remote, r))
+        .filter(|r| access.may_audit_resource(&remote, r))
         .collect())
 }
 
@@ -299,10 +305,11 @@ pub async fn cluster_status(
     remote: String,
     target_endpoint: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<ClusterNodeStatus>, Error> {
-    let audit = ResourceAudit::new(rpcenv)?;
-    let (remotes, _) = pdm_config::remotes::config()?;
-    let remote = get_remote(&remotes, &remote)?;
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &remote])?;
+    let remote = get_remote(access.remotes()?, &remote)?;
     // without a target endpoint, any endpoint of the remote can answer, so a lost node does not
     // keep the status from being read
     let client = match target_endpoint.as_deref() {
@@ -312,7 +319,7 @@ pub async fn cluster_status(
     let mut status = client.cluster_status().await?;
     status.retain(|row| {
         row.ty != ClusterNodeStatusType::Node
-            || audit.allows(&["resource", &remote.id, "node", &row.name])
+            || access.may_audit(&["resource", &remote.id, "node", &row.name])
     });
     Ok(status)
 }
@@ -738,7 +745,7 @@ struct TagAccess {
 }
 
 impl TagAccess {
-    async fn read(pve: &PveClient, remote: &str, audit: &ResourceAudit) -> Option<Self> {
+    async fn read(pve: &PveClient, remote: &str, access: &Access) -> Option<Self> {
         let options = pve.cluster_options().await.ok()?;
         // Without Sys.Audit, PVE omits both options even if they are set.
         if options.registered_tags.is_none() && options.user_tag_access.is_none() {
@@ -752,7 +759,7 @@ impl TagAccess {
                 .await
                 .ok()?;
             policy.add_guest_tags(guests, |vmid| {
-                audit.allows(&["resource", remote, "guest", &vmid.to_string()])
+                access.may_audit(&["resource", remote, "guest", &vmid.to_string()])
             });
         }
         Some(policy)

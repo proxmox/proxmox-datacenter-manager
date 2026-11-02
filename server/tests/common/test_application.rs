@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -85,6 +86,7 @@ impl PveTestRemote {
 #[derive(Clone)]
 pub struct TestApplication {
     pve_remotes: HashMap<String, PveTestRemoteWithClientMaker>,
+    remote_config_reads: Arc<AtomicUsize>,
     base_dir: Arc<tempfile::TempDir>,
 }
 
@@ -104,8 +106,13 @@ impl TestApplication {
 
         Self {
             pve_remotes: HashMap::new(),
+            remote_config_reads: Arc::default(),
             base_dir,
         }
+    }
+
+    pub fn remote_config_reads(&self) -> usize {
+        self.remote_config_reads.load(Ordering::Relaxed)
     }
 
     /// The state shared by the clients of the PVE remote `name`.
@@ -212,6 +219,7 @@ impl ContextFactory for TestApplication {
 
 impl RemoteConfig for TestApplication {
     fn read(&self) -> Result<(SectionConfigData<Remote>, ConfigDigest), anyhow::Error> {
+        self.remote_config_reads.fetch_add(1, Ordering::Relaxed);
         let mut sections = SectionConfigData::default();
 
         for pve_remote in self.pve_remotes.values() {
