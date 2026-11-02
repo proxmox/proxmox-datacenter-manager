@@ -1,16 +1,18 @@
-use anyhow::{Context, Error};
+use anyhow::Error;
 use serde_json::{Value, to_value};
 
 use proxmox_router::{ApiMethod, Permission, Router, RpcEnvironment};
 use proxmox_schema::api;
 
-use pdm_api_types::{Authid, ConfigDigest, NODE_SCHEMA, PRIV_SYS_AUDIT, PRIV_SYS_MODIFY};
+use pdm_api_types::{ConfigDigest, NODE_SCHEMA, PRIV_SYS_AUDIT, PRIV_SYS_MODIFY};
 
 use proxmox_network_api::{
     DeletableInterfaceProperty, Interface, InterfaceUpdater, NETWORK_INTERFACE_NAME_SCHEMA,
 };
 
 use proxmox_rest_server::WorkerTask;
+
+use crate::acl::auth_id;
 
 #[api(
     input: {
@@ -213,10 +215,7 @@ pub fn delete_interface(iface: String, digest: Option<ConfigDigest>) -> Result<(
 pub async fn reload_network_config(rpcenv: &mut dyn RpcEnvironment) -> Result<String, Error> {
     proxmox_network_api::assert_ifupdown2_installed()?;
 
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
 
     let upid_str = WorkerTask::spawn(
         "srvreload",

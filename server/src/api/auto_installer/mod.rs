@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use pdm_api_types::PROXMOX_TOKEN_NAME_SCHEMA;
 use pdm_api_types::{
-    Authid, ConfigDigest, PRIV_SYS_AUDIT, PRIV_SYS_MODIFY, PROXMOX_CONFIG_DIGEST_SCHEMA,
+    ConfigDigest, PRIV_SYS_AUDIT, PRIV_SYS_MODIFY, PROXMOX_CONFIG_DIGEST_SCHEMA,
     auto_installer::{
         AnswerToken, AnswerTokenCreateResult, AnswerTokenUpdateResult, AnswerTokenUpdater,
         DeletableAnswerTokenProperty, DeletablePreparedInstallationConfigProperty,
@@ -36,6 +36,8 @@ use proxmox_schema::{
 };
 use proxmox_sortable_macro::sortable;
 use proxmox_uuid::Uuid;
+
+use crate::acl::auth_id;
 
 #[sortable]
 const SUBDIR_INSTALLATION_PER_ID: SubdirMap = &sorted!([(
@@ -1004,10 +1006,7 @@ fn create_token(
 ) -> Result<AnswerTokenCreateResult> {
     let _lock = pdm_config::auto_install::tokens_write_lock()?;
 
-    let authid = rpcenv
-        .get_auth_id()
-        .ok_or_else(|| anyhow!("no authid"))?
-        .parse::<Authid>()?;
+    let authid = auth_id(&*rpcenv)?;
 
     let token = AnswerToken {
         id,

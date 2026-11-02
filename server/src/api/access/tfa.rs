@@ -9,6 +9,7 @@ use proxmox_tfa::api::methods;
 
 use pdm_api_types::{Authid, PASSWORD_SCHEMA, PRIV_ACCESS_AUDIT, PRIV_ACCESS_MODIFY, Userid};
 
+use crate::acl::auth_id;
 use crate::auth::tfa::UserAccess;
 
 pub const ROUTER: Router = Router::new()
@@ -46,10 +47,7 @@ async fn tfa_update_auth(
     password: Option<String>,
     must_exist: bool,
 ) -> Result<(), Error> {
-    let authid: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let authid = auth_id(rpcenv)?;
 
     check_tfa_update_caller(&authid, userid)?;
 

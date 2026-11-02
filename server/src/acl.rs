@@ -9,6 +9,10 @@ use proxmox_router::RpcEnvironment;
 mod permissions;
 pub use permissions::PlacementPermissions;
 
+pub(crate) fn auth_id(rpcenv: &dyn RpcEnvironment) -> Result<Authid, Error> {
+    rpcenv.get_auth_id().context("no authid available")?.parse()
+}
+
 #[derive(Clone)]
 pub(crate) struct ResourceAudit {
     user_info: Arc<CachedUserInfo>,
@@ -18,10 +22,7 @@ pub(crate) struct ResourceAudit {
 impl ResourceAudit {
     pub fn new(rpcenv: &dyn RpcEnvironment) -> Result<Self, Error> {
         Ok(Self {
-            auth_id: rpcenv
-                .get_auth_id()
-                .context("no authid available")?
-                .parse()?,
+            auth_id: auth_id(rpcenv)?,
             user_info: CachedUserInfo::new()?,
         })
     }

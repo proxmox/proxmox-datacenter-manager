@@ -20,7 +20,7 @@ use proxmox_schema::{IntegerSchema, ObjectSchema, StringSchema, api};
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::{
-    Authid, NODE_SCHEMA, PRIV_SYS_CONSOLE,
+    NODE_SCHEMA, PRIV_SYS_CONSOLE,
     remotes::{REMOTE_ID_SCHEMA, Remote, RemoteType},
 };
 
@@ -153,10 +153,7 @@ where
     <T as std::str::FromStr>::Err: std::fmt::Debug,
 {
     // intentionally user only for now
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = crate::acl::auth_id(rpcenv)?;
 
     if auth_id.is_token() {
         bail!("API tokens cannot access this API endpoint");
@@ -301,10 +298,7 @@ macro_rules! upgrade_to_websocket_impl {
             use ::proxmox_http::{Body, websocket::WebSocket};
 
             // intentionally user only for now
-            let auth_id: Authid = rpcenv
-                .get_auth_id()
-                .context("no authid available")?
-                .parse()?;
+            let auth_id = $crate::acl::auth_id(&*rpcenv)?;
 
             if auth_id.is_token() {
                 bail!("API tokens cannot access this API endpoint");

@@ -17,6 +17,8 @@ use pdm_api_types::{
     PRIV_ACCESS_MODIFY, PRIVILEGES, Userid,
 };
 
+use crate::acl::auth_id;
+
 mod domains;
 mod openid;
 mod tfa;
@@ -59,10 +61,7 @@ async fn user_update_auth(
     password: Option<String>,
     must_exist: bool,
 ) -> Result<(), Error> {
-    let authid: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let authid = auth_id(rpcenv)?;
 
     if &authid != Authid::root_auth_id() {
         let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());

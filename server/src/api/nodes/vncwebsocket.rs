@@ -1,6 +1,6 @@
 //! Server/Node Configuration and Administration
 
-use anyhow::{Context, Error, bail};
+use anyhow::{Error, bail};
 use futures::future::{FutureExt, TryFutureExt};
 use hyper::Request;
 use hyper::http::request::Parts;
@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use proxmox_auth_api::Keyring;
 use proxmox_auth_api::ticket::{Empty, Ticket};
-use proxmox_auth_api::types::Authid;
 
 use proxmox_http::websocket::WebSocket;
 use proxmox_router::{
@@ -20,6 +19,8 @@ use proxmox_schema::*;
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::{NODE_SCHEMA, PRIV_SYS_CONSOLE};
+
+use crate::acl::auth_id;
 
 pub fn required_string_param<'a>(param: &'a Value, name: &str) -> Result<&'a str, Error> {
     match param[name].as_str() {
@@ -72,10 +73,7 @@ fn upgrade_to_websocket(
 ) -> ApiResponseFuture {
     async move {
         // intentionally user only for now
-        let auth_id: Authid = rpcenv
-            .get_auth_id()
-            .context("no authid available")?
-            .parse()?;
+        let auth_id = auth_id(&*rpcenv)?;
 
         if auth_id.is_token() {
             bail!("API tokens cannot access this API endpoint");

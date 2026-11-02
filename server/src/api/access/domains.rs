@@ -1,6 +1,6 @@
 //! List Authentication domains/realms.
 
-use anyhow::{Context, Error, bail, format_err};
+use anyhow::{Error, bail, format_err};
 use serde_json::{Value, json};
 
 use proxmox_auth_api::types::Realm;
@@ -8,7 +8,9 @@ use proxmox_ldap::types::REMOVE_VANISHED_SCHEMA;
 use proxmox_router::{Permission, Router, RpcEnvironment, RpcEnvironmentType, SubdirMap};
 use proxmox_schema::api;
 
-use pdm_api_types::{Authid, BasicRealmInfo, PRIV_ACCESS_MODIFY, RealmRef, RealmType, UPID_SCHEMA};
+use pdm_api_types::{BasicRealmInfo, PRIV_ACCESS_MODIFY, RealmRef, RealmType, UPID_SCHEMA};
+
+use crate::acl::auth_id;
 
 #[api(
     returns: {
@@ -78,10 +80,7 @@ pub fn sync_realm(
     enable_new: Option<bool>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Value, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
 
     let to_stdout = rpcenv.env_type() == RpcEnvironmentType::CLI;
 

@@ -25,6 +25,7 @@ use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid, VI
 
 use pve_api_types::{CephFlagInfo, CephFs, CephMds, CephMgr, CephMon, CephPool, SetCephFlags};
 
+use crate::acl::auth_id;
 use crate::ceph::dispatch::{self, CephMemberClient};
 use crate::ceph::{cache, registry};
 use crate::views::{self, View};
@@ -36,14 +37,6 @@ const DEFAULT_STATUS_MAX_AGE: u64 = 30;
 /// twice the sweep interval (300s) so a single missed sweep does not blank a cluster's health to
 /// "unknown".
 const LIST_STATUS_MAX_AGE: i64 = 660;
-
-fn auth_id(rpcenv: &dyn RpcEnvironment) -> Result<Authid, Error> {
-    rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()
-        .map_err(Error::from)
-}
 
 fn member_remote_disabled(member: &CephMember, remotes: &SectionConfigData<Remote>) -> bool {
     member

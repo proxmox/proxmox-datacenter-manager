@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use anyhow::{Context, Error, bail, format_err};
+use anyhow::{Error, bail, format_err};
 use futures::future::join_all;
 
 use proxmox_access_control::CachedUserInfo;
@@ -30,6 +30,7 @@ use pdm_api_types::{
     Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_AUDIT, PRIV_SYS_MODIFY,
 };
 
+use crate::acl::auth_id;
 use crate::api::remotes::RemoteIterator;
 use crate::api::resources::{
     get_subscription_info_for_remote, invalidate_subscription_info_for_remote,
@@ -138,10 +139,7 @@ pub fn list_keys(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<SubscriptionKeyEntry>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
 
     let (config, digest) = app.subscription_key_config().read()?;
@@ -283,10 +281,7 @@ pub fn get_key(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<SubscriptionKeyEntry, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
 
     let (config, digest) = app.subscription_key_config().read()?;
@@ -336,10 +331,7 @@ pub async fn delete_key(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
 
     // Authorise the caller against the entry's bound remote BEFORE hitting the network: an
@@ -472,10 +464,7 @@ pub async fn set_assignment(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
     user_info.check_privs(
         &auth_id,
@@ -647,10 +636,7 @@ async fn clear_assignment(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
 
     // Authorise against the entry's bound remote BEFORE hitting the network. An operator with
@@ -942,10 +928,7 @@ async fn queue_clear(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
     user_info.check_privs(
         &auth_id,
@@ -1022,10 +1005,7 @@ async fn revert_pending_clear(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
     user_info.check_privs(
         &auth_id,
@@ -1094,10 +1074,7 @@ async fn check_subscription(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
     user_info.check_privs(
         &auth_id,
@@ -1166,10 +1143,7 @@ async fn adopt_key(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
     user_info.check_privs(
         &auth_id,
@@ -1321,10 +1295,7 @@ async fn adopt_all(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<AdoptedEntry>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
 
     // Use a fresh node-status snapshot: a cached entry from minutes ago could miss a live
     // subscription that was just installed on a remote, or vice-versa, claim a subscription
@@ -1479,10 +1450,7 @@ async fn collect_node_status(
     max_age: u64,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<RemoteNodeStatus>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
 
     let visible_remotes: Vec<(String, Remote)> = RemoteIterator::new(app.remote_config())?
@@ -1626,10 +1594,7 @@ async fn bulk_assign(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<ProposedAssignment>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
 
     let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
     let live_digest = hash_node_status(&node_statuses);
@@ -1849,10 +1814,7 @@ pub async fn apply_pending(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Option<String>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
 
     let (_, config_digest) = app.subscription_key_config().read()?;
@@ -2097,10 +2059,7 @@ async fn clear_pending(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<ClearPendingResult, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
     let user_info = CachedUserInfo::new()?;
 
     let (_, pre_digest) = app.subscription_key_config().read()?;

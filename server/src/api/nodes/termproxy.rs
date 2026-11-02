@@ -3,14 +3,13 @@
 use std::net::TcpListener;
 use std::os::unix::io::AsRawFd;
 
-use anyhow::{Context, Error, bail};
+use anyhow::{Error, bail};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use proxmox_auth_api::Keyring;
 use proxmox_auth_api::ticket::{Empty, Ticket};
-use proxmox_auth_api::types::Authid;
 
 use proxmox_rest_server::WorkerTask;
 use proxmox_router::{Permission, Router, RpcEnvironment};
@@ -19,6 +18,8 @@ use proxmox_sys::fd::fd_change_cloexec;
 
 use pdm_api_types::{NODE_SCHEMA, PRIV_SYS_CONSOLE};
 use tracing::{info, warn};
+
+use crate::acl::auth_id;
 
 pub const SHELL_CMD_SCHEMA: Schema = StringSchema::new("The command to run.")
     .format(&ApiStringFormat::Enum(&[
@@ -72,10 +73,7 @@ pub const SHELL_CMD_SCHEMA: Schema = StringSchema::new("The command to run.")
 /// Call termproxy and return shell ticket
 async fn termproxy(cmd: Option<String>, rpcenv: &mut dyn RpcEnvironment) -> Result<Value, Error> {
     // intentionally user only for now
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let auth_id = auth_id(rpcenv)?;
 
     if auth_id.is_token() {
         bail!("API tokens cannot access this API endpoint");
