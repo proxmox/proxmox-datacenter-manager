@@ -29,7 +29,7 @@ use proxmox_client::Error;
 
 use pdm_api_types::{
     PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY,
-    PRIV_SYS_CONSOLE, RemoteUpid,
+    PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE, RemoteUpid,
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
@@ -92,14 +92,11 @@ pub fn shutdown_menu_actions(guest_type: GuestType) -> &'static [PowerAction] {
 /// only the status of the guest does not allow one, as for a paused VM, the first action of
 /// [`shutdown_menu_actions`] that the user can trigger, like a stop. `None` if the button only
 /// opens its menu.
-pub fn shutdown_button_action(guest: &ResourceView, may_manage: bool) -> Option<PowerAction> {
-    if PowerAction::Shutdown
-        .blocked_by(guest, may_manage)
-        .is_some()
-    {
-        return None;
-    }
-    shutdown_for_status(guest)
+pub fn shutdown_button_action(
+    guest: &ResourceView,
+    may: impl Fn(PowerAction) -> bool,
+) -> Option<PowerAction> {
+    shutdown_for_status(guest).filter(|action| action.is_enabled(guest, may(*action)))
 }
 
 /// The action that a shutdown stands for in the status of the guest: a shutdown, or the first
@@ -138,6 +135,7 @@ pub fn menu_power_actions(guest: &ResourceView) -> Vec<PowerAction> {
 
 /// Web interface helpers for [`PowerAction`].
 pub trait PowerActionExt {
+    fn privilege(&self) -> u64;
     fn is_enabled(&self, guest: &ResourceView, may_manage: bool) -> bool;
     fn blocked_by(&self, guest: &ResourceView, may_manage: bool) -> Option<String>;
     fn unavailable_reason(&self, guest: &ResourceView, may_manage: bool) -> Option<String>;
@@ -173,6 +171,15 @@ pub trait PowerActionExt {
 }
 
 impl PowerActionExt for PowerAction {
+    fn privilege(&self) -> u64 {
+        match self {
+            Self::Start | Self::Shutdown | Self::Reboot | Self::Stop => {
+                PRIV_RESOURCE_POWER_MANAGEMENT
+            }
+            Self::Pause | Self::Hibernate | Self::Reset | Self::Resume => PRIV_RESOURCE_MANAGE,
+        }
+    }
+
     /// Returns whether the user can trigger this action on the guest now.
     fn is_enabled(&self, guest: &ResourceView, may_manage: bool) -> bool {
         self.blocked_by(guest, may_manage).is_none() && self.is_possible(guest)
@@ -181,7 +188,8 @@ impl PowerActionExt for PowerAction {
     /// Returns what keeps this action from the guest apart from its run state: a missing privilege,
     /// or HA for a hibernation, which Proxmox VE refuses for guests managed by HA.
     fn blocked_by(&self, guest: &ResourceView, may_manage: bool) -> Option<String> {
-        let missing_privilege = (!may_manage).then_some("Resource.Manage");
+        let missing_privilege =
+            (!may_manage).then(|| pdm_api_types::privs_to_priv_names(self.privilege())[0]);
         blocked_reason(missing_privilege, None).or_else(|| {
             (*self == PowerAction::Hibernate && is_ha_managed(guest))
                 .then(|| tr!("Not possible for guests managed by HA"))
@@ -434,7 +442,7 @@ pub fn action_tooltip(icon: ActionIcon, label: String, blocked: Option<String>) 
 /// one.
 pub fn shutdown_menu(
     guest: &ResourceView,
-    may_manage: bool,
+    may: impl Fn(PowerAction) -> bool,
     on_action: Callback<PowerAction>,
 ) -> Menu {
     let actions = guest
@@ -443,7 +451,7 @@ pub fn shutdown_menu(
         .unwrap_or_default();
     Menu::new().items(actions.iter().map(|&action| {
         let on_action = on_action.clone();
-        action.menu_item(guest, may_manage, move |_| on_action.emit(action))
+        action.menu_item(guest, may(action), move |_| on_action.emit(action))
     }))
 }
 
@@ -451,13 +459,13 @@ pub fn shutdown_menu(
 /// restart the guest in an orderly way, then a stop and a reset, which may lose data.
 pub fn power_menu_entries(
     guest: &ResourceView,
-    may_manage: bool,
+    may: impl Fn(PowerAction) -> bool,
     on_action: &Callback<PowerAction>,
 ) -> [Vec<MenuEntry>; 2] {
     let mut groups = [Vec::new(), Vec::new()];
     for action in menu_power_actions(guest) {
         let may_lose_data = matches!(action, PowerAction::Stop | PowerAction::Reset);
-        let entry = action.menu_item(guest, may_manage, on_action.reform(move |_| action));
+        let entry = action.menu_item(guest, may(action), on_action.reform(move |_| action));
         groups[usize::from(may_lose_data)].push(entry);
     }
     groups
@@ -469,7 +477,7 @@ const OPEN_GUEST_ICON: &str = "fa fa-fw fa-chevron-right";
 /// Shared row actions builder for a Proxmox VE guest in tables and trees.
 pub struct GuestRowActions<'a> {
     guest: ResourceView<'a>,
-    may_manage: bool,
+    power_privileges: u64,
     may_console: bool,
     migrate_blocked: Option<String>,
     on_power: Callback<PowerAction>,
@@ -492,7 +500,10 @@ impl<'a> GuestRowActions<'a> {
     ) -> Self {
         let may = |privs| check_guest_privs(acl, remote, vmid, privs);
         Self {
-            may_manage: may(PRIV_RESOURCE_MANAGE),
+            power_privileges: [PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_POWER_MANAGEMENT]
+                .into_iter()
+                .filter(|privilege| may(*privilege))
+                .fold(0, |mask, privilege| mask | privilege),
             may_console: may(PRIV_SYS_CONSOLE),
             migrate_blocked: blocked_reason(
                 (!may(PRIV_RESOURCE_MIGRATE)).then_some("Resource.Migrate"),
@@ -506,6 +517,10 @@ impl<'a> GuestRowActions<'a> {
             on_open_pve_ui,
             on_snapshots: None,
         }
+    }
+
+    fn may_run(&self, action: PowerAction) -> bool {
+        self.power_privileges & action.privilege() != 0
     }
 
     pub fn with_open_guest(
@@ -541,7 +556,7 @@ impl<'a> GuestRowActions<'a> {
     pub fn controls(&self) -> Html {
         let power = power_button_action(&self.guest).map(|action| {
             let on_activate = self.on_power.reform(move |_| action);
-            action.icon(&self.guest, self.may_manage, on_activate)
+            action.icon(&self.guest, self.may_run(action), on_activate)
         });
         let open_guest = self.on_open_guest.as_ref().map(|(blocked, on_open)| {
             Tooltip::new(
@@ -574,7 +589,7 @@ impl<'a> GuestRowActions<'a> {
         let row_entries = row_controls.then(|| {
             let power = power_button_action(&self.guest).map(|action| {
                 let on_select = self.on_power.reform(move |_| action);
-                action.menu_item(&self.guest, self.may_manage, on_select)
+                action.menu_item(&self.guest, self.may_run(action), on_select)
             });
             let migrate = menu_entry(
                 MenuItem::new(tr!("Migrate"))
@@ -599,7 +614,7 @@ impl<'a> GuestRowActions<'a> {
                 .collect()
         });
         let [orderly, may_lose_data] =
-            power_menu_entries(&self.guest, self.may_manage, &self.on_power);
+            power_menu_entries(&self.guest, |action| self.may_run(action), &self.on_power);
         let console: Vec<MenuEntry> = self
             .on_console
             .as_ref()
@@ -1386,7 +1401,7 @@ mod tests {
                 PowerAction::Start,
                 lxc("stopped"),
                 false,
-                Some("Requires the Resource.Manage privilege"),
+                Some("Requires the Resource.PowerManagement privilege"),
             ),
         ];
         for (action, guest, may_manage, expected) in cases {
@@ -1414,6 +1429,22 @@ mod tests {
     }
 
     #[test]
+    fn operator_can_stop_but_not_reset_or_resume_a_vm() {
+        let operator =
+            |action: PowerAction| pdm_api_types::ROLE_RESOURCE_OPERATOR & action.privilege() != 0;
+        let vm = qemu("paused", false);
+        let guest = vm.as_resource_view();
+        assert_eq!(
+            shutdown_button_action(&guest, operator),
+            Some(PowerAction::Stop)
+        );
+        for action in [PowerAction::Reset, PowerAction::Resume] {
+            assert!(action.is_possible(&guest));
+            assert!(!action.is_enabled(&guest, operator(action)));
+        }
+    }
+
+    #[test]
     fn shutdown_button_takes_a_menu_action_only_for_the_status() {
         let cases = [
             (qemu("running", false), true, Some(PowerAction::Shutdown)),
@@ -1424,7 +1455,7 @@ mod tests {
         ];
         let label = |action: Option<PowerAction>| action.map(|action| action.label());
         for (guest, may_manage, expected) in cases {
-            let action = shutdown_button_action(&guest.as_resource_view(), may_manage);
+            let action = shutdown_button_action(&guest.as_resource_view(), |_| may_manage);
             assert_eq!(label(action), label(expected), "{guest:?}");
         }
     }

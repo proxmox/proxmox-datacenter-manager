@@ -20,7 +20,9 @@ use pwt::widget::{Button, Column, Container, Dialog, InputPanel, Row, Tooltip};
 use pwt_macros::builder;
 
 use pdm_api_types::resource::{AsResourceView, Resource};
-use pdm_api_types::{PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid};
+use pdm_api_types::{
+    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_POWER_MANAGEMENT, RemoteUpid,
+};
 
 use super::PveNodeSelector;
 
@@ -46,9 +48,8 @@ fn eligible_guest_vmid(entry: &GuestEntry, action: BulkGuestAction) -> Option<u3
 
 fn required_privilege(action: BulkGuestAction) -> u64 {
     match action {
-        BulkGuestAction::Start | BulkGuestAction::Shutdown | BulkGuestAction::Hibernate => {
-            PRIV_RESOURCE_MANAGE
-        }
+        BulkGuestAction::Start | BulkGuestAction::Shutdown => PRIV_RESOURCE_POWER_MANAGEMENT,
+        BulkGuestAction::Hibernate => PRIV_RESOURCE_MANAGE,
         BulkGuestAction::Migrate => PRIV_RESOURCE_MIGRATE,
     }
 }
@@ -77,12 +78,7 @@ fn bulk_action_disabled_reason_with(
     }
     let privs = required_privilege(action);
     if !any_authorized_guest(guests, action, |remote, vmid| allowed(remote, vmid, privs)) {
-        let priv_name = match action {
-            BulkGuestAction::Migrate => "Resource.Migrate",
-            BulkGuestAction::Start | BulkGuestAction::Shutdown | BulkGuestAction::Hibernate => {
-                "Resource.Manage"
-            }
-        };
+        let priv_name = pdm_api_types::privs_to_priv_names(privs)[0];
         return blocked_reason(Some(priv_name), None);
     }
     if action == BulkGuestAction::Migrate {
@@ -543,14 +539,14 @@ mod tests {
     }
 
     #[test]
-    fn power_actions_require_manage_and_migration_requires_migrate() {
+    fn required_privilege_for_each_bulk_action() {
         assert_eq!(
             required_privilege(BulkGuestAction::Start),
-            PRIV_RESOURCE_MANAGE
+            PRIV_RESOURCE_POWER_MANAGEMENT
         );
         assert_eq!(
             required_privilege(BulkGuestAction::Shutdown),
-            PRIV_RESOURCE_MANAGE
+            PRIV_RESOURCE_POWER_MANAGEMENT
         );
         assert_eq!(
             required_privilege(BulkGuestAction::Hibernate),
@@ -691,14 +687,23 @@ mod tests {
     #[test]
     fn missing_privilege_precedes_migration_constraints() {
         let guests = [lxc("a", "n1", 100)];
-        for action in [
-            BulkGuestAction::Start,
-            BulkGuestAction::Shutdown,
-            BulkGuestAction::Hibernate,
+        for (action, expected) in [
+            (
+                BulkGuestAction::Start,
+                "Requires the Resource.PowerManagement privilege",
+            ),
+            (
+                BulkGuestAction::Shutdown,
+                "Requires the Resource.PowerManagement privilege",
+            ),
+            (
+                BulkGuestAction::Hibernate,
+                "Requires the Resource.Manage privilege",
+            ),
         ] {
             assert_eq!(
                 bulk_action_disabled_reason_with(&guests, action, None, |_, _, _| false).as_deref(),
-                Some("Requires the Resource.Manage privilege")
+                Some(expected)
             );
         }
         assert_eq!(

@@ -89,7 +89,7 @@ scope):
   menu is disabled when the remote reports the node offline.
 * In the toolbar at the top of a **view**: acts on the Proxmox VE guests shown
   by that view, limited to guests for which you hold the required privilege
-  (``Resource.Manage``, or ``Resource.Migrate`` for migration). The menu is
+  for the selected action (see below). The menu is
   disabled when the view has no guests you may act on.
 
 The dialog opens with no guests selected so you can narrow and check the
@@ -360,7 +360,8 @@ unless noted otherwise:
   requires ``System.Modify`` on the remote (see above). Because a remote's API
   token usually has broad permissions, Proxmox Datacenter Manager exposes only
   settings that affect the guest itself.
-* **Power actions**: ``Resource.Manage`` on the guest.
+* **Start, shutdown, reboot, stop**: ``Resource.PowerManagement`` on the guest.
+* **Reset, pause, hibernate, resume**: ``Resource.Manage`` on the guest.
 * **Migration**: ``Resource.Migrate`` on the guest (and on the target remote for
   cross-remote migrations).
 * **Console**: ``Sys.Console`` on the guest.
@@ -368,13 +369,13 @@ unless noted otherwise:
 The guest list and resource tree disable actions for which you lack the required
 privilege on the guest.
 
-A bulk start, shutdown, or hibernation requires ``Resource.Manage`` on every
-selected guest, and a bulk migration requires ``Resource.Migrate``. If the
-privilege is missing on any guest in the request, the whole request is refused,
-so the bulk action dialog lists only eligible guests you have permission for
+A bulk start or shutdown requires ``Resource.PowerManagement`` on every selected
+guest. Bulk hibernation requires ``Resource.Manage``, and bulk migration requires
+``Resource.Migrate``. If you lack the privilege on any selected guest, the whole
+request is refused, so the dialog lists only eligible guests you may act on
 (omitting templates except for migration). Showing a remote task's log in the
-dialog requires ``Resource.Audit`` on the remote, as the task covers all guests
-of the remote.
+dialog requires ``Resource.Audit`` on the task's node
+(``/resource/{remote}/node/{node}``).
 
 On the remote, the API token of Proxmox Datacenter Manager needs
 ``VM.PowerMgmt`` on the guests of a bulk power action, ``VM.Migrate`` on the

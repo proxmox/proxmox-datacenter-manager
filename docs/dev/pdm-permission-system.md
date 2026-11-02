@@ -16,7 +16,8 @@ To see, manage or modify specific resources. Keep resource-types rather minimal 
 SDN or the node (host) for now, require the rest.
 
 - Resource.Audit -> read-only
-- Resource.Manage -> Migrate, Start, Stop, ...
+- Resource.PowerManagement -> Start, shutdown, reboot, stop, bulk start and shutdown
+- Resource.Manage -> Reset, pause, hibernate, resume, manage snapshots
 - Resource.Modify -> Change config or state of resource
 - Resource.Migrate -> Remote Migration
 - Resource.Delete -> Delete guests

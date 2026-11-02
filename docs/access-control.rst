@@ -89,9 +89,13 @@ permission checks in the API.
   also allows listing and following that guest's power, migration, configuration, and snapshot
   tasks.
 
+**Resource.PowerManagement**
+  Allows starting, shutting down, rebooting and stopping guests. Bulk start and shutdown require
+  this privilege on every selected guest.
+
 **Resource.Manage**
-  Allows managing resources, such as starting or stopping guests, managing guest snapshots on
-  ``/resource/{id}/guest/{vmid}``, and stopping remote tasks on ``/resource/{id}``.
+  Allows resetting, pausing, hibernating and resuming virtual machines, managing guest snapshots
+  on ``/resource/{id}/guest/{vmid}``, and stopping remote tasks on ``/resource/{id}``.
 
 **Resource.Modify**
   Allows modifying resources, like making configuration changes.
@@ -135,6 +139,12 @@ The following roles exist:
 **Auditor**
   Can view the status and configuration of things, but is not allowed to change
   settings.
+
+**ResourceAuditor**
+  Can inspect resources without system or access control audit rights.
+
+**ResourceOperator**
+  Can inspect resources and start, shut down, reboot or stop guests. Does not grant console access.
 
 
 .. _acl_object_paths:

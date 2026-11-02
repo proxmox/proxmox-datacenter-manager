@@ -35,7 +35,7 @@ constnamedbitmap! {
 
         /// `Resource.Audit` allows auditing guests, storages and other resources.
         PRIV_RESOURCE_AUDIT("Resource.Audit");
-        /// `Resource.Manage` allows managing resources, like starting or stopping guests.
+        /// `Resource.Manage` allows managing resources, including guest snapshots.
         PRIV_RESOURCE_MANAGE("Resource.Manage");
         /// `Resource.Modify` allows modifying resources, like making configuration changes.
         PRIV_RESOURCE_MODIFY("Resource.Modify");
@@ -53,6 +53,9 @@ constnamedbitmap! {
 
         /// `Realm.Allocate` allows viewing, creating, modifying and deleting realms
         PRIV_REALM_ALLOCATE("Realm.Allocate");
+
+        /// `Resource.PowerManagement` allows starting, shutting down, rebooting and stopping guests.
+        PRIV_RESOURCE_POWER_MANAGEMENT("Resource.PowerManagement");
     }
 }
 
@@ -101,9 +104,8 @@ mod roles {
     //    | PRIV_RESOURCE_DELETE
     //    | PRIV_RESOURCE_MIGRATE;
 
-    ///// The resource auditor has `Resource.Audit` access everywhere.
-    //pub const ROLE_RESOURCE_AUDITOR: u64 = 0
-    //    | PRIV_RESOURCE_AUDIT;
+    pub const ROLE_RESOURCE_AUDITOR: u64 = PRIV_RESOURCE_AUDIT;
+    pub const ROLE_RESOURCE_OPERATOR: u64 = PRIV_RESOURCE_AUDIT | PRIV_RESOURCE_POWER_MANAGEMENT;
 
     ///// The access auditor has `Access.Audit` access everywhere.
     //pub const ROLE_ACCESS_AUDITOR: u64 = 0
@@ -126,6 +128,10 @@ pub enum Role {
     Administrator = ROLE_ADMINISTRATOR,
     /// Auditor
     Auditor = ROLE_AUDITOR,
+    /// Inspect resources.
+    ResourceAuditor = ROLE_RESOURCE_AUDITOR,
+    /// Inspect resources and operate guest power.
+    ResourceOperator = ROLE_RESOURCE_OPERATOR,
     /// Disable Access
     NoAccess = ROLE_NO_ACCESS,
 }
@@ -158,7 +164,8 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
                 //("SystemAdministrator", pdm_api_types::ROLE_SYS_ADMINISTRATOR),
                 //("SystemAuditor", pdm_api_types::ROLE_SYS_AUDITOR),
                 //("ResourceAdministrator", pdm_api_types::ROLE_RESOURCE_ADMINISTRATOR),
-                //("ResourceAuditor", pdm_api_types::ROLE_RESOURCE_AUDITOR),
+                ("ResourceAuditor", (ROLE_RESOURCE_AUDITOR, "Inspect resources.")),
+                ("ResourceOperator", (ROLE_RESOURCE_OPERATOR, "Inspect resources and start, shut down, reboot or stop guests.")),
                 //("AccessAuditor", pdm_api_types::ROLE_ACCESS_AUDITOR),
             ]
             .into_iter()

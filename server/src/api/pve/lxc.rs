@@ -15,8 +15,8 @@ use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::{
     Authid, ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE,
-    PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_SYS_CONSOLE, RemoteUpid,
-    SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
+    PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE,
+    RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
 };
 
 use crate::api::nodes::vncwebsocket::required_integer_param;
@@ -323,7 +323,7 @@ pub async fn lxc_get_status(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Start a remote lxc container.
@@ -539,7 +539,7 @@ pub async fn lxc_update_snapshot_config(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Stop a remote lxc container.
@@ -575,7 +575,7 @@ pub async fn lxc_stop(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Perform a shutdown of a remote lxc container.
@@ -608,7 +608,7 @@ pub async fn lxc_shutdown(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Reboot a remote lxc container by shutting it down and starting it again, which applies pending

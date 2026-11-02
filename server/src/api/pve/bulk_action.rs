@@ -19,7 +19,7 @@ use pdm_api_types::{
     Authid, BULK_ACTION_GUESTS_SCHEMA, BULK_ACTION_MAX_WORKERS_SCHEMA, BULK_MIGRATE_ONLINE_SCHEMA,
     BULK_MIGRATE_WITH_LOCAL_DISKS_SCHEMA, BULK_SHUTDOWN_FORCE_STOP_SCHEMA,
     BULK_SHUTDOWN_TIMEOUT_SCHEMA, NODE_SCHEMA, PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE,
-    RemoteUpid, privs_to_priv_names,
+    PRIV_RESOURCE_POWER_MANAGEMENT, RemoteUpid, privs_to_priv_names,
 };
 use pve_api_types::{
     BulkMigrateGuests, BulkShutdownGuests, BulkStartGuests, BulkSuspendGuests, ClusterResource,
@@ -65,8 +65,8 @@ const GUEST_SUBDIRS: SubdirMap = &sorted!([
     },
     access: {
         permission: &Permission::Anybody,
-        description: "Requires `Resource.Manage` on `/resource/{remote}/guest/{vmid}` for every \
-            guest. Reading the started task requires `Resource.Audit` on `/resource/{remote}`.",
+        description: "Requires `Resource.PowerManagement` on every selected guest. Reading the task \
+            log requires `Resource.Audit` on `/resource/{remote}/node/{node}` for the task's node.",
     },
 )]
 /// Start guests with the cluster-wide bulk start of Proxmox VE, also those not set to start at
@@ -79,7 +79,7 @@ async fn bulk_start(
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_MANAGE)?;
+    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
     run_bulk_action(&remote, &vms, |pve, vms| async move {
         pve.bulk_start_guests(start_params(vms, max_workers)).await
     })
@@ -110,8 +110,8 @@ async fn bulk_start(
     },
     access: {
         permission: &Permission::Anybody,
-        description: "Requires `Resource.Manage` on `/resource/{remote}/guest/{vmid}` for every \
-            guest. Reading the started task requires `Resource.Audit` on `/resource/{remote}`.",
+        description: "Requires `Resource.PowerManagement` on every selected guest. Reading the task \
+            log requires `Resource.Audit` on `/resource/{remote}/node/{node}` for the task's node.",
     },
 )]
 /// Shut down guests with the cluster-wide bulk shutdown of Proxmox VE in the reverse order of
@@ -126,7 +126,7 @@ async fn bulk_shutdown(
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_MANAGE)?;
+    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
     run_bulk_action(&remote, &vms, |pve, vms| async move {
         let params = shutdown_params(vms, force_stop, timeout, max_workers);
         pve.bulk_shutdown_guests(params).await
@@ -150,8 +150,8 @@ async fn bulk_shutdown(
     },
     access: {
         permission: &Permission::Anybody,
-        description: "Requires `Resource.Manage` on `/resource/{remote}/guest/{vmid}` for every \
-            guest. Reading the started task requires `Resource.Audit` on `/resource/{remote}`.",
+        description: "Requires `Resource.Manage` on every selected guest. Reading the task log \
+            requires `Resource.Audit` on `/resource/{remote}/node/{node}` for the task's node.",
     },
 )]
 /// Hibernate virtual machines with the cluster-wide bulk suspend of Proxmox VE, which saves their
@@ -229,8 +229,8 @@ fn hibernate_params(vms: Vec<u32>, max_workers: Option<u8>) -> BulkSuspendGuests
     },
     access: {
         permission: &Permission::Anybody,
-        description: "Requires `Resource.Migrate` on `/resource/{remote}/guest/{vmid}` for every \
-            guest. Reading the started task requires `Resource.Audit` on `/resource/{remote}`.",
+        description: "Requires `Resource.Migrate` on every selected guest. Reading the task log \
+            requires `Resource.Audit` on `/resource/{remote}/node/{node}` for the task's node.",
     },
 )]
 /// Migrate guests within a Proxmox VE remote to `target` with the cluster-wide bulk migrate.

@@ -10,7 +10,7 @@ use pwt::widget::menu::{MenuController, SplitButton};
 use pwt::widget::{AlertDialog, Button, Tooltip};
 
 use pdm_api_types::resource::{AsResourceView, PveResource};
-use pdm_api_types::{PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid};
+use pdm_api_types::{PRIV_RESOURCE_MIGRATE, RemoteUpid};
 
 use crate::renderer::render_resource_name;
 use crate::widget::MigrateWindow;
@@ -73,7 +73,7 @@ fn guest_tools(props: &GuestTools) -> Html {
         acl.as_ref()
             .is_some_and(|acl| check_guest_privs(acl, &props.remote, vmid, privs))
     };
-    let may_manage = may(PRIV_RESOURCE_MANAGE);
+    let may_run = |action: PowerAction| may(action.privilege());
     let may_migrate = may(PRIV_RESOURCE_MIGRATE);
 
     let close = {
@@ -87,24 +87,25 @@ fn guest_tools(props: &GuestTools) -> Html {
 
     let power_buttons = (!template).then(|| {
         let start = PowerAction::start_or_resume(&guest);
-        let start_button = start.button(&guest, may_manage, {
+        let start_button = start.button(&guest, may_run(start), {
             let confirm = confirm.clone();
             move |_| confirm.emit(start)
         });
 
-        let shutdown_enabled = PowerAction::Shutdown.is_enabled(&guest, may_manage);
+        let may_shutdown = may_run(PowerAction::Shutdown);
+        let shutdown_enabled = PowerAction::Shutdown.is_enabled(&guest, may_shutdown);
         let menu_enabled = shutdown_menu_actions(guest_info.guest_type)
             .iter()
-            .any(|action| action.is_enabled(&guest, may_manage));
+            .any(|action| action.is_enabled(&guest, may_run(*action)));
         // the button runs the action it is labeled with, or else opens its menu
-        let action = shutdown_button_action(&guest, may_manage);
+        let action = shutdown_button_action(&guest, may_run);
         let label = action.unwrap_or(PowerAction::Shutdown);
         let shutdown_button = SplitButton::new(label.label())
             .icon_class(label.icon_class())
             .menu_aria_label(tr!("More Power Actions"))
             .disabled(!shutdown_enabled && !menu_enabled)
             .menu_controller((*menu_controller).clone())
-            .menu(shutdown_menu(&guest, may_manage, confirm.clone()))
+            .menu(shutdown_menu(&guest, may_run, confirm.clone()))
             .on_activate({
                 let confirm = confirm.clone();
                 let menu_controller = (*menu_controller).clone();
@@ -114,7 +115,7 @@ fn guest_tools(props: &GuestTools) -> Html {
                 }
             });
         let shutdown_button: Html =
-            match PowerAction::Shutdown.unavailable_reason(&guest, may_manage) {
+            match PowerAction::Shutdown.unavailable_reason(&guest, may_shutdown) {
                 // a tooltip would cover the opened menu, so only a disabled button gets one
                 Some(reason) if !shutdown_enabled && !menu_enabled => {
                     Tooltip::new(shutdown_button).tip(reason).into()

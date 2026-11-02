@@ -12,8 +12,9 @@ use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::{
     Authid, CIDR_FORMAT, ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT,
-    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_SYS_CONSOLE,
-    RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
+    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY,
+    PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE, RemoteUpid, SNAPSHOT_NAME_SCHEMA,
+    VMID_SCHEMA,
 };
 
 use pve_api_types::{
@@ -333,7 +334,7 @@ pub async fn qemu_get_status(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Start a remote qemu vm.
@@ -371,7 +372,7 @@ pub async fn qemu_start(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Stop a remote qemu vm.
@@ -407,7 +408,7 @@ pub async fn qemu_stop(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Perform a shutdown of a remote qemu vm.
@@ -440,7 +441,7 @@ pub async fn qemu_shutdown(
     },
     returns: { type: RemoteUpid },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MANAGE, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_POWER_MANAGEMENT, false),
     },
 )]
 /// Reboot a remote qemu vm by shutting it down and starting it again, which applies pending
