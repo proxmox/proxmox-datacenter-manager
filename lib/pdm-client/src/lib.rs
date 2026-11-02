@@ -52,13 +52,13 @@ pub mod types {
     pub use pve_api_types::verifiers::VOLUME_ID;
     pub use pve_api_types::{
         LxcConfig, LxcConfigMp, LxcConfigNet, LxcConfigRootfs, LxcConfigUnused, PveQmIde,
-        QemuConfig, QemuConfigNet, QemuConfigNetModel, QemuConfigSata, QemuConfigScsi,
-        QemuConfigUnused, QemuConfigVirtio,
+        QemuConfig, QemuConfigMemory, QemuConfigNet, QemuConfigNetModel, QemuConfigSata,
+        QemuConfigScsi, QemuConfigUnused, QemuConfigVirtio,
     };
 
     pub use pdm_api_types::resource::{Resource, ResourceRrdData};
 
-    pub use pve_api_types::NodeStatus;
+    pub use pve_api_types::{NodeConfig, NodeStatus, UpdateLxcConfig, UpdateQemuConfig};
 
     pub use pdm_api_types::resource::{TopEntities, TopEntity};
 
@@ -766,6 +766,24 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
+    /// Change basic settings of a QEMU guest. Settings that the running guest cannot apply stay
+    /// pending until it is stopped and started again.
+    pub async fn pve_qemu_update_config(
+        &self,
+        remote: &str,
+        node: Option<&str>,
+        vmid: u32,
+        update: &UpdateQemuConfig,
+    ) -> Result<(), Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/qemu/{vmid}/config");
+        let mut request = request_params(update)?;
+        if let Some(node) = node {
+            request["node"] = node.into();
+        }
+        self.0.put(&path, &request).await?.nodata()?;
+        Ok(())
+    }
+
     pub async fn pve_qemu_status(
         &self,
         remote: &str,
@@ -1074,6 +1092,24 @@ impl<T: HttpApiClient> PdmClient<T> {
         .maybe_arg("snapshot", &snapshot)
         .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// Change basic settings of an LXC guest. Settings that the running guest cannot apply stay
+    /// pending until it is stopped and started again.
+    pub async fn pve_lxc_update_config(
+        &self,
+        remote: &str,
+        node: Option<&str>,
+        vmid: u32,
+        update: &UpdateLxcConfig,
+    ) -> Result<(), Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/lxc/{vmid}/config");
+        let mut request = request_params(update)?;
+        if let Some(node) = node {
+            request["node"] = node.into();
+        }
+        self.0.put(&path, &request).await?.nodata()?;
+        Ok(())
     }
 
     pub async fn pve_lxc_start(
@@ -1977,6 +2013,28 @@ impl<T: HttpApiClient> PdmClient<T> {
             .post(&path, &json!({ "command": command }))
             .await?
             .nodata()
+    }
+
+    pub async fn pve_node_config(&self, remote: &str, node: &str) -> Result<NodeConfig, Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/nodes/{node}/config");
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// Change the notes of a node, unless its configuration no longer has the `digest` given.
+    pub async fn pve_node_update_notes(
+        &self,
+        remote: &str,
+        node: &str,
+        notes: &str,
+        digest: Option<&str>,
+    ) -> Result<(), Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/nodes/{node}/config");
+        let mut request = json!({ "description": notes });
+        if let Some(digest) = digest {
+            request["digest"] = digest.into();
+        }
+        self.0.put(&path, &request).await?.nodata()?;
+        Ok(())
     }
 
     pub async fn pve_qemu_migrate_preconditions(
