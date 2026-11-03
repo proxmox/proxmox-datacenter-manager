@@ -110,6 +110,56 @@ guest's status does not allow a shutdown, such as a paused virtual machine, the
 Shutdown button offers the first available action from its menu instead, such as
 Stop.
 
+Tags, Notes, and Settings
+-------------------------
+
+The detail panel of a guest, which opens when you select the guest in the tree
+of its remote, shows up to five tags of the guest on a line below its name,
+followed by the number of the other tags. The tooltip lists all tags. Click the
+pencil icon to edit them in a dialog as a semicolon-, comma-, or space-separated
+list, with a read-only chip preview of the valid tags above the field; click
+"Update" to save or "Reset" to undo changes. A tag starts with a letter, a
+digit, or ``_``, followed by letters, digits, and the characters ``_``, ``-``,
+``+``, and ``.``. Tags also select guests for views, so changing them can
+change which views show a guest.
+
+Changing tags needs the ``Resource.Modify`` privilege on the guest and on the
+remote itself, that is on ``/resource/{remote}``, while notes and most settings
+only need it on the guest. Proxmox VE has its own rules for which tags a user may
+set, such as registered tags, but checks them against the API token of the
+remote, which usually may set any tag. So Proxmox Datacenter Manager leaves tag
+changes to users who may change the whole remote. For other users, the tags are
+shown read-only, and the tooltip of the pencil icon tells why.
+
+The "Notes" tab shows the notes of the guest, rendered as Markdown. Click
+"Edit" to change them.
+
+In the "Config" tab, allowed rows can be edited and pending changes reverted
+directly in place:
+
+* For virtual machines, CPU (sockets, cores, CPU type and flags, vCPUs, CPU
+  limit and units, NUMA), memory (memory, ballooning, shares), name, start at
+  boot, the start and shutdown order with the startup delay and shutdown
+  timeout, OS type, local time for RTC, RTC start date, QEMU guest agent, and
+  protection. Changing the start and shutdown order of a virtual machine
+  additionally needs ``System.Modify`` on the remote (``/resource/{remote}``),
+  as Proxmox VE requires ``Sys.Modify`` on ``/`` for it.
+* For containers, CPU cores (and CPU limit and units; leave cores empty to let
+  the container use all cores of its node), memory and swap, host name, start at
+  boot, the start and shutdown order with the startup delay and shutdown
+  timeout, ``/dev/console``, TTY count, console mode, and protection.
+
+A running guest applies some changes, like a new name, right away. Changes that
+a guest cannot apply right away, like more memory without memory hotplug, show
+as pending in the "Config" tab and can be reverted or take effect on the next
+cold start. To change other options or the hardware of a guest, use "Open Web
+UI" to open the guest in the web interface of its remote.
+
+Tags, notes, and settings are only saved if the configuration of the guest did
+not change since it was loaded for editing; otherwise, open the editor again.
+While a task holds the configuration lock of the guest, Proxmox VE refuses
+changes to its tags, notes, and settings.
+
 Snapshots
 ---------
 
@@ -158,6 +208,12 @@ guest's remote for an action to succeed.
 Actions on a guest require the following privileges on ``/resource/{remote}/guest/{vmid}``
 unless noted otherwise:
 
+* **Notes and settings**: ``Resource.Modify`` on the guest. Changing tags also
+  requires ``Resource.Modify`` on the remote (``/resource/{remote}``), and
+  changing the start and shutdown order of a virtual machine additionally
+  requires ``System.Modify`` on the remote (see above). Because a remote's API
+  token usually has broad permissions, Proxmox Datacenter Manager exposes only
+  settings that affect the guest itself.
 * **Power actions**: ``Resource.Manage`` on the guest.
 * **Migration**: ``Resource.Migrate`` on the guest (and on the target remote for
   cross-remote migrations).
