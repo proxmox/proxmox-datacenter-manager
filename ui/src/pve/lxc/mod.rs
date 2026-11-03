@@ -16,10 +16,11 @@ use pwt_macros::builder;
 
 use pdm_api_types::resource::{PveLxcResource, PveResource};
 
+use crate::pve::guest_tags::GuestTags;
 use crate::pve::utils::{render_console, render_lxc_name};
 use crate::pve::{GuestInfo, GuestTools, GuestType};
 use crate::remotes::RemoteTaskList;
-use crate::renderer::render_title_row;
+use crate::renderer::{render_tab_panel_with_header_line, render_title_row};
 use crate::widget::SnapshotWindow;
 
 #[derive(Clone, Debug, Properties, PartialEq)]
@@ -62,6 +63,15 @@ impl yew::Component for LxcPanelComp {
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
 
+        let guest = GuestInfo::new(GuestType::Lxc, props.info.vmid);
+        let label = render_lxc_name(&props.info, false);
+        let tags = GuestTags::new(
+            props.remote.clone(),
+            guest,
+            label.clone(),
+            props.info.tags.clone(),
+            props.info.lock.clone(),
+        );
         let title: Html = Row::new()
             .gap(2)
             .class(pwt::css::AlignItems::Baseline)
@@ -233,7 +243,7 @@ impl yew::Component for LxcPanelComp {
                 },
             );
         }
-        tabs.into()
+        render_tab_panel_with_header_line(tabs, tags.into())
     }
 }
 

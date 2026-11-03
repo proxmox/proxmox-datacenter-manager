@@ -13,10 +13,10 @@ use proxmox_deb_version::Version;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::{GuestState, NodeState, StorageState};
 use pwt::{
-    css::{AlignItems, FlexFit, JustifyContent, Opacity},
+    css::{AlignItems, ColorScheme, FlexFit, FlexWrap, JustifyContent, Opacity},
     props::{ContainerBuilder, WidgetBuilder, WidgetStyleBuilder},
     tr,
-    widget::{Badge, Container, Fa, Row},
+    widget::{Badge, Container, Fa, Row, Tooltip},
 };
 use yew::Html;
 
@@ -136,18 +136,69 @@ pub fn render_guest_tags(tags: &[String]) -> Row {
         if tag.is_empty() {
             continue;
         }
-        let color = pdm_ui_shared::colors::text_to_rgb(tag).unwrap();
-        let foreground = pdm_ui_shared::colors::get_best_contrast_color(&color);
-
-        row.add_child(
-            Container::new()
-                .class("pve-tag")
-                .style("background-color", color.as_css_rgb().to_string())
-                .style("color", foreground.as_css_rgb().to_string())
-                .with_child(tag),
-        );
+        row.add_child(render_guest_tag(tag));
     }
     row
+}
+
+/// Returns the first `limit` tags, skipping empty ones like [`render_guest_tags`], and the number
+/// of the others.
+fn limit_tags(tags: &[String], limit: usize) -> (Vec<&str>, usize) {
+    let mut tags = tags
+        .iter()
+        .map(String::as_str)
+        .filter(|tag| !tag.is_empty());
+    let shown = tags.by_ref().take(limit).collect();
+    (shown, tags.count())
+}
+
+/// The width at which a tag of [`render_guest_tags_limited`] is cut, about a dozen characters.
+const TAG_MAX_WIDTH: &str = "calc(12ch + 2 * var(--pwt-spacer-2))";
+
+/// Returns the first `limit` tags in one line, followed by the number of the others, with all tags
+/// in its tooltip. Where there is room for a few tags only, this keeps them readable, while
+/// [`render_guest_tags`] shrinks every tag. A long tag is cut at about a dozen characters.
+pub fn render_guest_tags_limited(tags: &[String], limit: usize) -> Html {
+    let (shown, others) = limit_tags(tags, limit);
+    if shown.is_empty() {
+        return Html::default();
+    }
+    let row = Row::new()
+        .class("pve-tags")
+        .gap(2)
+        .children(shown.into_iter().map(|tag| {
+            render_guest_tag(tag)
+                .style("max-width", TAG_MAX_WIDTH)
+                .style("white-space", "nowrap")
+                .into()
+        }))
+        .with_optional_child((others > 0).then(|| {
+            // a plain chip, painted from the scheme like a badge
+            Container::new()
+                .class("pve-tag")
+                .class(ColorScheme::NeutralAlt)
+                .style("background-color", "var(--pwt-color-background)")
+                .style("color", "var(--pwt-color)")
+                .style("flex-shrink", "0")
+                .style("white-space", "nowrap")
+                .with_child(format!("+{others}"))
+        }));
+    Tooltip::new(row)
+        .style("min-width", "0")
+        .rich_tip(render_guest_tags(tags).class(FlexWrap::Wrap))
+        .into()
+}
+
+/// Returns an element for a tag, colored by its name, to be used inside a `pve-tags` container
+pub fn render_guest_tag(tag: &str) -> Container {
+    let color = pdm_ui_shared::colors::text_to_rgb(tag).unwrap();
+    let foreground = pdm_ui_shared::colors::get_best_contrast_color(&color);
+
+    Container::new()
+        .class("pve-tag")
+        .style("background-color", color.as_css_rgb().to_string())
+        .style("color", foreground.as_css_rgb().to_string())
+        .with_child(tag)
 }
 
 /// Returns whether a resource of the Proxmox VE remote `remote` matches every term of a list
@@ -388,7 +439,20 @@ mod tests {
     use pdm_api_types::resource::{AsResourceView, PveQemuResource, Resource};
     use pdm_search::SearchTerm;
 
-    use super::resource_matches_filter;
+    use super::{limit_tags, resource_matches_filter};
+
+    #[test]
+    fn limited_tags() {
+        let tags = |count: usize| -> Vec<String> { (0..count).map(|i| format!("t{i}")).collect() };
+
+        assert_eq!(limit_tags(&tags(0), 1), (vec![], 0));
+        assert_eq!(limit_tags(&tags(1), 1), (vec!["t0"], 0));
+        assert_eq!(limit_tags(&tags(3), 1), (vec!["t0"], 2));
+        assert_eq!(limit_tags(&tags(14), 2), (vec!["t0", "t1"], 12));
+
+        let with_empty = vec![String::new(), "a".into(), String::new(), "b".into()];
+        assert_eq!(limit_tags(&with_empty, 1), (vec!["a"], 1));
+    }
 
     #[test]
     fn list_filter() {

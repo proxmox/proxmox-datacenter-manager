@@ -2,7 +2,7 @@ use proxmox_yew_comp::MeterLabel;
 use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent, TextAlign};
 use pwt::prelude::*;
 use pwt::props::ContainerBuilder;
-use pwt::widget::{Badge, Column, Container, Fa, Row};
+use pwt::widget::{Badge, Column, Container, Fa, Panel, Row, TabPanel};
 
 use proxmox_human_byte::HumanByte;
 
@@ -129,6 +129,27 @@ pub(crate) fn render_tree_column(icon: Html, text: String) -> Row {
                 .style("text-overflow", "ellipsis")
                 .style("overflow", "hidden"),
         )
+}
+
+/// Returns the tab panel with its title and tools in a header of their own, followed by `line`
+/// across the whole width of the panel, so that its content, like tags, does not compete with the
+/// title or the tools for room.
+pub(crate) fn render_tab_panel_with_header_line(mut tabs: TabPanel, line: Html) -> Html {
+    let mut header = Panel::new();
+    header.title = tabs.title.take();
+    header.tools = std::mem::take(&mut tabs.tools);
+    Column::new()
+        .class(FlexFit)
+        .with_child(
+            header.with_child(
+                Container::new()
+                    .class("pwt-panel-header")
+                    .style("padding-top", "0")
+                    .with_child(line),
+            ),
+        )
+        .with_child(tabs)
+        .into()
 }
 
 /// Returns a simple row with a title and an icon that can be used to separate sections.

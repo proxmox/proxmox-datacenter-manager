@@ -28,7 +28,7 @@ use proxmox_yew_comp::{
 use proxmox_client::Error;
 
 use pdm_api_types::{
-    PRIV_RESOURCE_AUDIT, RemoteUpid,
+    PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid,
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
@@ -42,6 +42,7 @@ use crate::{LoadResult, extract_package_version, get_deep_url, get_remote};
 mod guest_tools;
 pub use guest_tools::GuestTools;
 
+mod guest_tags;
 pub mod lxc;
 pub mod node;
 pub mod qemu;
@@ -564,6 +565,19 @@ pub fn check_guest_privs(acl: &AclContext, remote: &str, vmid: u32, privs: u64) 
     acl.check_privs(&["resource", remote, "guest", &vmid.to_string()], privs)
 }
 
+/// Returns why the configuration of a guest cannot be changed: a missing privilege, or else a
+/// config lock, as Proxmox VE refuses changes to a locked guest.
+pub fn config_change_blocked(
+    acl: Option<&AclContext>,
+    remote: &str,
+    vmid: u32,
+    lock: Option<&str>,
+) -> Option<String> {
+    let may_modify =
+        acl.is_some_and(|acl| check_guest_privs(acl, remote, vmid, PRIV_RESOURCE_MODIFY));
+    blocked_reason((!may_modify).then_some("Resource.Modify"), lock)
+}
+
 #[derive(PartialEq, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GuestType {
@@ -624,6 +638,52 @@ impl GuestInfo {
             GuestType::Qemu => format!("qemu/{}", self.vmid),
             GuestType::Lxc => format!("lxc/{}", self.vmid),
         }
+    }
+
+    /// Reads the configuration of the guest on `remote`, as the fields of its config type.
+    pub async fn config(
+        &self,
+        remote: &str,
+        state: pdm_api_types::ConfigurationState,
+    ) -> Result<serde_json::Value, anyhow::Error> {
+        let client = crate::pdm_client();
+        let config = match self.guest_type {
+            GuestType::Qemu => serde_json::to_value(
+                client
+                    .pve_qemu_config(remote, None, self.vmid, state, None)
+                    .await?,
+            )?,
+            GuestType::Lxc => serde_json::to_value(
+                client
+                    .pve_lxc_config(remote, None, self.vmid, state, None)
+                    .await?,
+            )?,
+        };
+        Ok(config)
+    }
+
+    /// Changes settings of the guest on `remote`, given as the fields of its update type.
+    pub async fn update_config(
+        &self,
+        remote: &str,
+        update: serde_json::Value,
+    ) -> Result<(), anyhow::Error> {
+        let client = crate::pdm_client();
+        match self.guest_type {
+            GuestType::Qemu => {
+                let update = serde_json::from_value(update)?;
+                client
+                    .pve_qemu_update_config(remote, None, self.vmid, &update)
+                    .await?;
+            }
+            GuestType::Lxc => {
+                let update = serde_json::from_value(update)?;
+                client
+                    .pve_lxc_update_config(remote, None, self.vmid, &update)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 }
 
