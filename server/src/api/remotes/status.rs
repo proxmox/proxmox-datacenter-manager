@@ -2,17 +2,18 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 
-use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{Permission, RpcEnvironment};
 use proxmox_schema::api;
 
 use pdm_api_types::remote_updates::RemoteUpdateSummary;
 use pdm_api_types::remotes::{Remote, RemoteStatusSummary, UnreachableEndpoint};
 use pdm_api_types::resource::RemoteStatus;
-use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, RemoteMetricCollectionStatus};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteMetricCollectionStatus};
 
+use crate::acl::Access;
+use crate::context::PdmApplication;
 use crate::metric_collection;
 use crate::remote_cache::RemoteMappingCache;
 use crate::remote_updates;
@@ -49,15 +50,12 @@ use super::RemoteIterator;
 pub async fn get_remote_status(
     refresh_versions: bool,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteStatusSummary>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let access = Access::new(rpcenv, &app)?;
 
-    let remotes: Vec<Remote> = RemoteIterator::new(pdm_config::remotes::instance())?
-        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
+    let remotes: Vec<Remote> = RemoteIterator::from_placement(access.placement()?)?
+        .any_privs(&access, PRIV_RESOURCE_AUDIT)
         .into_remotes()
         .collect();
 
@@ -172,6 +170,7 @@ fn product_versions(updates: &RemoteUpdateSummary) -> BTreeMap<String, String> {
 mod tests {
     use proxmox_schema::property_string::PropertyString;
 
+    use pdm_api_types::Authid;
     use pdm_api_types::remote_updates::{
         NodeUpdateStatus, NodeUpdateSummary, PackageVersion, ProductRepositoryStatus,
         RemoteUpdateStatus,

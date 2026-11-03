@@ -1,9 +1,10 @@
 //! User Management
 
-use anyhow::{Context, Error, bail};
+use anyhow::{Error, bail};
 use std::collections::HashMap;
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::Access;
+use crate::context::PdmApplication;
 use proxmox_access_control::types::{ApiToken, User, UserUpdater, UserWithTokens};
 use proxmox_router::{ApiMethod, Permission, Router, RpcEnvironment, SubdirMap, http_bail};
 use proxmox_schema::api;
@@ -49,19 +50,14 @@ pub fn list_users(
     include_tokens: bool,
     _info: &ApiMethod,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<UserWithTokens>, Error> {
     let (config, digest) = proxmox_access_control::user::config()?;
 
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let access = Access::new(rpcenv, &app)?;
+    let userid = access.auth_id().user();
 
-    let userid = auth_id.user();
-
-    let user_info = CachedUserInfo::new()?;
-
-    let top_level_privs = user_info.lookup_privs(&auth_id, &["access", "users"]);
+    let top_level_privs = access.privs(&["access", "users"]);
     let top_level_allowed = (top_level_privs & PRIV_ACCESS_AUDIT) != 0;
 
     let filter_by_privs = |user: &User| top_level_allowed || user.userid == *userid;
@@ -120,6 +116,7 @@ pub fn create_user(
     password: Option<String>,
     config: User,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let _lock = proxmox_access_control::user::lock_config()?;
 
@@ -139,12 +136,7 @@ pub fn create_user(
     // Save the user only after storing the password, which can still fail, for example for realms
     // that do not support it.
     if let Some(password) = password {
-        let user_info = CachedUserInfo::new()?;
-        let current_auth_id: Authid = rpcenv
-            .get_auth_id()
-            .context("no authid available")?
-            .parse()?;
-        if realm == "pam" && !user_info.is_superuser(&current_auth_id) {
+        if realm == "pam" && !Access::new(rpcenv, &app)?.is_superuser() {
             bail!("only superuser can edit pam credentials!");
         }
         let client_ip = rpcenv.get_client_ip().map(|sa| sa.ip());
@@ -228,14 +220,10 @@ pub fn update_user(
     delete: Option<Vec<DeletableUserProperty>>,
     digest: Option<ConfigDigest>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
-    let user_info = CachedUserInfo::new()?;
-    if userid == *Userid::root_userid() && !user_info.is_superuser(&auth_id) {
+    let access = Access::new(rpcenv, &app)?;
+    if userid == *Userid::root_userid() && !access.is_superuser() {
         http_bail!(FORBIDDEN, "only the superuser can modify 'root@pam'");
     }
 
@@ -246,7 +234,7 @@ pub fn update_user(
 
     let mut data: User = config.lookup("user", userid.as_str())?;
 
-    let top_level_privs = user_info.lookup_privs(&auth_id, &["access", "users"]);
+    let top_level_privs = access.privs(&["access", "users"]);
     let top_level_modify_allowed = (top_level_privs & PRIV_ACCESS_MODIFY) != 0;
 
     if let Some(delete) = delete {
@@ -288,7 +276,7 @@ pub fn update_user(
     }
 
     if let Some(password) = password {
-        super::check_password_change(&user_info, &auth_id, &userid)?;
+        super::check_password_change(&access, &userid)?;
         if !top_level_modify_allowed {
             bail!("setting the password not allowed, use 'PUT /access/password' instead");
         }

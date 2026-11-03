@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use anyhow::{Error, bail, format_err};
 use futures::future::join_all;
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::{Access, auth_id};
 use proxmox_client::HttpApiClient;
 use proxmox_config_digest::ConfigDigest;
 use proxmox_log::{info, warn};
@@ -30,13 +30,19 @@ use pdm_api_types::{
     Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_AUDIT, PRIV_SYS_MODIFY,
 };
 
-use crate::acl::auth_id;
 use crate::api::remotes::RemoteIterator;
 use crate::api::resources::{
     get_subscription_info_for_remote, invalidate_subscription_info_for_remote,
 };
 use crate::context::PdmApplication;
 use crate::pbs_client::PbsClient;
+
+/// A fresh snapshot of the caller's privileges, refusing callers without `required` on `/system`.
+fn system_access(app: &PdmApplication, caller: &Authid, required: u64) -> Result<Access, Error> {
+    let access = Access::for_caller(caller.clone(), app)?;
+    access.check(&["system"], required)?;
+    Ok(access)
+}
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -140,7 +146,7 @@ pub fn list_keys(
     #[state] app: PdmApplication,
 ) -> Result<Vec<SubscriptionKeyEntry>, Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_AUDIT)?;
 
     let (config, digest) = app.subscription_key_config().read()?;
 
@@ -149,9 +155,7 @@ pub fn list_keys(
         .into_iter()
         .filter_map(|(_id, mut entry)| {
             if let Some(remote) = entry.remote.as_deref() {
-                if user_info.lookup_privs(&auth_id, &["resource", remote]) & PRIV_RESOURCE_AUDIT
-                    == 0
-                {
+                if !access.may_audit(&["resource", remote]) {
                     return None;
                 }
             }
@@ -282,7 +286,7 @@ pub fn get_key(
     #[state] app: PdmApplication,
 ) -> Result<SubscriptionKeyEntry, Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_AUDIT)?;
 
     let (config, digest) = app.subscription_key_config().read()?;
     rpcenv["digest"] = digest.to_hex().into();
@@ -292,7 +296,7 @@ pub fn get_key(
         .ok_or_else(|| key_not_found(&key))?;
 
     if let Some(remote) = entry.remote.as_deref() {
-        if user_info.lookup_privs(&auth_id, &["resource", remote]) & PRIV_RESOURCE_AUDIT == 0 {
+        if !access.may_audit(&["resource", remote]) {
             return Err(key_not_found(&key));
         }
     }
@@ -332,7 +336,7 @@ pub async fn delete_key(
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
 
     // Authorise the caller against the entry's bound remote BEFORE hitting the network: an
     // operator with only PRIV_SYS_MODIFY should not be able to probe live subscription state on
@@ -343,12 +347,7 @@ pub async fn delete_key(
         return Err(key_not_found(&key));
     };
     if let Some(assigned_remote) = pre_entry.remote.as_deref() {
-        user_info.check_privs(
-            &auth_id,
-            &["resource", assigned_remote],
-            PRIV_RESOURCE_MODIFY,
-            false,
-        )?;
+        access.check(&["resource", assigned_remote], PRIV_RESOURCE_MODIFY)?;
     }
 
     // Live fetch must happen before the lock since the lock cannot span an .await. Pass the
@@ -357,15 +356,16 @@ pub async fn delete_key(
     let pre_binding = pre_entry.remote.as_deref().zip(pre_entry.node.as_deref());
     // Owned bool so the orphan guard inside spawn_blocking does not borrow `pre_config`.
     let pre_had_binding = pre_binding.is_some();
-    let synced_block = check_synced_assignment_for_unassign(&app, &key, pre_binding).await?;
+    let synced_block =
+        check_synced_assignment_for_unassign(&app, &access, &key, pre_binding).await?;
     drop(pre_config);
 
     // The lock + sync IO runs on a blocking thread so the async runtime is free for other work
     // even when /etc/proxmox-datacenter-manager/subscriptions is on slow storage. The
-    // post-lock priv re-check is duplicated inside the closure since `user_info` cannot easily
+    // post-lock priv re-check is duplicated inside the closure since `access` cannot easily
     // cross the boundary; reconstructing it is cheap (it just reads the shared ACL cache).
     let new_digest = tokio::task::spawn_blocking(move || -> Result<ConfigDigest, Error> {
-        let user_info = CachedUserInfo::new()?;
+        let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
         let _lock = app.subscription_key_config().lock()?;
         let (mut config, config_digest) = app.subscription_key_config().read()?;
         config_digest.detect_modification(digest.as_ref())?;
@@ -377,12 +377,7 @@ pub async fn delete_key(
         // Re-check the priv on the locked entry: a parallel rebind during the live fetch could
         // have moved the binding to a remote the caller cannot modify.
         if let Some(assigned_remote) = entry.remote.as_deref() {
-            user_info.check_privs(
-                &auth_id,
-                &["resource", assigned_remote],
-                PRIV_RESOURCE_MODIFY,
-                false,
-            )?;
+            access.check(&["resource", assigned_remote], PRIV_RESOURCE_MODIFY)?;
         }
 
         // Orphan guard: refuse on any post-lock divergence that makes the pre-lock live check
@@ -465,13 +460,8 @@ pub async fn set_assignment(
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
-    user_info.check_privs(
-        &auth_id,
-        &["resource", &remote],
-        PRIV_RESOURCE_MODIFY,
-        false,
-    )?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    access.check(&["resource", &remote], PRIV_RESOURCE_MODIFY)?;
 
     // Pre-lock orphan-prevention for the rebind path: pushing the same key to a NEW remote at
     // the next Apply Pending makes the shop reissue the serverid against the new remote and
@@ -491,27 +481,22 @@ pub async fn set_assignment(
             // otherwise an audit-only-on-A operator could effectively pull a key off A by
             // re-binding it to a remote B they can modify and applying the push (which makes
             // the shop reissue the serverid to B and invalidates A).
-            user_info.check_privs(
-                &auth_id,
-                &["resource", prev_remote],
-                PRIV_RESOURCE_MODIFY,
-                false,
-            )?;
+            access.check(&["resource", prev_remote], PRIV_RESOURCE_MODIFY)?;
         }
     }
     let pre_had_binding = pre_binding.is_some();
     let synced_block = if rebind_moves_binding {
-        check_synced_assignment_for_unassign(&app, &key, pre_binding).await?
+        check_synced_assignment_for_unassign(&app, &access, &key, pre_binding).await?
     } else {
         None
     };
     drop(pre_config);
 
     // Lock + sync IO under spawn_blocking so the async runtime stays free during the file
-    // operations. `user_info` is reconstructed inside the closure since the priv check happens
+    // operations. `access` is reconstructed inside the closure since the priv check happens
     // under the lock.
     let new_digest = tokio::task::spawn_blocking(move || -> Result<ConfigDigest, Error> {
-        let user_info = CachedUserInfo::new()?;
+        let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
         let _lock = app.subscription_key_config().lock()?;
         let (mut config, config_digest) = app.subscription_key_config().read()?;
         config_digest.detect_modification(digest.as_ref())?;
@@ -525,12 +510,7 @@ pub async fn set_assignment(
         // have moved the binding to a remote the caller cannot modify.
         if let Some(prev_remote) = stored_entry.remote.as_deref() {
             if prev_remote != remote {
-                user_info.check_privs(
-                    &auth_id,
-                    &["resource", prev_remote],
-                    PRIV_RESOURCE_MODIFY,
-                    false,
-                )?;
+                access.check(&["resource", prev_remote], PRIV_RESOURCE_MODIFY)?;
             }
         }
 
@@ -562,7 +542,8 @@ pub async fn set_assignment(
             );
         }
 
-        let (remotes_config, _) = app.remote_config().read()?;
+        access.check(&["resource", &remote], PRIV_RESOURCE_MODIFY)?;
+        let remotes_config = access.remotes()?;
         let remote_entry = remotes_config
             .get(&remote)
             .ok_or_else(|| http_err!(NOT_FOUND, "remote '{remote}' not found"))?;
@@ -637,7 +618,7 @@ async fn clear_assignment(
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
 
     // Authorise against the entry's bound remote BEFORE hitting the network. An operator with
     // only PRIV_SYS_MODIFY should not be able to probe live subscription state on a remote
@@ -646,12 +627,7 @@ async fn clear_assignment(
     let pre_entry = pre_config.get(&key);
     if let Some(pre_entry) = pre_entry {
         if let Some(assigned_remote) = pre_entry.remote.as_deref() {
-            user_info.check_privs(
-                &auth_id,
-                &["resource", assigned_remote],
-                PRIV_RESOURCE_MODIFY,
-                false,
-            )?;
+            access.check(&["resource", assigned_remote], PRIV_RESOURCE_MODIFY)?;
         }
     }
 
@@ -663,15 +639,16 @@ async fn clear_assignment(
     let pre_binding = pre_entry.and_then(|e| e.remote.as_deref().zip(e.node.as_deref()));
     // Owned bool so the orphan guard inside spawn_blocking does not borrow `pre_config`.
     let pre_had_binding = pre_binding.is_some();
-    let synced_block = check_synced_assignment_for_unassign(&app, &key, pre_binding).await?;
+    let synced_block =
+        check_synced_assignment_for_unassign(&app, &access, &key, pre_binding).await?;
     drop(pre_config);
 
     // The lock + sync IO runs on a blocking thread so the async runtime is free for other work
     // even when /etc/proxmox-datacenter-manager/subscriptions is on slow storage. The post-lock
-    // priv re-check is duplicated inside the closure since `user_info` cannot easily cross the
+    // priv re-check is duplicated inside the closure since `access` cannot easily cross the
     // boundary; reconstructing it is cheap (it just reads the shared ACL cache).
     let new_digest = tokio::task::spawn_blocking(move || -> Result<ConfigDigest, Error> {
-        let user_info = CachedUserInfo::new()?;
+        let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
         let _lock = app.subscription_key_config().lock()?;
         let (mut config, config_digest) = app.subscription_key_config().read()?;
         config_digest.detect_modification(digest.as_ref())?;
@@ -683,12 +660,7 @@ async fn clear_assignment(
         // Re-check the priv on the locked entry: a parallel rebind during the live fetch could
         // have moved the binding to a remote the caller cannot modify.
         if let Some(prev_remote) = stored_entry.remote.as_deref() {
-            user_info.check_privs(
-                &auth_id,
-                &["resource", prev_remote],
-                PRIV_RESOURCE_MODIFY,
-                false,
-            )?;
+            access.check(&["resource", prev_remote], PRIV_RESOURCE_MODIFY)?;
         }
 
         // Orphan guard: refuse on any post-lock divergence that makes the pre-lock live check
@@ -741,13 +713,14 @@ async fn clear_assignment(
 /// AUDIT on.
 async fn check_synced_assignment_for_unassign(
     app: &PdmApplication,
+    access: &Access,
     key: &str,
     binding: Option<(&str, &str)>,
 ) -> Result<Option<(String, String)>, Error> {
     let Some((prev_remote, prev_node)) = binding else {
         return Ok(None);
     };
-    let (remotes_config, _) = app.remote_config().read()?;
+    let remotes_config = access.remotes()?;
     let Some(remote_entry) = remotes_config.get(prev_remote) else {
         return Ok(None);
     };
@@ -929,13 +902,8 @@ async fn queue_clear(
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
-    user_info.check_privs(
-        &auth_id,
-        &["resource", &remote],
-        PRIV_RESOURCE_MODIFY,
-        false,
-    )?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    access.check(&["resource", &remote], PRIV_RESOURCE_MODIFY)?;
 
     // No live fetch: the pool entry's binding is authoritative for queueing the operation; the
     // worker re-validates against the live remote at apply time and aborts if the remote runs a
@@ -1006,13 +974,8 @@ async fn revert_pending_clear(
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
-    user_info.check_privs(
-        &auth_id,
-        &["resource", &remote],
-        PRIV_RESOURCE_MODIFY,
-        false,
-    )?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    access.check(&["resource", &remote], PRIV_RESOURCE_MODIFY)?;
 
     let new_digest = tokio::task::spawn_blocking(move || -> Result<ConfigDigest, Error> {
         let _lock = app.subscription_key_config().lock()?;
@@ -1075,15 +1038,10 @@ async fn check_subscription(
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
-    user_info.check_privs(
-        &auth_id,
-        &["resource", &remote],
-        PRIV_RESOURCE_MODIFY,
-        false,
-    )?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    access.check(&["resource", &remote], PRIV_RESOURCE_MODIFY)?;
 
-    let (remotes_config, _) = app.remote_config().read()?;
+    let remotes_config = access.remotes()?;
     let remote_entry = remotes_config
         .get(&remote)
         .ok_or_else(|| http_err!(NOT_FOUND, "remote '{remote}' not found"))?;
@@ -1144,20 +1102,15 @@ async fn adopt_key(
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
-    user_info.check_privs(
-        &auth_id,
-        &["resource", &remote],
-        PRIV_RESOURCE_MODIFY,
-        false,
-    )?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    access.check(&["resource", &remote], PRIV_RESOURCE_MODIFY)?;
 
     // Pre-fetch digest to catch a parallel set_assignment during the live read below.
     let (_pre_config, pre_digest) = app.subscription_key_config().read()?;
 
     // Fetch live state before grabbing the config lock so the network call does not pin the
     // lock for the duration of a remote query.
-    let (remotes_config, _) = app.remote_config().read()?;
+    let remotes_config = access.remotes()?;
     let remote_entry = remotes_config
         .get(&remote)
         .ok_or_else(|| http_err!(NOT_FOUND, "remote '{remote}' not found"))?;
@@ -1300,7 +1253,8 @@ async fn adopt_all(
     // Use a fresh node-status snapshot: a cached entry from minutes ago could miss a live
     // subscription that was just installed on a remote, or vice-versa, claim a subscription
     // that has since been removed. Adopting bogus or already-cleared keys would be a footgun.
-    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, &access).await?;
 
     // Lock + sync IO under spawn_blocking. The closure re-resolves the candidate set under the
     // lock: a parallel admin's Assign / Adopt between the network read above and the lock
@@ -1308,7 +1262,7 @@ async fn adopt_all(
     // them.
     let (adopted, new_digest_opt) = tokio::task::spawn_blocking(
         move || -> Result<(Vec<AdoptedEntry>, Option<ConfigDigest>), Error> {
-            let user_info = CachedUserInfo::new()?;
+            let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
             let _lock = app.subscription_key_config().lock()?;
             let (mut config, config_digest) = app.subscription_key_config().read()?;
             config_digest.detect_modification(digest.as_ref())?;
@@ -1321,9 +1275,7 @@ async fn adopt_all(
                 if n.assigned_key.is_some() {
                     continue;
                 }
-                if user_info.lookup_privs(&auth_id, &["resource", &n.remote]) & PRIV_RESOURCE_MODIFY
-                    == 0
-                {
+                if access.privs(&["resource", &n.remote]) & PRIV_RESOURCE_MODIFY == 0 {
                     continue;
                 }
                 // Re-validate foreign node name: later interpolated into remote URL.
@@ -1439,7 +1391,9 @@ async fn node_status(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteNodeStatus>, Error> {
-    collect_node_status(&app, max_age.unwrap_or(PANEL_NODE_STATUS_MAX_AGE), rpcenv).await
+    let auth_id = auth_id(rpcenv)?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_AUDIT)?;
+    collect_node_status(&app, max_age.unwrap_or(PANEL_NODE_STATUS_MAX_AGE), &access).await
 }
 
 /// Shared helper: fan out subscription queries to all remotes the caller has audit privilege on,
@@ -1448,15 +1402,13 @@ async fn node_status(
 async fn collect_node_status(
     app: &PdmApplication,
     max_age: u64,
-    rpcenv: &mut dyn RpcEnvironment,
+    access: &Access,
 ) -> Result<Vec<RemoteNodeStatus>, Error> {
-    let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
-
-    let visible_remotes: Vec<(String, Remote)> = RemoteIterator::new(app.remote_config())?
-        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
-        .into_iter()
-        .collect();
+    let visible_remotes: Vec<(String, Remote)> =
+        RemoteIterator::from_placement(access.placement()?)?
+            .any_privs(access, PRIV_RESOURCE_AUDIT)
+            .into_iter()
+            .collect();
 
     let (keys_config, _) = app.subscription_key_config().read()?;
 
@@ -1555,7 +1507,9 @@ async fn auto_assign(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<AutoAssignProposal, Error> {
-    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
+    let auth_id = auth_id(rpcenv)?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, &access).await?;
     let (config, keys_digest) = app.subscription_key_config().read()?;
     let assignments = compute_proposals(&config, &node_statuses);
     Ok(AutoAssignProposal {
@@ -1596,7 +1550,8 @@ async fn bulk_assign(
 ) -> Result<Vec<ProposedAssignment>, Error> {
     let auth_id = auth_id(rpcenv)?;
 
-    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
+    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, &access).await?;
     let live_digest = hash_node_status(&node_statuses);
     if live_digest != proposal.node_status_digest {
         http_bail!(
@@ -1606,23 +1561,21 @@ async fn bulk_assign(
     }
 
     // Lock + sync IO under spawn_blocking so the async runtime stays free during the file
-    // operations. `user_info` and `auth_id` are reconstructed/cloned into the closure since the
+    // operations. `access` and `auth_id` are reconstructed/cloned into the closure since the
     // priv lookups for every proposal entry happen under the lock.
     let (applied, new_digest_opt) = tokio::task::spawn_blocking(
         move || -> Result<(Vec<ProposedAssignment>, Option<ConfigDigest>), Error> {
-            let user_info = CachedUserInfo::new()?;
+            let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
             let _lock = app.subscription_key_config().lock()?;
             let (mut config, config_digest) = app.subscription_key_config().read()?;
             config_digest.detect_modification(Some(&proposal.keys_digest))?;
-            let (remotes_config, _) = app.remote_config().read()?;
+            let remotes_config = access.remotes()?;
 
             let mut applied = Vec::with_capacity(proposal.assignments.len());
             for p in &proposal.assignments {
                 // Audit-only callers may see a remote in the preview but must not be able to
                 // stage a write for it that another admin would later push on their behalf.
-                if user_info.lookup_privs(&auth_id, &["resource", &p.remote]) & PRIV_RESOURCE_MODIFY
-                    == 0
-                {
+                if access.privs(&["resource", &p.remote]) & PRIV_RESOURCE_MODIFY == 0 {
                     continue;
                 }
                 // The proposal is client-controlled (a malicious client could submit a
@@ -1815,14 +1768,14 @@ pub async fn apply_pending(
     #[state] app: PdmApplication,
 ) -> Result<Option<String>, Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
 
     let (_, config_digest) = app.subscription_key_config().read()?;
     config_digest.detect_modification(digest.as_ref())?;
 
-    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
-    let (remotes_config, _) = app.remote_config().read()?;
-    let pending = compute_pending(&app, &user_info, &auth_id, &node_statuses, &remotes_config)?;
+    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, &access).await?;
+    let remotes_config = access.remotes()?;
+    let pending = compute_pending(&app, &access, &node_statuses, remotes_config)?;
 
     if pending.is_empty() {
         return Ok(None);
@@ -1846,11 +1799,11 @@ pub async fn apply_pending(
 /// returning a UPID and the worker firing is honoured (pushing the old key to a node after the
 /// operator retracted the assignment was a real footgun).
 async fn run_apply_pending(app: &PdmApplication, auth_id: Authid) -> Result<(), Error> {
-    let user_info = CachedUserInfo::new()?;
-    let (remotes_config, _) = app.remote_config().read()?;
+    let access = system_access(app, &auth_id, PRIV_SYS_MODIFY)?;
+    let remotes_config = access.remotes()?;
 
-    let node_statuses = collect_status_uncached(app, &remotes_config).await;
-    let pending = compute_pending(app, &user_info, &auth_id, &node_statuses, &remotes_config)?;
+    let node_statuses = collect_status_uncached(app, remotes_config).await;
+    let pending = compute_pending(app, &access, &node_statuses, remotes_config)?;
 
     if pending.is_empty() {
         info!("apply-pending: nothing to do (state changed since the API call)");
@@ -2060,14 +2013,14 @@ async fn clear_pending(
     #[state] app: PdmApplication,
 ) -> Result<ClearPendingResult, Error> {
     let auth_id = auth_id(rpcenv)?;
-    let user_info = CachedUserInfo::new()?;
+    let access = system_access(&app, &auth_id, PRIV_SYS_MODIFY)?;
 
     let (_, pre_digest) = app.subscription_key_config().read()?;
     pre_digest.detect_modification(digest.as_ref())?;
 
-    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
-    let (remotes_config, _) = app.remote_config().read()?;
-    let pending = compute_pending(&app, &user_info, &auth_id, &node_statuses, &remotes_config)?;
+    let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, &access).await?;
+    let remotes_config = access.remotes()?;
+    let pending = compute_pending(&app, &access, &node_statuses, remotes_config)?;
 
     if pending.is_empty() {
         return Ok(ClearPendingResult { cleared: 0 });
@@ -2146,8 +2099,7 @@ enum PendingOp {
 
 fn compute_pending(
     app: &PdmApplication,
-    user_info: &CachedUserInfo,
-    auth_id: &Authid,
+    access: &Access,
     node_statuses: &[RemoteNodeStatus],
     remotes_config: &SectionConfigData<Remote>,
 ) -> Result<Vec<PendingEntry>, Error> {
@@ -2159,7 +2111,7 @@ fn compute_pending(
             let remote = entry.remote.as_deref()?;
             let node = entry.node.as_deref()?;
 
-            if user_info.lookup_privs(auth_id, &["resource", remote]) & PRIV_RESOURCE_MODIFY == 0 {
+            if access.privs(&["resource", remote]) & PRIV_RESOURCE_MODIFY == 0 {
                 return None;
             }
 

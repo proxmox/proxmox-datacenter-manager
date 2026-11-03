@@ -4,10 +4,10 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 
-use anyhow::{Context, Error, bail, format_err};
+use anyhow::{Error, bail, format_err};
 use futures::StreamExt;
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::PlacementPermissions;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err, list_subdirs_api_method,
 };
@@ -182,16 +182,15 @@ pub(crate) fn connect_to_remote_for_node(id: &str, node: &str) -> Result<Arc<Pve
     },
 )]
 /// Return the list of PVE remotes
-fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
+fn list_remotes(
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<Vec<RemoteListEntry>, Error> {
+    let access = Access::new(rpcenv, &app)?;
 
-    Ok(RemoteIterator::new(pdm_config::remotes::instance())?
+    Ok(RemoteIterator::from_placement(access.placement()?)?
         .remote_type(RemoteType::Pve)
-        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
+        .any_privs(&access, PRIV_RESOURCE_AUDIT)
         .into_names()
         .map(|name| RemoteListEntry { remote: name })
         .collect())
@@ -894,20 +893,36 @@ pub(super) fn check_qemu_startup_change_privs(
     )
 }
 
-fn check_guest_delete_perms(
-    rpcenv: &mut dyn RpcEnvironment,
-    remote: &str,
+fn check_migration_privs(
+    info: &PlacementPermissions,
+    caller: &Authid,
+    source: &str,
     vmid: u32,
+    target: &str,
+    target_vmid: Option<u32>,
+    delete: bool,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
-    CachedUserInfo::new()?.check_privs(
-        &auth_id,
-        &["resource", remote, "guest", &vmid.to_string()],
-        PRIV_RESOURCE_DELETE,
+    let migrate = pdm_api_types::PRIV_RESOURCE_MIGRATE;
+    let required = if delete {
+        migrate | PRIV_RESOURCE_DELETE
+    } else {
+        migrate
+    };
+    info.check_privs(
+        caller,
+        &["resource", source, "guest", &vmid.to_string()],
+        required,
+        false,
+    )?;
+    info.check_privs(
+        caller,
+        &[
+            "resource",
+            target,
+            "guest",
+            &target_vmid.unwrap_or(vmid).to_string(),
+        ],
+        migrate,
         false,
     )
 }
@@ -981,11 +996,9 @@ pub async fn scan_remote_pve(
     authid: Authid,
     token: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Remote, Error> {
-    let caller: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let access = Access::new(rpcenv, &app)?;
     let endpoint = hostname.clone();
     let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
     connection::run_remote_operation(&endpoint, given, async move {
@@ -1029,10 +1042,8 @@ pub async fn scan_remote_pve(
         if let Ok(status) = client.cluster_status().await {
             // Two remotes of one cluster would list its guests twice.
             if let Some(cluster_id) = crate::remote_cache::cluster_id(&status) {
-                if let Some(existing) = remote_of_cluster(&cluster_id)? {
-                    let user_info = CachedUserInfo::new()?;
-                    let lookup_privs = |path: &[&str]| user_info.lookup_privs(&caller, path);
-                    return Err(cluster_conflict(&existing, lookup_privs));
+                if let Some(existing) = remote_of_cluster(access.remotes()?, &cluster_id) {
+                    return Err(cluster_conflict(&existing, |path| access.privs(path)));
                 }
             }
             if let Some(cluster) = status
@@ -1058,13 +1069,12 @@ pub async fn scan_remote_pve(
 }
 
 /// The configured remote that last reported `cluster_id`.
-fn remote_of_cluster(cluster_id: &str) -> Result<Option<String>, Error> {
-    let (config, _) = pdm_config::remotes::config()?;
+fn remote_of_cluster(config: &SectionConfigData<Remote>, cluster_id: &str) -> Option<String> {
     let mapping = crate::remote_cache::RemoteMappingCache::get();
-    Ok(config
+    config
         .iter()
         .find(|(_, remote)| mapping.cluster_id(&remote.id) == Some(cluster_id))
-        .map(|(_, remote)| remote.id.clone()))
+        .map(|(_, remote)| remote.id.clone())
 }
 
 /// The error for a scanned cluster that `existing` already manages, which names that remote only
@@ -1538,6 +1548,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn cluster_conflict_names_only_remotes_the_user_may_see() {
         use proxmox_access_control::acl::AclTree;
 

@@ -1,15 +1,15 @@
 //! TFA management API.
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::{Access, auth_id};
+use crate::context::PdmApplication;
 use proxmox_router::{Permission, Router, RpcEnvironment, http_bail};
 use proxmox_schema::api;
 use proxmox_tfa::api::methods;
 
 use pdm_api_types::{Authid, PASSWORD_SCHEMA, PRIV_ACCESS_AUDIT, PRIV_ACCESS_MODIFY, Userid};
 
-use crate::acl::auth_id;
 use crate::auth::tfa::UserAccess;
 
 pub const ROUTER: Router = Router::new()
@@ -69,14 +69,14 @@ async fn tfa_update_auth(
     },
 )]
 /// List user TFA configuration.
-fn list_tfa(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<methods::TfaUser>, Error> {
-    let authid: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
+fn list_tfa(
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<Vec<methods::TfaUser>, Error> {
+    let access = Access::new(rpcenv, &app)?;
+    let authid = access.auth_id();
 
-    let top_level_privs = user_info.lookup_privs(&authid, &["access", "users"]);
+    let top_level_privs = access.privs(&["access", "users"]);
     let top_level_allowed = (top_level_privs & PRIV_ACCESS_AUDIT) != 0;
 
     let _lock = crate::auth::tfa::read_lock()?;

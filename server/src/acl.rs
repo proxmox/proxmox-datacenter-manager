@@ -3,7 +3,8 @@ use std::sync::Arc;
 use anyhow::{Context, Error};
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::resource::{AsResourceView, ResourceView};
-use pdm_api_types::{Authid, ConfigDigest, PRIV_RESOURCE_AUDIT};
+use pdm_api_types::{AccessControlConfig, Authid, ConfigDigest, PRIV_RESOURCE_AUDIT};
+use proxmox_access_control::init::AccessControlConfig as _;
 use proxmox_router::RpcEnvironment;
 use proxmox_section_config::typed::SectionConfigData;
 
@@ -81,6 +82,10 @@ impl Access {
             ResourceView::PbsDatastore(r) => object("datastore", &r.name),
             ResourceView::PveNetwork(_) => self.may_audit(&["resource", remote]),
         }
+    }
+
+    pub fn is_superuser(&self) -> bool {
+        AccessControlConfig.is_superuser(&self.auth_id)
     }
 
     pub fn placement(&self) -> Result<&PlacementIndex, PlacementError> {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Error};
 use http::StatusCode;
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::PlacementPermissions;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
@@ -28,7 +28,7 @@ use pve_api_types::{
 
 use crate::connection::PveClient;
 
-use super::{connect_to_remote_by_id, new_remote_upid};
+use super::{connect_to_remote, new_remote_upid};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -79,8 +79,8 @@ async fn bulk_start(
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
-    run_bulk_action(&remote, &vms, |pve, vms| async move {
+    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
+    run_bulk_action(pve, &remote, &vms, |pve, vms| async move {
         pve.bulk_start_guests(start_params(vms, max_workers)).await
     })
     .await
@@ -126,8 +126,8 @@ async fn bulk_shutdown(
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
-    run_bulk_action(&remote, &vms, |pve, vms| async move {
+    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
+    run_bulk_action(pve, &remote, &vms, |pve, vms| async move {
         let params = shutdown_params(vms, force_stop, timeout, max_workers);
         pve.bulk_shutdown_guests(params).await
     })
@@ -163,8 +163,8 @@ async fn bulk_hibernate(
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_MANAGE)?;
-    run_bulk_action(&remote, &vms, |pve, vms| async move {
+    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_MANAGE)?;
+    run_bulk_action(pve, &remote, &vms, |pve, vms| async move {
         pve.bulk_suspend_guests(hibernate_params(vms, max_workers))
             .await
     })
@@ -245,8 +245,7 @@ async fn bulk_migrate(
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    check_guest_privileges(rpcenv, &remote, &vms, PRIV_RESOURCE_MIGRATE)?;
-    let pve = connect_to_remote_by_id(&remote)?;
+    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_MIGRATE)?;
     let resources = pve.cluster_resources(None).await?;
     ensure_target_node(&remote, &target, &resources)?;
     let vms = existing_guests(&remote, &vms, &resources)?;
@@ -286,18 +285,18 @@ fn ensure_target_node(
     Ok(())
 }
 
-/// Check that the caller has `privilege` on every guest in `vms`.
-fn check_guest_privileges(
+/// Connect to the remote only if every selected guest permits the operation.
+fn bulk_client(
     rpcenv: &mut dyn RpcEnvironment,
     remote: &str,
     vms: &[u32],
     privilege: u64,
-) -> Result<(), Error> {
+) -> Result<Arc<PveClient>, Error> {
     let auth_id: Authid = rpcenv
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
 
     let denied = guests_lacking_privilege(remote, vms, privilege, |path| {
         user_info.lookup_privs(&auth_id, path)
@@ -310,7 +309,7 @@ fn check_guest_privileges(
             join_vmids(&denied),
         );
     }
-    Ok(())
+    connect_to_remote(&user_info.placement()?.remotes()?.0, remote)
 }
 
 /// Returns the guests on whose path `lookup_privs` lacks `privilege`, sorted.
@@ -333,12 +332,16 @@ fn guests_lacking_privilege(
 
 /// Run the cluster-wide bulk action for `vms` after checking all exist on the remote, and track
 /// the returned task.
-async fn run_bulk_action<F, Fut>(remote: &str, vms: &[u32], call: F) -> Result<RemoteUpid, Error>
+async fn run_bulk_action<F, Fut>(
+    pve: Arc<PveClient>,
+    remote: &str,
+    vms: &[u32],
+    call: F,
+) -> Result<RemoteUpid, Error>
 where
     F: FnOnce(Arc<PveClient>, Vec<u32>) -> Fut,
     Fut: Future<Output = Result<PveUpid, proxmox_client::Error>>,
 {
-    let pve = connect_to_remote_by_id(remote)?;
     let resources = pve.cluster_resources(Some(ClusterResourceKind::Vm)).await?;
     let vms = existing_guests(remote, vms, &resources)?;
     let upid = map_bulk_result(remote, call(pve, vms).await)?;
@@ -429,6 +432,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn privileges_are_checked_for_each_guest() {
         static ACCESS_CONTROL_CONFIG: pdm_api_types::AccessControlConfig =
             pdm_api_types::AccessControlConfig;

@@ -3,7 +3,8 @@ use http::request::Parts;
 use http::{Response, StatusCode, header};
 use serde_json::{Value, json};
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::Access;
+use crate::context::PdmApplication;
 use proxmox_async::stream::AsyncReaderStream;
 use proxmox_http::Body;
 use proxmox_rest_server::{TaskState, upid_log_path, upid_read_status};
@@ -32,7 +33,8 @@ const UPID_API_SUBDIRS: SubdirMap = &sorted!([
     ("status", &Router::new().get(&API_METHOD_GET_TASK_STATUS))
 ]);
 
-fn check_task_access(auth_id: &Authid, upid: &UPID) -> Result<(), Error> {
+fn check_task_access(access: &Access, upid: &UPID) -> Result<(), Error> {
+    let auth_id = access.auth_id();
     let task_auth_id: Authid = upid.auth_id.parse()?;
     if auth_id == &task_auth_id
         || (task_auth_id.is_token() && &Authid::from(task_auth_id.user().clone()) == auth_id)
@@ -40,13 +42,11 @@ fn check_task_access(auth_id: &Authid, upid: &UPID) -> Result<(), Error> {
         // task owner can always read
         Ok(())
     } else {
-        let user_info = CachedUserInfo::new()?;
-
         // access to all tasks
         // or task == job which the user/token could have configured/manually executed
 
-        user_info
-            .check_privs(auth_id, &["system", "tasks"], PRIV_SYS_AUDIT, false)
+        access
+            .check(&["system", "tasks"], PRIV_SYS_AUDIT)
             .or_else(|_| bail!("task access not allowed"))
     }
 }
@@ -75,6 +75,7 @@ fn check_task_access(auth_id: &Authid, upid: &UPID) -> Result<(), Error> {
 pub fn list_tasks(
     filters: TaskFilters,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<TaskListItem>, Error> {
     let TaskFilters {
         start,
@@ -88,12 +89,8 @@ pub fn list_tasks(
         statusfilter,
     } = filters;
 
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-    let user_privs = user_info.lookup_privs(&auth_id, &["system", "tasks"]);
+    let access = Access::new(rpcenv, &app)?;
+    let user_privs = access.privs(&["system", "tasks"]);
 
     let list_all = (user_privs & PRIV_SYS_AUDIT) != 0;
 
@@ -131,7 +128,7 @@ pub fn list_tasks(
             }
         }
 
-        if !list_all && check_task_access(&auth_id, &info.upid).is_err() {
+        if !list_all && check_task_access(&access, &info.upid).is_err() {
             continue;
         }
 
@@ -199,13 +196,14 @@ pub fn list_tasks(
     },
 )]
 /// Try to stop a task.
-fn stop_task(upid: UPID, rpcenv: &mut dyn RpcEnvironment) -> Result<(), Error> {
-    let auth_id = rpcenv.get_auth_id().context("no authid available")?;
-
-    if auth_id != upid.auth_id {
-        let user_info = CachedUserInfo::new()?;
-        let auth_id: Authid = auth_id.parse()?;
-        user_info.check_privs(&auth_id, &["system", "tasks"], PRIV_SYS_MODIFY, false)?;
+fn stop_task(
+    upid: UPID,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<(), Error> {
+    let access = Access::new(rpcenv, &app)?;
+    if access.auth_id().to_string() != upid.auth_id {
+        access.check(&["system", "tasks"], PRIV_SYS_MODIFY)?;
     }
 
     proxmox_rest_server::abort_worker_nowait(upid);
@@ -278,12 +276,13 @@ fn stop_task(upid: UPID, rpcenv: &mut dyn RpcEnvironment) -> Result<(), Error> {
     },
 )]
 /// Get task status.
-pub async fn get_task_status(upid: UPID, rpcenv: &mut dyn RpcEnvironment) -> Result<Value, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    check_task_access(&auth_id, &upid)?;
+pub async fn get_task_status(
+    upid: UPID,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<Value, Error> {
+    let access = Access::new(rpcenv, &app)?;
+    check_task_access(&access, &upid)?;
 
     let task_auth_id: Authid = upid.auth_id.parse()?;
 
@@ -404,11 +403,11 @@ fn read_task_log(
             .ok_or_else(|| format_err!("bad upid parameter type, expected a string"))?
             .parse()
             .map_err(|err| format_err!("invalid upid parameter - {err}"))?;
-        let auth_id: Authid = rpcenv
-            .get_auth_id()
-            .context("no authid available")?
-            .parse()?;
-        check_task_access(&auth_id, &upid)?;
+        let app = rpcenv
+            .shared_state()
+            .and_then(|state| state.lookup::<PdmApplication>())
+            .context("no application state")?;
+        check_task_access(&Access::new(&*rpcenv, &app)?, &upid)?;
 
         let download = param["download"].as_bool().unwrap_or(false);
         let path = upid_log_path(&upid)?;

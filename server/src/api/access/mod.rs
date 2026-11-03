@@ -2,9 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Error, bail};
+use anyhow::{Error, bail};
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::{Access, auth_id};
+use crate::context::PdmApplication;
 use proxmox_access_control::acl::AclTreeNode;
 use proxmox_access_control::types::User;
 use proxmox_router::{Permission, RpcEnvironment, http_bail, http_err};
@@ -16,8 +17,6 @@ use pdm_api_types::{
     ACL_PATH_SCHEMA, Authid, PASSWORD_FORMAT, PDM_PASSWORD_SCHEMA, PRIV_ACCESS_AUDIT,
     PRIV_ACCESS_MODIFY, PRIVILEGES, Userid,
 };
-
-use crate::acl::auth_id;
 
 mod domains;
 mod openid;
@@ -121,15 +120,10 @@ pub async fn change_password(
     password: String,
     confirmation_password: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
     // Check the privileges first, so callers learn nothing about users they may not change.
-    let user_info = CachedUserInfo::new()?;
-    check_password_change(&user_info, &auth_id, &userid)?;
+    check_password_change(&Access::new(rpcenv, &app)?, &userid)?;
 
     user_update_auth(rpcenv, &userid, confirmation_password, false).await?;
 
@@ -147,29 +141,23 @@ pub async fn change_password(
 ///
 /// Users may set their own, user administrators those of other users, except for the 'pam' realm,
 /// where only the superuser may. API tokens may not set passwords at all.
-fn check_password_change(
-    user_info: &CachedUserInfo,
-    auth_id: &Authid,
-    userid: &Userid,
-) -> Result<(), Error> {
+fn check_password_change(access: &Access, userid: &Userid) -> Result<(), Error> {
+    let auth_id = access.auth_id();
     if auth_id.is_token() {
         bail!("API tokens cannot change passwords");
     }
     if *auth_id == Authid::from(userid.clone()) {
         return Ok(());
     }
-    if userid.realm() == "pam" && !user_info.is_superuser(auth_id) {
+    if userid.realm() == "pam" && !access.is_superuser() {
         bail!("only superuser can edit pam credentials!");
     }
-    user_info.check_privs(auth_id, &["access", "users"], PRIV_ACCESS_MODIFY, false)
+    access.check(&["access", "users"], PRIV_ACCESS_MODIFY)
 }
 
 /// Check if a user is allowed to list someone's permissions.
-fn check_list_permissions(
-    who: &Authid,
-    whose: &Authid,
-    user_info: &CachedUserInfo,
-) -> Result<(), Error> {
+fn check_list_permissions(access: &Access, whose: &Authid) -> Result<(), Error> {
+    let who = access.auth_id();
     // Users can list their own permissions.
     if who == whose {
         return Ok(());
@@ -180,7 +168,7 @@ fn check_list_permissions(
         return Ok(());
     }
 
-    let user_privs = user_info.lookup_privs(who, &["access"]);
+    let user_privs = access.privs(&["access"]);
     // Users with AUDIT on `/access` can list anyone's permissions.
     if user_privs & PRIV_ACCESS_AUDIT != 0 {
         return Ok(());
@@ -220,20 +208,16 @@ pub fn list_permissions(
     auth_id: Option<Authid>,
     path: Option<String>,
     rpcenv: &dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<HashMap<String, HashMap<&'static str, bool>>, Error> {
-    let current_auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
-    let user_info = CachedUserInfo::new()?;
+    let access = Access::new(rpcenv, &app)?;
 
     let auth_id = match auth_id {
         Some(auth_id) => {
-            check_list_permissions(&current_auth_id, &auth_id, &user_info)?;
+            check_list_permissions(&access, &auth_id)?;
             auth_id
         }
-        None => current_auth_id,
+        None => access.auth_id().clone(),
     };
 
     fn populate_acl_paths(
@@ -276,7 +260,9 @@ pub fn list_permissions(
         // path -> { priv_name -> propagate bool }
         .filter_map(|path| {
             let split_path = proxmox_access_control::acl::split_acl_path(path.as_str());
-            let (privs, propagated_privs) = user_info.lookup_privs_details(&auth_id, &split_path);
+            let (privs, propagated_privs) = access
+                .permissions()
+                .lookup_privs_details(&auth_id, &split_path);
 
             if privs == 0 {
                 None // Don't leak ACL paths where we don't have any privileges

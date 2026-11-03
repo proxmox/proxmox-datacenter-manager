@@ -1,7 +1,7 @@
 use anyhow::{Context, Error, format_err};
 use serde::{Deserialize, Serialize};
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::PlacementPermissions;
 use proxmox_config_digest::ConfigDigest;
 use proxmox_router::{Permission, Router, RpcEnvironment, http_bail, http_err};
 use proxmox_schema::{api, param_bail};
@@ -45,7 +45,7 @@ pub fn get_views(
 ) -> Result<Vec<ViewConfig>, Error> {
     let (config, config_digest) = views::config(app.product_config())?;
 
-    let user_info = CachedUserInfo::new()?;
+    let user_info = PlacementPermissions::new(&app)?;
     let auth_id = rpcenv
         .get_auth_id()
         .context("no authid available")?
@@ -208,7 +208,12 @@ pub fn update_view(
             .get_auth_id()
             .context("no authid available")?
             .parse()?;
-        CachedUserInfo::new()?.check_privs(&auth_id, &["view"], PRIV_RESOURCE_MODIFY, false)?;
+        PlacementPermissions::new(&app)?.check_privs(
+            &auth_id,
+            &["view"],
+            PRIV_RESOURCE_MODIFY,
+            false,
+        )?;
     }
 
     let product = app.product_config();

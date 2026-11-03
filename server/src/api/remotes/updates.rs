@@ -4,6 +4,7 @@ use std::future::Future;
 
 use anyhow::{Context, Error};
 
+use crate::acl::PlacementPermissions;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::{
     APTRepositoriesResult, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, RemoteUpid, UPID,
@@ -14,7 +15,6 @@ use pdm_api_types::{
     remotes::REMOTE_ID_SCHEMA,
 };
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, VIEW_ID_SCHEMA};
-use proxmox_access_control::CachedUserInfo;
 use proxmox_apt_api_types::{APTGetChangelogOptions, APTUpdateInfo};
 use proxmox_apt_history::{HistoryEntry, HistoryListOptions, TermLogFormat, TransactionChangelog};
 use proxmox_deb_changelog::ChangelogEntry;
@@ -27,6 +27,9 @@ use proxmox_sortable_macro::sortable;
 
 use crate::views::{self, View};
 use crate::{connection, remote_updates};
+
+use crate::acl::Access;
+use crate::context::PdmApplication;
 
 use super::{get_remote, get_remote_for_node, remotes_to_refresh};
 
@@ -75,7 +78,7 @@ pub async fn update_summary(
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
 
     if let Some(view) = &view {
         user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
@@ -175,20 +178,17 @@ fn limit_summary_to_view(summary: &mut UpdateSummary, view: &View) {
     returns: { type: UPID }
 )]
 /// Refresh the update summary of all remotes.
-pub fn refresh_remote_update_summaries(rpcenv: &mut dyn RpcEnvironment) -> Result<UPID, Error> {
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    let (config, _) = pdm_config::remotes::config()?;
-    let remotes = remotes_to_refresh(config, &user_info, &auth_id)?;
+pub fn refresh_remote_update_summaries(
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<UPID, Error> {
+    let access = Access::new(rpcenv, &app)?;
+    let remotes = remotes_to_refresh(&access)?;
 
     let upid_str = WorkerTask::spawn(
         "refresh-remote-updates",
         None,
-        auth_id.to_string(),
+        access.auth_id().to_string(),
         true,
         |_worker| async {
             // TODO: Add more verbose logging per remote/node, so we can actually see something
@@ -225,28 +225,16 @@ pub fn refresh_remote_update_summaries(rpcenv: &mut dyn RpcEnvironment) -> Resul
 pub async fn get_package_versions(
     id: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<NodePackageVersions>, Error> {
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &id)?;
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &id])?;
+    let remote = get_remote(access.remotes()?, &id)?;
     crate::connection::ensure_remote_enabled(remote)?;
 
     let mut versions = remote_updates::get_package_versions_for_remote(&remote.id).await?;
-    versions.retain(|entry| {
-        user_info
-            .check_privs(
-                &auth_id,
-                &["resource", &remote.id, "node", &entry.node, "system"],
-                PRIV_RESOURCE_AUDIT,
-                false,
-            )
-            .is_ok()
-    });
+    versions
+        .retain(|entry| access.may_audit(&["resource", &remote.id, "node", &entry.node, "system"]));
 
     Ok(versions)
 }

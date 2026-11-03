@@ -1,5 +1,7 @@
 //! Common API crate for PDM.
 
+#![deny(clippy::disallowed_methods)]
+
 pub mod acl;
 pub mod api;
 pub mod api_cache;

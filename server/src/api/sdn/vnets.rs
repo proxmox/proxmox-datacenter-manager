@@ -1,9 +1,8 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 
 use pdm_api_types::{
-    Authid,
     remotes::REMOTE_ID_SCHEMA,
     sdn::{CreateVnetRemote, ListVnet, SDN_ID_SCHEMA, VXLAN_ID_SCHEMA},
 };
@@ -12,6 +11,7 @@ use proxmox_router::{Permission, Router, RpcEnvironment};
 use proxmox_schema::api;
 use pve_api_types::{CreateVnet, SdnVnetType};
 
+use crate::acl::Access;
 use crate::context::PdmApplication;
 use crate::{parallel_fetcher::ParallelFetcher, sdn_client::LockedSdnClients};
 
@@ -130,21 +130,15 @@ async fn create_vnet(
     tag: Option<u32>,
     remotes: Vec<CreateVnetRemote>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<String, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
-    super::check_remotes_modify(
-        &auth_id,
-        remotes.iter().map(|remote| remote.remote.as_str()),
-    )?;
+    let access = Access::new(rpcenv, &app)?;
+    super::check_remotes_modify(&access, remotes.iter().map(|remote| remote.remote.as_str()))?;
 
     let upid = WorkerTask::spawn(
         "create_vnet",
         None,
-        auth_id.to_string(),
+        access.auth_id().to_string(),
         false,
         move |_worker| async move {
             LockedSdnClients::from_remote_names(

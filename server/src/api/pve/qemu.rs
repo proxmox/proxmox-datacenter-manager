@@ -1,9 +1,9 @@
 use anyhow::{Context, Error, bail};
 use futures::TryFutureExt;
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::PlacementPermissions;
 use proxmox_router::{
-    ApiMethod, Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
+    ApiMethod, Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method,
 };
 use proxmox_schema::{IntegerSchema, ObjectSchema, StringSchema, api};
 use proxmox_sortable_macro::sortable;
@@ -30,7 +30,7 @@ use crate::context::PdmApplication;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
-    QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagAccess, check_guest_delete_perms,
+    QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagAccess, check_migration_privs,
     check_qemu_startup_change_privs, check_tag_change_privs, check_tag_update, connect_to_remote,
     connect_to_remote_by_id, find_node_for_vm, new_migration_upid, new_remote_upid,
     query_all_nodes, validate_guest_config_update,
@@ -221,17 +221,16 @@ pub async fn qemu_update_config(
     let changes =
         validate_guest_config_update(&value, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)?;
 
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-    let remote_privs = user_info.lookup_privs(&auth_id, &["resource", &remote]);
+    let access = crate::acl::Access::new(rpcenv, &crate::context::pdm_application())?;
+    access.check(
+        &["resource", &remote, "guest", &vmid.to_string()],
+        PRIV_RESOURCE_MODIFY,
+    )?;
+    let remote_privs = access.privs(&["resource", &remote]);
     let apply_cluster_tag_rules = check_tag_change_privs(changes.tags, &remote, remote_privs)?;
     check_qemu_startup_change_privs(changes.startup, &remote, remote_privs)?;
 
-    let (remotes, _) = pdm_config::remotes::config()?;
-    let remote = get_remote(&remotes, &remote)?;
+    let remote = get_remote(access.remotes()?, &remote)?;
     let pve = super::connect(remote)?;
 
     let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
@@ -239,12 +238,7 @@ pub async fn qemu_update_config(
     if apply_cluster_tag_rules {
         check_tag_update(
             &remote.id,
-            TagAccess::read(
-                pve.as_ref(),
-                &remote.id,
-                &crate::acl::Access::new(rpcenv, &crate::context::pdm_application())?,
-            )
-            .await,
+            TagAccess::read(pve.as_ref(), &remote.id, &access).await,
             update.tags.as_deref(),
             update.revert.as_deref(),
             &mut update.digest,
@@ -982,30 +976,20 @@ pub async fn qemu_remote_migrate(
     target_endpoint: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let user_info = CachedUserInfo::new()?;
+    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
     let auth_id: Authid = rpcenv
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
-    let target_privs = user_info.lookup_privs(
+    check_migration_privs(
+        &user_info,
         &auth_id,
-        &[
-            "resource",
-            &target,
-            "guest",
-            &target_vmid.unwrap_or(vmid).to_string(),
-        ],
-    );
-    if target_privs & PRIV_RESOURCE_MIGRATE == 0 {
-        http_bail!(
-            FORBIDDEN,
-            "missing PRIV_RESOURCE_MIGRATE on target remote+vmid"
-        );
-    }
-
-    if delete {
-        check_guest_delete_perms(rpcenv, &remote, vmid)?;
-    }
+        &remote,
+        vmid,
+        &target,
+        target_vmid,
+        delete,
+    )?;
 
     let source = remote; // let's stick to "source" and "target" naming
 
@@ -1015,9 +999,9 @@ pub async fn qemu_remote_migrate(
         bail!("source and destination clusters must be different");
     }
 
-    let (remotes, _) = pdm_config::remotes::config()?;
-    let target = get_remote(&remotes, &target)?;
-    let source_conn = connect_to_remote(&remotes, &source)?;
+    let (remotes, _) = user_info.placement()?.remotes()?;
+    let target = get_remote(remotes, &target)?;
+    let source_conn = connect_to_remote(remotes, &source)?;
 
     let node = find_node_for_vm(node, vmid, source_conn.as_ref()).await?;
 

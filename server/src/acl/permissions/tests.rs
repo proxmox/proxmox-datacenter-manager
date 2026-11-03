@@ -186,6 +186,7 @@ fn fleet_admission_uses_real_remote_and_owner_change_points() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn unfiled_remote_matches_ordinary_access_control() {
     let info = permissions(
         "acl:1:/:user@pdm:ResourceAuditor\n\

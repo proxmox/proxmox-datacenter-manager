@@ -69,6 +69,7 @@ impl PlacementPermissions {
         self.evaluate(auth, &acl_path_components(path), true).0
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn evaluate(&self, auth: &Authid, path: &[&str], child: bool) -> (u64, u64) {
         let acl = self.acl.as_ref();
         if AccessControlConfig.is_superuser(auth) {

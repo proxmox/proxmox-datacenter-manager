@@ -2,13 +2,12 @@ use std::collections::HashSet;
 
 use anyhow::Error;
 
-use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method};
 use proxmox_sortable_macro::sortable;
 
 use crate::context::PdmApplication;
+use pdm_api_types::PRIV_RESOURCE_MODIFY;
 use pdm_api_types::remotes::{Remote, RemoteType};
-use pdm_api_types::{Authid, PRIV_RESOURCE_MODIFY};
 
 use crate::acl::Access;
 use crate::api::remotes::RemoteIterator;
@@ -50,12 +49,11 @@ fn audited_pve_remotes(
 
 /// Check that the user may modify each remote an SDN object is to be created on.
 fn check_remotes_modify<'a>(
-    auth_id: &Authid,
+    access: &Access,
     remotes: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), Error> {
-    let user_info = CachedUserInfo::new()?;
     for remote in remotes {
-        user_info.check_privs(auth_id, &["resource", remote], PRIV_RESOURCE_MODIFY, false)?;
+        access.check(&["resource", remote], PRIV_RESOURCE_MODIFY)?;
     }
     Ok(())
 }

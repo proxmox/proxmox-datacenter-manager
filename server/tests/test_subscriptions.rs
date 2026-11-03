@@ -281,7 +281,7 @@ async fn test_apply_key() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(common::wait_for_task(&upid).await.unwrap(), "OK");
+    assert_eq!(common::wait_for_task(&app, &upid).await.unwrap(), "OK");
 
     let set_subscription: SetSubscription = remote_state
         .get("set_subscription-remote-a-node-0")

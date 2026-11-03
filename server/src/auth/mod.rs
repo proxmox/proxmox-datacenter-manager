@@ -161,8 +161,10 @@ impl proxmox_auth_api::api::AuthContext for PdmAuthContext {
                 Some(&format!("{}{}{}", auth_id, path, port)),
             )
         }) {
-            let user_info =
-                crate::acl::PlacementPermissions::new(&crate::context::pdm_application())?;
+            let access = crate::acl::Access::for_caller(
+                auth_id.clone(),
+                &crate::context::pdm_application(),
+            )?;
             for (name, privilege) in pdm_api_types::PRIVILEGES {
                 if *name == privs {
                     let mut path_vec = Vec::new();
@@ -171,7 +173,7 @@ impl proxmox_auth_api::api::AuthContext for PdmAuthContext {
                             path_vec.push(part);
                         }
                     }
-                    user_info.check_privs(auth_id, &path_vec, *privilege, false)?;
+                    access.check(&path_vec, *privilege)?;
                     return Ok(Some(true));
                 }
             }

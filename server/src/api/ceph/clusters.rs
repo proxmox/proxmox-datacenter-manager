@@ -8,7 +8,6 @@
 use anyhow::{Context, Error};
 use serde_json::Value;
 
-use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
@@ -21,13 +20,14 @@ use pdm_api_types::ceph::{
     CephClusterStatus, CephMember, CephMemberKind,
 };
 use pdm_api_types::remotes::Remote;
-use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid, VIEW_ID_SCHEMA};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid, VIEW_ID_SCHEMA};
 
 use pve_api_types::{CephFlagInfo, CephFs, CephMds, CephMgr, CephMon, CephPool, SetCephFlags};
 
-use crate::acl::auth_id;
+use crate::acl::Access;
 use crate::ceph::dispatch::{self, CephMemberClient};
 use crate::ceph::{cache, registry};
+use crate::context::PdmApplication;
 use crate::views::{self, View};
 
 /// Default freshness window for the cluster status read when the caller does not pass `max-age`.
@@ -48,15 +48,15 @@ fn member_remote_disabled(member: &CephMember, remotes: &SectionConfigData<Remot
 
 /// Enforce audit access on the cluster and return its enabled members. Every cluster read goes
 /// through here, so the access check cannot be skipped.
-fn access_checked_members(auth_id: &Authid, cluster: &str) -> Result<Vec<CephMember>, Error> {
+fn access_checked_members(access: &Access, cluster: &str) -> Result<Vec<CephMember>, Error> {
     let (mut config, _) = pdm_config::ceph::config()?;
-    let (remotes, _) = pdm_config::remotes::config()?;
+    let remotes = access.remotes()?;
     let all_disabled = {
         let mut members = config.members_of(cluster).peekable();
-        members.peek().is_some() && members.all(|m| member_remote_disabled(m, &remotes))
+        members.peek().is_some() && members.all(|m| member_remote_disabled(m, remotes))
     };
     if all_disabled {
-        registry::check_cluster_access(auth_id, &config, cluster, PRIV_RESOURCE_AUDIT)?;
+        registry::check_cluster_access(access, &config, cluster, PRIV_RESOURCE_AUDIT)?;
         http_bail!(
             FORBIDDEN,
             "all member remotes of ceph cluster {cluster:?} are disabled"
@@ -65,27 +65,27 @@ fn access_checked_members(auth_id: &Authid, cluster: &str) -> Result<Vec<CephMem
 
     config
         .members
-        .retain(|_, member| !member_remote_disabled(member, &remotes));
+        .retain(|_, member| !member_remote_disabled(member, remotes));
     let (_cluster, members) =
-        registry::lookup_cluster(auth_id, &config, cluster, PRIV_RESOURCE_AUDIT)?;
+        registry::lookup_cluster(access, &config, cluster, PRIV_RESOURCE_AUDIT)?;
     Ok(members)
 }
 
 /// Access-check the cluster and connect through one of its PVE members.
-async fn connect(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Error> {
-    dispatch::connect_cluster(&access_checked_members(auth_id, cluster)?).await
+async fn connect(access: &Access, cluster: &str) -> Result<CephMemberClient, Error> {
+    dispatch::connect_cluster(&access_checked_members(access, cluster)?).await
 }
 
 /// Check that the caller may change the whole cluster and connect through one of its PVE members
 /// that still serves it, with its node online if the change goes to that node.
 async fn connect_for_change(
-    auth_id: &Authid,
+    access: &Access,
     cluster: &str,
     node_bound: bool,
 ) -> Result<CephMemberClient, Error> {
     let (cluster, members) = {
         let (config, _) = pdm_config::ceph::config()?;
-        registry::lookup_cluster_for_change(auth_id, &config, cluster, PRIV_SYS_MODIFY)?
+        registry::lookup_cluster_for_change(access, &config, cluster, PRIV_SYS_MODIFY)?
     };
     dispatch::connect_for_change(&cluster, &members, node_bound).await
 }
@@ -115,20 +115,20 @@ async fn connect_for_change(
 pub async fn list_clusters(
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<CephClusterListEntry>, Error> {
-    let auth_id = auth_id(rpcenv)?;
+    let access = Access::new(rpcenv, &app)?;
     if let Some(view) = &view {
-        let user_info = CachedUserInfo::new()?;
-        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
+        access.check_audit(&["view", view])?;
     }
     let view = views::get_optional_view(view.as_deref())?;
 
     let (mut config, _) = pdm_config::ceph::config()?;
-    let (remotes, _) = pdm_config::remotes::config()?;
+    let remotes = access.remotes()?;
     config
         .members
-        .retain(|_, member| !member_remote_disabled(member, &remotes));
-    let accessible = registry::accessible_clusters(&auth_id, &config, PRIV_RESOURCE_AUDIT)?;
+        .retain(|_, member| !member_remote_disabled(member, remotes));
+    let accessible = registry::accessible_clusters(&access, &config, PRIV_RESOURCE_AUDIT);
 
     let mut out = Vec::with_capacity(accessible.len());
     for (cluster, members) in accessible {
@@ -280,8 +280,9 @@ pub async fn get_status(
     cluster: String,
     max_age: Option<u64>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Value, Error> {
-    let members = access_checked_members(&auth_id(rpcenv)?, &cluster)?;
+    let members = access_checked_members(&Access::new(rpcenv, &app)?, &cluster)?;
     let max_age = max_age.unwrap_or(DEFAULT_STATUS_MAX_AGE) as i64;
     cached_or_fetch_status(&cluster, &members, max_age).await
 }
@@ -313,8 +314,9 @@ pub async fn get_summary(
     cluster: String,
     max_age: Option<u64>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<CephClusterStatus, Error> {
-    let members = access_checked_members(&auth_id(rpcenv)?, &cluster)?;
+    let members = access_checked_members(&Access::new(rpcenv, &app)?, &cluster)?;
     let max_age = max_age.unwrap_or(DEFAULT_STATUS_MAX_AGE) as i64;
     let raw = cached_or_fetch_status(&cluster, &members, max_age).await?;
     let mut summary = cache::summarize_status(&cluster, &raw);
@@ -401,16 +403,20 @@ async fn enrich_summary(cluster: &str, members: &[CephMember], summary: &mut Cep
 pub async fn list_flags(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<CephFlagInfo>, Error> {
-    dispatch::cluster_client(&access_checked_members(&auth_id(rpcenv)?, &cluster)?)?
-        .cluster_ceph_flags()
-        .await
-        .map_err(|err| {
-            crate::remote_error::http_error(
-                format_args!("ceph cluster {cluster}: failed to read flags"),
-                &Error::from(err),
-            )
-        })
+    dispatch::cluster_client(&access_checked_members(
+        &Access::new(rpcenv, &app)?,
+        &cluster,
+    )?)?
+    .cluster_ceph_flags()
+    .await
+    .map_err(|err| {
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to read flags"),
+            &Error::from(err),
+        )
+    })
 }
 
 #[api(
@@ -436,14 +442,15 @@ pub async fn set_flags(
     cluster: String,
     flags: SetCephFlags,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<RemoteUpid, Error> {
     // Proxmox VE would run a task that changes nothing
     let changes = serde_json::to_value(&flags)?;
     if changes.as_object().is_none_or(|changes| changes.is_empty()) {
         http_bail!(BAD_REQUEST, "no flag to set or clear");
     }
-    let auth_id = auth_id(rpcenv)?;
-    let conn = connect_for_change(&auth_id, &cluster, false).await?;
+    let access = Access::new(rpcenv, &app)?;
+    let conn = connect_for_change(&access, &cluster, false).await?;
     let remote = conn
         .member
         .remote
@@ -461,13 +468,12 @@ pub async fn set_flags(
 /// Mark an OSD in or out through a member of the cluster. Ceph runs these on the monitors, so any
 /// member node that is online works, also when the node of the OSD is down.
 async fn set_osd_in(
+    access: &Access,
     cluster: &str,
     osdid: i64,
     mark_in: bool,
-    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    let auth_id = auth_id(rpcenv)?;
-    let conn = connect_for_change(&auth_id, cluster, true).await?;
+    let conn = connect_for_change(access, cluster, true).await?;
     let node = conn
         .member
         .node
@@ -504,8 +510,9 @@ pub async fn osd_in(
     cluster: String,
     osdid: i64,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    set_osd_in(&cluster, osdid, true, rpcenv).await
+    set_osd_in(&Access::new(rpcenv, &app)?, &cluster, osdid, true).await
 }
 
 #[api(
@@ -526,8 +533,9 @@ pub async fn osd_out(
     cluster: String,
     osdid: i64,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    set_osd_in(&cluster, osdid, false, rpcenv).await
+    set_osd_in(&Access::new(rpcenv, &app)?, &cluster, osdid, false).await
 }
 
 #[api(
@@ -547,8 +555,9 @@ pub async fn osd_out(
 pub async fn list_mon(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<CephMon>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
+    let conn = connect(&Access::new(rpcenv, &app)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -579,8 +588,9 @@ pub async fn list_mon(
 pub async fn list_mgr(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<CephMgr>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
+    let conn = connect(&Access::new(rpcenv, &app)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -611,8 +621,9 @@ pub async fn list_mgr(
 pub async fn list_mds(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<CephMds>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
+    let conn = connect(&Access::new(rpcenv, &app)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -643,8 +654,9 @@ pub async fn list_mds(
 pub async fn list_fs(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<CephFs>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
+    let conn = connect(&Access::new(rpcenv, &app)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -675,8 +687,9 @@ pub async fn list_fs(
 pub async fn list_pools(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<CephPool>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
+    let conn = connect(&Access::new(rpcenv, &app)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -703,8 +716,9 @@ pub async fn list_pools(
 pub async fn get_osd_tree(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Value, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
+    let conn = connect(&Access::new(rpcenv, &app)?, &cluster).await?;
     let node = conn
         .member
         .node

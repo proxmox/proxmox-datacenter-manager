@@ -6,7 +6,7 @@ use std::future::Future;
 use anyhow::{Context, Error, bail, format_err};
 use pdm_config::remotes::RemoteConfig;
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::PlacementPermissions;
 use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{
     HttpError, Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err,
@@ -32,6 +32,8 @@ use pve_api_types::ClusterOptionsTokenPolicy;
 
 use crate::metric_collection::trigger_remote_metric_collection;
 use crate::{connection, pbs_client, remote_error};
+
+use crate::acl::Access;
 
 use super::pve;
 use super::rrd_common;
@@ -156,7 +158,7 @@ pub fn get_remote_for_node<'a>(
 /// ```ignore
 /// let remotes = RemoteIterator::new(app.remote_config())?
 ///     .remote_type(RemoteType::Pve)
-///     .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
+///     .any_privs(&access, PRIV_RESOURCE_AUDIT)
 ///     .into_remotes();
 /// fetcher.do_for_all_remotes(remotes, ...).await;
 /// ```
@@ -195,9 +197,9 @@ impl RemoteIterator {
     ///
     /// When multiple privilege bits are OR'd together, a remote is kept if
     /// the user has **at least one** of them.
-    pub fn any_privs(mut self, user_info: &CachedUserInfo, auth_id: &Authid, privs: u64) -> Self {
+    pub fn any_privs(mut self, access: &Access, privs: u64) -> Self {
         self.remotes
-            .retain(|(name, _)| user_info.lookup_privs(auth_id, &["resource", name]) & privs != 0);
+            .retain(|(name, _)| access.privs(&["resource", name]) & privs != 0);
         self
     }
 
@@ -205,11 +207,9 @@ impl RemoteIterator {
     ///
     /// When multiple privilege bits are OR'd together, a remote is kept
     /// only if the user has **every one** of them.
-    pub fn all_privs(mut self, user_info: &CachedUserInfo, auth_id: &Authid, privs: u64) -> Self {
-        self.remotes.retain(|(name, _)| {
-            let user_privs = user_info.lookup_privs(auth_id, &["resource", name]);
-            user_privs & privs == privs
-        });
+    pub fn all_privs(mut self, access: &Access, privs: u64) -> Self {
+        self.remotes
+            .retain(|(name, _)| access.privs(&["resource", name]) & privs == privs);
         self
     }
 
@@ -236,23 +236,18 @@ impl RemoteIterator {
     }
 }
 
-fn remotes_to_refresh(
-    config: SectionConfigData<Remote>,
-    user_info: &CachedUserInfo,
-    auth_id: &Authid,
-) -> Result<Vec<Remote>, Error> {
+fn remotes_to_refresh(access: &Access) -> Result<Vec<Remote>, Error> {
+    let config = access.remotes()?;
     if config.is_empty() {
-        user_info.check_privs(auth_id, &["resource"], PRIV_RESOURCE_MODIFY, false)?;
+        access.check(&["resource"], PRIV_RESOURCE_MODIFY)?;
         http_bail!(BAD_REQUEST, "no remotes configured");
     }
 
     // A refresh queries a remote as a whole, so a privilege below it is not enough.
     let mut remotes: Vec<_> = config
         .into_iter()
-        .filter(|(id, _)| {
-            user_info.lookup_privs(auth_id, &["resource", id]) & PRIV_RESOURCE_MODIFY != 0
-        })
-        .map(|(_, remote)| remote)
+        .filter(|(id, _)| access.privs(&["resource", id]) & PRIV_RESOURCE_MODIFY != 0)
+        .map(|(_, remote)| remote.clone())
         .collect();
     if remotes.is_empty() {
         http_bail!(FORBIDDEN, "no remote that the user may refresh");
@@ -294,9 +289,9 @@ pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Erro
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
 
-    let (remotes, digest) = pdm_config::remotes::config()?;
+    let (remotes, digest) = user_info.placement()?.remotes()?;
     rpcenv["digest"] = digest.to_hex().into();
 
     Ok(remotes
@@ -304,7 +299,8 @@ pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Erro
         .filter(|(name, _)| {
             user_info.lookup_privs(&auth_id, &["resource", name]) & PRIV_RESOURCE_AUDIT != 0
         })
-        .map(|(_, mut remote)| {
+        .map(|(_, remote)| {
+            let mut remote = remote.clone();
             // FIXME: proper type here?
             remote.token = String::new(); // remove secret from api response
             remote

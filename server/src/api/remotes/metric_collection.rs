@@ -1,6 +1,6 @@
 use anyhow::{Context, Error};
 
-use proxmox_access_control::CachedUserInfo;
+use crate::acl::PlacementPermissions;
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
@@ -10,6 +10,8 @@ use pdm_api_types::{
     remotes::REMOTE_ID_SCHEMA,
 };
 
+use crate::acl::Access;
+use crate::context::PdmApplication;
 use crate::{connection::ensure_remote_enabled, metric_collection};
 
 use super::get_remote;
@@ -46,28 +48,19 @@ const SUBDIRS: SubdirMap = &sorted!([
 pub async fn trigger_metric_collection(
     remote: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let access = Access::new(rpcenv, &app)?;
     let remotes = match remote {
         Some(remote) => {
-            user_info.check_privs(
-                &auth_id,
-                &["resource", &remote],
-                PRIV_RESOURCE_MODIFY,
-                false,
-            )?;
-            let (config, _) = pdm_config::remotes::config()?;
-            ensure_remote_enabled(get_remote(&config, &remote)?)?;
+            access.check(&["resource", &remote], PRIV_RESOURCE_MODIFY)?;
+            ensure_remote_enabled(get_remote(access.remotes()?, &remote)?)?;
             vec![remote]
         }
         None => {
-            user_info.check_privs(&auth_id, &["resource"], PRIV_RESOURCE_MODIFY, false)?;
-            super::RemoteIterator::new(pdm_config::remotes::instance())?
-                .all_privs(&user_info, &auth_id, PRIV_RESOURCE_MODIFY)
+            access.check(&["resource"], PRIV_RESOURCE_MODIFY)?;
+            super::RemoteIterator::from_placement(access.placement()?)?
+                .all_privs(&access, PRIV_RESOURCE_MODIFY)
                 .into_names()
                 .collect()
         }
@@ -99,7 +92,7 @@ fn get_metric_collection_status(
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
 
     let mut status = metric_collection::remote_metric_collection_status()?;
     status.retain(|status| {

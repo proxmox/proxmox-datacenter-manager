@@ -211,12 +211,16 @@ pub(crate) use assert_http_error;
 /// Wait for a task to finish.
 ///
 /// At the moment, this uses a hard-coded timeout of 5 seconds.
-pub async fn wait_for_task(upid: &str) -> Result<String, Error> {
+pub async fn wait_for_task(
+    app: &server::context::PdmApplication,
+    upid: &str,
+) -> Result<String, Error> {
     let upid = upid.parse::<pdm_api_types::UPID>()?;
 
     for _ in 0..50 {
         let response =
-            server::api::nodes::tasks::get_task_status(upid.clone(), &mut rpcenv()).await?;
+            server::api::nodes::tasks::get_task_status(upid.clone(), &mut rpcenv(), app.clone())
+                .await?;
 
         if response["status"].as_str().unwrap() != "running" {
             return Ok(response["exitstatus"]

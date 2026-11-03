@@ -1,0 +1,11 @@
+# Resource ACLs in PDM also depend on remote placement.
+disallowed-methods = [
+    "proxmox_access_control::CachedUserInfo::lookup_privs",
+    "proxmox_access_control::CachedUserInfo::lookup_privs_details",
+    "proxmox_access_control::CachedUserInfo::check_privs",
+    "proxmox_access_control::CachedUserInfo::any_privs_below",
+    "proxmox_access_control::acl::AclTree::lookup_privs",
+    "proxmox_access_control::acl::AclTree::lookup_privs_details",
+    "proxmox_access_control::acl::AclTree::check_privs",
+    "proxmox_access_control::acl::AclTree::any_privs_below",
+]

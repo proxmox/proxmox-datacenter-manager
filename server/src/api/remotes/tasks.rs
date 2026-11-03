@@ -1,13 +1,12 @@
 use std::collections::HashMap;
 
-use anyhow::{Context, Error, format_err};
+use anyhow::{Error, format_err};
 
 use pdm_api_types::{
-    Authid, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, REMOTE_TASK_VMID_SCHEMA, RemoteUpid,
-    RunningMigration, TaskCount, TaskFilters, TaskListItem, TaskStateType, TaskStatistics, UPID,
-    VIEW_ID_SCHEMA, remotes::REMOTE_ID_SCHEMA,
+    NODE_SCHEMA, PRIV_RESOURCE_MODIFY, REMOTE_TASK_VMID_SCHEMA, RemoteUpid, RunningMigration,
+    TaskCount, TaskFilters, TaskListItem, TaskStateType, TaskStatistics, UPID, VIEW_ID_SCHEMA,
+    remotes::REMOTE_ID_SCHEMA,
 };
-use proxmox_access_control::CachedUserInfo;
 use proxmox_rest_server::WorkerTask;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
@@ -250,38 +249,33 @@ async fn task_statistics(
 pub fn refresh_remote_tasks(
     remotes: Option<Vec<String>>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<UPID, Error> {
-    let (config, _digest) = pdm_config::remotes::config()?;
-
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let access = Access::new(rpcenv, &app)?;
 
     let remotes = if let Some(remotes) = remotes {
         let mut configs = Vec::new();
 
         for remote in &remotes {
-            if user_info
-                .check_privs(&auth_id, &["resource", remote], PRIV_RESOURCE_MODIFY, false)
+            if access
+                .check(&["resource", remote], PRIV_RESOURCE_MODIFY)
                 .is_err()
             {
                 http_bail!(FORBIDDEN, "user has no access to this remote");
             }
-            let remote = get_remote(&config, remote)?;
+            let remote = get_remote(access.remotes()?, remote)?;
             ensure_remote_enabled(remote)?;
             configs.push(remote.clone());
         }
         configs
     } else {
-        remotes_to_refresh(config, &user_info, &auth_id)?
+        remotes_to_refresh(&access)?
     };
 
     let upid_str = WorkerTask::spawn(
         "refresh-remote-tasks",
         None,
-        auth_id.to_string(),
+        access.auth_id().to_string(),
         true,
         |_worker| async {
             remote_tasks::refresh_task::refresh_taskcache(remotes).await?;

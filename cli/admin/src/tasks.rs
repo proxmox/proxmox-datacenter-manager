@@ -16,6 +16,7 @@ use proxmox_schema::api;
 use pdm_api_types::{
     NODE_TASKS_LIST_TASKS_RETURN_TYPE, TaskFilters, UPID, strip_rfc3339_prefix_bytes,
 };
+use server::context::PdmApplication;
 
 pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
@@ -50,10 +51,11 @@ fn list_tasks(
     filters: TaskFilters,
     param: Value,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let output_format = get_output_format(&param);
 
-    let tasks = server::api::nodes::tasks::list_tasks(filters, rpcenv)?;
+    let tasks = server::api::nodes::tasks::list_tasks(filters, rpcenv, app)?;
 
     let options = default_table_format_options()
         .column(
