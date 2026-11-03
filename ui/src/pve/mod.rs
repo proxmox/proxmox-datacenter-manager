@@ -45,6 +45,7 @@ pub use guest_tools::GuestTools;
 mod guest_tags;
 pub mod lxc;
 pub mod node;
+mod notes;
 pub mod qemu;
 pub mod remote;
 pub mod remote_overview;

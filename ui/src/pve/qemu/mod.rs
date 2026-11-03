@@ -16,6 +16,7 @@ use proxmox_yew_comp::configuration::pve::{QemuHardwarePanel, QemuOptionsPanel};
 use pdm_api_types::resource::{PveQemuResource, PveResource};
 
 use crate::pve::guest_tags::GuestTags;
+use crate::pve::notes::GuestNotes;
 use crate::pve::utils::{render_console, render_qemu_name};
 use crate::pve::{GuestInfo, GuestTools, GuestType};
 use crate::remotes::RemoteTaskList;
@@ -120,6 +121,17 @@ impl yew::Component for QemuPanelComp {
                     move |_| {
                         QemuOverviewPanel::new(remote.clone(), node.clone(), info.clone()).into()
                     }
+                },
+            )
+            .with_item_builder(
+                TabBarItem::new()
+                    .key("notes_view")
+                    .label(tr!("Notes"))
+                    .icon_class("fa fa-sticky-note-o"),
+                {
+                    let remote = props.remote.clone();
+                    let lock = props.info.lock.clone();
+                    move |_| GuestNotes::new(remote.clone(), guest, lock.clone()).into()
                 },
             )
             .with_item_builder(

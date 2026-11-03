@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gloo_utils::window;
 use proxmox_deb_version::Version;
-use proxmox_yew_comp::{AptHistory, AptPackageManager, ConsoleType, NotesView, XTermJs};
+use proxmox_yew_comp::{AptHistory, AptPackageManager, ConsoleType, XTermJs};
 use yew::virtual_dom::{Key, VComp, VNode};
 
 use pwt::{
@@ -19,6 +19,7 @@ mod overview;
 
 use overview::PveNodeOverviewPanel;
 
+use crate::pve::notes::NodeNotes;
 use crate::pve::utils::render_console;
 use crate::{
     get_deep_url,
@@ -112,14 +113,7 @@ impl yew::Component for PveNodePanelComp {
                 {
                     let remote = props.remote.clone();
                     let node = props.node.clone();
-                    move |_| {
-                        NotesView::edit_property(
-                            format!("/pve/remotes/{remote}/nodes/{node}/config"),
-                            "description",
-                        )
-                        .on_submit(None)
-                        .into()
-                    }
+                    move |_| NodeNotes::new(remote.clone(), node.clone()).into()
                 },
             )
             .with_item_builder(
