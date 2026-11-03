@@ -11,13 +11,18 @@ use proxmox_router::cli::{
     format_and_print_result_full,
 };
 use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
-use proxmox_schema::{ApiType, ArraySchema, ReturnType, Schema, api};
+use proxmox_schema::{
+    ApiStringFormat, ApiType, ArraySchema, EnumEntry, ReturnType, Schema, StringSchema, api,
+};
 
+use pdm_api_types::pve::{PVE_CONFIG_DIGEST_SCHEMA, PVE_TAG_SCHEMA};
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 use pdm_api_types::{
-    CIDR_FORMAT, NODE_SCHEMA, NodePowerCommand, RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
+    CIDR_FORMAT, DNS_NAME_FORMAT, NODE_SCHEMA, NodePowerCommand, RemoteUpid, SNAPSHOT_NAME_SCHEMA,
+    VMID_SCHEMA,
 };
 use pdm_client::PdmClient;
+use pdm_client::types::{QemuConfigMemory, UpdateLxcConfig, UpdateQemuConfig};
 use pve_api_types::StartQemuMigrationType;
 
 use crate::{client, env, tasks};
@@ -66,6 +71,10 @@ fn qemu_cli() -> CommandLineInterface {
         .insert(
             "config",
             CliCommand::new(&API_METHOD_GET_QEMU_CONFIG).arg_param(&["remote", "vmid"]),
+        )
+        .insert(
+            "set",
+            CliCommand::new(&API_METHOD_UPDATE_QEMU_CONFIG).arg_param(&["remote", "vmid"]),
         )
         .insert(
             "list",
@@ -155,6 +164,10 @@ fn lxc_cli() -> CommandLineInterface {
         .insert(
             "config",
             CliCommand::new(&API_METHOD_GET_LXC_CONFIG).arg_param(&["remote", "vmid"]),
+        )
+        .insert(
+            "set",
+            CliCommand::new(&API_METHOD_UPDATE_LXC_CONFIG).arg_param(&["remote", "vmid"]),
         )
         .insert(
             "list",
@@ -523,6 +536,148 @@ async fn get_qemu_config(
     } else {
         format_and_print_result(&config, &output_format.to_string());
     }
+    Ok(())
+}
+
+const QEMU_DELETABLE_PROPERTY_FORMAT: ApiStringFormat = ApiStringFormat::Enum(&[
+    EnumEntry::new("sockets", "Number of CPU sockets."),
+    EnumEntry::new("cores", "Number of cores per socket."),
+    EnumEntry::new("cpu", "Emulated CPU type."),
+    EnumEntry::new("vcpus", "Number of hotplugged vCPUs."),
+    EnumEntry::new("cpulimit", "Limit of CPU usage."),
+    EnumEntry::new("cpuunits", "CPU weight for a VM."),
+    EnumEntry::new("numa", "Enable/disable NUMA."),
+    EnumEntry::new("balloon", "Amount of target RAM for the VM in MiB."),
+    EnumEntry::new("shares", "Amount of memory shares for auto-ballooning."),
+    EnumEntry::new("allow-ksm", "Allow KSM memory deduplication for the VM."),
+    EnumEntry::new("name", "The name of the guest."),
+    EnumEntry::new("description", "The notes of the guest."),
+    EnumEntry::new("tags", "The tags of the guest."),
+    EnumEntry::new("onboot", "Whether the guest is started at boot."),
+    EnumEntry::new("startup", "The startup and shutdown order of the guest."),
+    EnumEntry::new("ostype", "Specify guest operating system."),
+    EnumEntry::new("localtime", "Set the real time clock (RTC) to local time."),
+    EnumEntry::new("startdate", "Set the initial date of the real time clock."),
+    EnumEntry::new(
+        "agent",
+        "Enable/disable communication with the QEMU Guest Agent.",
+    ),
+    EnumEntry::new("protection", "Sets the protection flag of the VM."),
+    EnumEntry::new("autostart", "Automatic restart after crash."),
+    EnumEntry::new("keyboard", "Keyboard layout for VNC server."),
+    EnumEntry::new(
+        "migrate_downtime",
+        "Set maximum tolerated downtime for migrations.",
+    ),
+    EnumEntry::new("migrate_speed", "Set maximum speed for migrations."),
+    EnumEntry::new("reboot", "Allow reboot."),
+    EnumEntry::new("tdf", "Enable/disable time drift fix."),
+]);
+
+const QEMU_DELETABLE_PROPERTY_SCHEMA: Schema =
+    StringSchema::new("Setting to reset to its default.")
+        .format(&QEMU_DELETABLE_PROPERTY_FORMAT)
+        .schema();
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+            name: {
+                description: "The name of the guest.",
+                format: &DNS_NAME_FORMAT,
+                optional: true,
+            },
+            description: {
+                description: "The notes of the guest, shown as Markdown.",
+                max_length: 8192,
+                optional: true,
+            },
+            tags: {
+                description: "Tags of the guest. Delete 'tags' to remove all tags.",
+                type: Array,
+                items: { schema: PVE_TAG_SCHEMA },
+                min_length: 1,
+                optional: true,
+            },
+            onboot: {
+                description: "Start the guest when the node boots.",
+                optional: true,
+            },
+            startup: {
+                description: "Startup and shutdown order and delays of the guest.",
+                type: String,
+                optional: true,
+                type_text: "[[order=]\\d+] [,up=\\d+] [,down=\\d+]",
+            },
+            sockets: {
+                description: "Number of CPU sockets.",
+                minimum: 1,
+                optional: true,
+            },
+            cores: {
+                description: "Number of cores per socket.",
+                minimum: 1,
+                optional: true,
+            },
+            memory: {
+                description: "Memory of the guest in MiB or memory property string.",
+                format: &ApiStringFormat::PropertyString(&QemuConfigMemory::API_SCHEMA),
+                optional: true,
+            },
+            delete: {
+                description: "Settings to reset to their default.",
+                type: Array,
+                items: { schema: QEMU_DELETABLE_PROPERTY_SCHEMA },
+                optional: true,
+            },
+            digest: {
+                schema: PVE_CONFIG_DIGEST_SCHEMA,
+                optional: true,
+            },
+        }
+    }
+)]
+/// Change the name, notes, tags, start at boot and startup order, CPU sockets and cores, or memory
+/// of a VM. Changes that a running VM cannot apply stay pending until it is stopped and started
+/// again.
+#[allow(clippy::too_many_arguments)]
+async fn update_qemu_config(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    name: Option<String>,
+    description: Option<String>,
+    tags: Option<Vec<String>>,
+    onboot: Option<bool>,
+    startup: Option<String>,
+    sockets: Option<u64>,
+    cores: Option<u64>,
+    memory: Option<String>,
+    delete: Option<Vec<String>>,
+    digest: Option<String>,
+) -> Result<(), Error> {
+    let update = UpdateQemuConfig {
+        name,
+        description,
+        tags,
+        onboot,
+        startup,
+        sockets,
+        cores,
+        memory,
+        delete,
+        digest,
+        ..Default::default()
+    };
+    client()?
+        .pve_qemu_update_config(&remote, node.as_deref(), vmid, &update)
+        .await?;
     Ok(())
 }
 
@@ -1032,6 +1187,161 @@ async fn get_lxc_config(
     } else {
         format_and_print_result(&config, &output_format.to_string());
     }
+    Ok(())
+}
+
+const LXC_DELETABLE_PROPERTY_FORMAT: ApiStringFormat = ApiStringFormat::Enum(&[
+    EnumEntry::new("cores", "The CPU core limit of the container."),
+    EnumEntry::new("cpulimit", "Limit of CPU usage."),
+    EnumEntry::new("cpuunits", "CPU weight for a container."),
+    EnumEntry::new("swap", "The swap of the container in MiB."),
+    EnumEntry::new("hostname", "The host name of the container."),
+    EnumEntry::new("description", "The notes of the guest."),
+    EnumEntry::new("tags", "The tags of the guest."),
+    EnumEntry::new("onboot", "Whether the guest is started at boot."),
+    EnumEntry::new("startup", "The startup and shutdown order of the guest."),
+    EnumEntry::new("console", "Attach a console device to the container."),
+    EnumEntry::new(
+        "tty",
+        "Specify the number of tty available to the container.",
+    ),
+    EnumEntry::new("cmode", "Console mode."),
+    EnumEntry::new("protection", "Sets the protection flag of the container."),
+    EnumEntry::new("timezone", "Time zone to use in the container."),
+    EnumEntry::new("debug", "Try to be more verbose."),
+]);
+
+const LXC_DELETABLE_PROPERTY_SCHEMA: Schema = StringSchema::new("Setting to reset to its default.")
+    .format(&LXC_DELETABLE_PROPERTY_FORMAT)
+    .schema();
+
+#[cfg(test)]
+mod delete_schema_tests {
+    use proxmox_schema::ApiStringFormat;
+
+    use super::{LXC_DELETABLE_PROPERTY_FORMAT, QEMU_DELETABLE_PROPERTY_FORMAT};
+
+    #[test]
+    fn guest_delete_formats_cover_server_allowlists() {
+        let ApiStringFormat::Enum(qemu) = QEMU_DELETABLE_PROPERTY_FORMAT else {
+            unreachable!();
+        };
+        assert_eq!(qemu.len(), 26);
+        assert!(qemu.iter().any(|entry| entry.value == "cores"));
+        assert!(qemu.iter().any(|entry| entry.value == "balloon"));
+        assert!(!qemu.iter().any(|entry| entry.value == "memory"));
+
+        let ApiStringFormat::Enum(lxc) = LXC_DELETABLE_PROPERTY_FORMAT else {
+            unreachable!();
+        };
+        assert_eq!(lxc.len(), 15);
+        assert!(lxc.iter().any(|entry| entry.value == "hostname"));
+        assert!(lxc.iter().any(|entry| entry.value == "timezone"));
+        assert!(!lxc.iter().any(|entry| entry.value == "memory"));
+    }
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: {
+                schema: NODE_SCHEMA,
+                optional: true,
+            },
+            vmid: { schema: VMID_SCHEMA },
+            hostname: {
+                description: "The host name of the container.",
+                format: &DNS_NAME_FORMAT,
+                max_length: 255,
+                optional: true,
+            },
+            description: {
+                description: "The notes of the guest, shown as Markdown.",
+                max_length: 8192,
+                optional: true,
+            },
+            tags: {
+                description: "Tags of the guest. Delete 'tags' to remove all tags.",
+                type: Array,
+                items: { schema: PVE_TAG_SCHEMA },
+                min_length: 1,
+                optional: true,
+            },
+            onboot: {
+                description: "Start the guest when the node boots.",
+                optional: true,
+            },
+            startup: {
+                description: "Startup and shutdown order and delays of the guest.",
+                type: String,
+                optional: true,
+                type_text: "[[order=]\\d+] [,up=\\d+] [,down=\\d+]",
+            },
+            cores: {
+                description: "Number of CPU cores of the container.",
+                minimum: 1,
+                maximum: 8192,
+                optional: true,
+            },
+            memory: {
+                description: "Memory of the container in MiB.",
+                minimum: 16,
+                optional: true,
+            },
+            swap: {
+                description: "Swap of the container in MiB.",
+                minimum: 0,
+                optional: true,
+            },
+            delete: {
+                description: "Settings to reset to their default.",
+                type: Array,
+                items: { schema: LXC_DELETABLE_PROPERTY_SCHEMA },
+                optional: true,
+            },
+            digest: {
+                schema: PVE_CONFIG_DIGEST_SCHEMA,
+                optional: true,
+            },
+        }
+    }
+)]
+/// Change the host name, notes, tags, start at boot and startup order, CPU cores, or memory and
+/// swap of a container. Changes that a running container cannot apply stay pending until it is
+/// stopped and started again.
+#[allow(clippy::too_many_arguments)]
+async fn update_lxc_config(
+    remote: String,
+    node: Option<String>,
+    vmid: u32,
+    hostname: Option<String>,
+    description: Option<String>,
+    tags: Option<Vec<String>>,
+    onboot: Option<bool>,
+    startup: Option<String>,
+    cores: Option<u16>,
+    memory: Option<u64>,
+    swap: Option<u64>,
+    delete: Option<Vec<String>>,
+    digest: Option<String>,
+) -> Result<(), Error> {
+    let update = UpdateLxcConfig {
+        hostname,
+        description,
+        tags,
+        onboot,
+        startup,
+        cores,
+        memory,
+        swap,
+        delete,
+        digest,
+        ..Default::default()
+    };
+    client()?
+        .pve_lxc_update_config(&remote, node.as_deref(), vmid, &update)
+        .await?;
     Ok(())
 }
 
