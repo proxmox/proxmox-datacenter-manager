@@ -11,14 +11,19 @@ use pwt::prelude::*;
 use pwt::widget::{Button, Column, Container, Fa, Row, TabBarItem, TabPanel, Tooltip};
 use pwt_macros::builder;
 
+use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::configuration::pve::{QemuHardwarePanel, QemuOptionsPanel};
 
+use pdm_api_types::PRIV_SYS_MODIFY;
 use pdm_api_types::resource::{PveQemuResource, PveResource};
 
 use crate::pve::guest_tags::GuestTags;
 use crate::pve::notes::GuestNotes;
 use crate::pve::utils::{render_console, render_qemu_name};
-use crate::pve::{GuestInfo, GuestTools, GuestType};
+use crate::pve::{
+    GuestInfo, GuestTools, GuestType, config_change_blocked, editable_properties,
+    render_config_readonly_hint,
+};
 use crate::remotes::RemoteTaskList;
 use crate::renderer::{render_tab_panel_with_header_line, render_title_row};
 use crate::widget::SnapshotWindow;
@@ -50,18 +55,70 @@ impl QemuPanel {
     }
 }
 
-pub struct QemuPanelComp {}
+pub enum Msg {
+    UpdateAcl(AclContext),
+}
+
+pub struct QemuPanelComp {
+    acl: Option<AclContext>,
+    _acl_handle: Option<ContextHandle<AclContext>>,
+    editable_hardware: Rc<Vec<AttrValue>>,
+    editable_options: Rc<Vec<AttrValue>>,
+    editable_options_with_startup: Rc<Vec<AttrValue>>,
+}
 
 impl yew::Component for QemuPanelComp {
-    type Message = ();
+    type Message = Msg;
     type Properties = QemuPanel;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
-        Self {}
+    fn create(ctx: &yew::Context<Self>) -> Self {
+        const BASE_OPTIONS: &[&str] = &[
+            "name",
+            "onboot",
+            "ostype",
+            "localtime",
+            "startdate",
+            "agent",
+            "protection",
+        ];
+        let (acl, acl_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .unzip();
+        Self {
+            acl,
+            _acl_handle: acl_handle,
+            editable_hardware: editable_properties(&["memory", "sockets"]),
+            editable_options: editable_properties(BASE_OPTIONS),
+            editable_options_with_startup: Rc::new(
+                BASE_OPTIONS
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once("startup"))
+                    .map(AttrValue::Static)
+                    .collect(),
+            ),
+        }
+    }
+
+    fn update(&mut self, _ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
+        match msg {
+            Msg::UpdateAcl(acl) => {
+                self.acl = Some(acl);
+                true
+            }
+        }
     }
 
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
+        let readonly_reason = config_change_blocked(
+            self.acl.as_ref(),
+            &props.remote,
+            props.info.vmid,
+            props.info.lock.as_deref(),
+        );
+        let readonly = readonly_reason.is_some();
 
         let guest = GuestInfo::new(GuestType::Qemu, props.info.vmid);
         let label = render_qemu_name(&props.info, false);
@@ -144,6 +201,23 @@ impl yew::Component for QemuPanelComp {
                     let node = props.node.clone();
                     let vmid = props.info.vmid;
                     let pve_manager_version = props.pve_manager_version.clone();
+                    let editable_hardware = Rc::clone(&self.editable_hardware);
+                    let may_edit_startup = self.acl.as_ref().is_some_and(|acl| {
+                        acl.check_privs(&["resource", &props.remote], PRIV_SYS_MODIFY)
+                    });
+                    let editable_options = Rc::clone(if may_edit_startup {
+                        &self.editable_options_with_startup
+                    } else {
+                        &self.editable_options
+                    });
+                    let config_hint = readonly_reason.clone().or_else(|| {
+                        (!may_edit_startup).then(|| {
+                            tr!(
+                                "Changing the start/shutdown order requires the System.Modify privilege on remote '{0}'.",
+                                props.remote
+                            )
+                        })
+                    });
                     move |_| {
                         Container::new()
                             .class(FlexFit)
@@ -151,11 +225,16 @@ impl yew::Component for QemuPanelComp {
                                 Column::new()
                                     .padding(4)
                                     .gap(2)
+                                    .with_optional_child(
+                                        config_hint.clone().map(render_config_readonly_hint),
+                                    )
                                     .with_child(render_title_row(tr!("Hardware"), "desktop"))
                                     .with_child(html! {<hr/>})
                                     .with_child(
                                         QemuHardwarePanel::new(node.clone(), vmid)
-                                            .readonly(true)
+                                            .pve_manager_version(pve_manager_version.clone())
+                                            .readonly(readonly)
+                                            .editable_properties(editable_hardware.clone())
                                             .remote(remote.clone()),
                                     )
                                     .with_child(
@@ -165,7 +244,8 @@ impl yew::Component for QemuPanelComp {
                                     .with_child(
                                         QemuOptionsPanel::new(node.clone(), vmid)
                                             .pve_manager_version(pve_manager_version.clone())
-                                            .readonly(true)
+                                            .readonly(readonly)
+                                            .editable_properties(editable_options.clone())
                                             .remote(remote.clone()),
                                     ),
                             )

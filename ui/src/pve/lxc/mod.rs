@@ -1,5 +1,6 @@
 mod overview;
 use overview::LxcOverviewPanel;
+use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::configuration::pve::{
     LxcDnsPanel, LxcNetworkPanel, LxcOptionsPanel, LxcResourcesPanel,
 };
@@ -19,7 +20,10 @@ use pdm_api_types::resource::{PveLxcResource, PveResource};
 use crate::pve::guest_tags::GuestTags;
 use crate::pve::notes::GuestNotes;
 use crate::pve::utils::{render_console, render_lxc_name};
-use crate::pve::{GuestInfo, GuestTools, GuestType};
+use crate::pve::{
+    GuestInfo, GuestTools, GuestType, config_change_blocked, editable_properties,
+    render_config_readonly_hint,
+};
 use crate::remotes::RemoteTaskList;
 use crate::renderer::{render_tab_panel_with_header_line, render_title_row};
 use crate::widget::SnapshotWindow;
@@ -51,18 +55,61 @@ impl LxcPanel {
     }
 }
 
-pub struct LxcPanelComp {}
+pub enum Msg {
+    UpdateAcl(AclContext),
+}
+
+pub struct LxcPanelComp {
+    acl: Option<AclContext>,
+    _acl_handle: Option<ContextHandle<AclContext>>,
+    editable_resources: Rc<Vec<AttrValue>>,
+    editable_dns: Rc<Vec<AttrValue>>,
+    editable_options: Rc<Vec<AttrValue>>,
+}
 
 impl yew::Component for LxcPanelComp {
-    type Message = ();
+    type Message = Msg;
     type Properties = LxcPanel;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
-        Self {}
+    fn create(ctx: &yew::Context<Self>) -> Self {
+        let (acl, acl_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .unzip();
+        Self {
+            acl,
+            _acl_handle: acl_handle,
+            editable_resources: editable_properties(&["memory", "swap", "cores"]),
+            editable_dns: editable_properties(&["hostname"]),
+            editable_options: editable_properties(&[
+                "onboot",
+                "startup",
+                "console",
+                "tty",
+                "cmode",
+                "protection",
+            ]),
+        }
+    }
+
+    fn update(&mut self, _ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
+        match msg {
+            Msg::UpdateAcl(acl) => {
+                self.acl = Some(acl);
+                true
+            }
+        }
     }
 
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
+        let readonly_reason = config_change_blocked(
+            self.acl.as_ref(),
+            &props.remote,
+            props.info.vmid,
+            props.info.lock.as_deref(),
+        );
+        let readonly = readonly_reason.is_some();
 
         let guest = GuestInfo::new(GuestType::Lxc, props.info.vmid);
         let label = render_lxc_name(&props.info, false);
@@ -145,6 +192,10 @@ impl yew::Component for LxcPanelComp {
                     let node = props.node.clone();
                     let vmid = props.info.vmid;
                     let pve_manager_version = props.pve_manager_version.clone();
+                    let editable_resources = Rc::clone(&self.editable_resources);
+                    let editable_dns = Rc::clone(&self.editable_dns);
+                    let editable_options = Rc::clone(&self.editable_options);
+                    let readonly_reason = readonly_reason.clone();
                     move |_| {
                         Container::new()
                             .class(FlexFit)
@@ -152,12 +203,16 @@ impl yew::Component for LxcPanelComp {
                                 Column::new()
                                     .padding(4)
                                     .gap(2)
+                                    .with_optional_child(
+                                        readonly_reason.clone().map(render_config_readonly_hint),
+                                    )
                                     .with_child(render_title_row(tr!("Resources"), "cube"))
                                     .with_child(html! {<hr/>})
                                     .with_child(
                                         LxcResourcesPanel::new(node.clone(), vmid)
                                             .pve_manager_version(pve_manager_version.clone())
-                                            .readonly(true)
+                                            .readonly(readonly)
+                                            .editable_properties(editable_resources.clone())
                                             .remote(remote.clone()),
                                     )
                                     .with_child(
@@ -175,7 +230,8 @@ impl yew::Component for LxcPanelComp {
                                     .with_child(
                                         LxcDnsPanel::new(node.clone(), vmid)
                                             .pve_manager_version(pve_manager_version.clone())
-                                            .readonly(true)
+                                            .readonly(readonly)
+                                            .editable_properties(editable_dns.clone())
                                             .remote(remote.clone()),
                                     )
                                     .with_child(
@@ -185,7 +241,8 @@ impl yew::Component for LxcPanelComp {
                                     .with_child(
                                         LxcOptionsPanel::new(node.clone(), vmid)
                                             .pve_manager_version(pve_manager_version.clone())
-                                            .readonly(true)
+                                            .readonly(readonly)
+                                            .editable_properties(editable_options.clone())
                                             .remote(remote.clone()),
                                     ),
                             )

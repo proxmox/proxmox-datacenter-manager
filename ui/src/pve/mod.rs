@@ -579,6 +579,21 @@ pub fn config_change_blocked(
     blocked_reason((!may_modify).then_some("Resource.Modify"), lock)
 }
 
+/// One-line hint shown above read-only configuration panels with the reason from
+/// [`config_change_blocked`].
+pub fn render_config_readonly_hint(reason: String) -> Row {
+    Row::new()
+        .gap(2)
+        .class(AlignItems::Center)
+        .with_child(Fa::new("info-circle"))
+        .with_child(reason)
+}
+
+/// Converts a slice of static property names into the shared list expected by configuration panels.
+pub fn editable_properties(names: &[&'static str]) -> Rc<Vec<AttrValue>> {
+    Rc::new(names.iter().copied().map(AttrValue::Static).collect())
+}
+
 #[derive(PartialEq, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GuestType {
