@@ -43,6 +43,10 @@ pub fn cli() -> CommandLineInterface {
 fn node_cli() -> CommandLineInterface {
     CliCommandMap::new()
         .insert(
+            "config",
+            CliCommand::new(&API_METHOD_GET_NODE_CONFIG).arg_param(&["remote", "node"]),
+        )
+        .insert(
             "list",
             CliCommand::new(&API_METHOD_LIST_NODES).arg_param(&["remote"]),
         )
@@ -58,6 +62,10 @@ fn node_cli() -> CommandLineInterface {
                 "mode",
                 "timeframe",
             ]),
+        )
+        .insert(
+            "set",
+            CliCommand::new(&API_METHOD_UPDATE_NODE_CONFIG).arg_param(&["remote", "node"]),
         )
         .insert(
             "shutdown",
@@ -297,6 +305,58 @@ async fn reboot_node(remote: String, node: String) -> Result<(), Error> {
     ))?;
     client()?
         .pve_node_power_command(&remote, &node, NodePowerCommand::Reboot)
+        .await?;
+    Ok(())
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: { schema: NODE_SCHEMA },
+        }
+    }
+)]
+/// Query the configuration of a node, with its notes as description.
+async fn get_node_config(remote: String, node: String) -> Result<(), Error> {
+    let config = client()?.pve_node_config(&remote, &node).await?;
+
+    let output_format = env().format_args.output_format;
+    if output_format == OutputFormat::Text {
+        println!("{}", serde_json::to_string_pretty(&config)?);
+    } else {
+        format_and_print_result(&config, &output_format.to_string());
+    }
+    Ok(())
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            node: { schema: NODE_SCHEMA },
+            description: {
+                type: String,
+                description: "The notes of the node, shown as Markdown. An empty value removes \
+                    them.",
+                max_length: 65536,
+            },
+            digest: {
+                schema: PVE_CONFIG_DIGEST_SCHEMA,
+                optional: true,
+            },
+        }
+    }
+)]
+/// Change the notes of a node, which Proxmox VE keeps as its description.
+async fn update_node_config(
+    remote: String,
+    node: String,
+    description: String,
+    digest: Option<String>,
+) -> Result<(), Error> {
+    client()?
+        .pve_node_update_notes(&remote, &node, &description, digest.as_deref())
         .await?;
     Ok(())
 }
