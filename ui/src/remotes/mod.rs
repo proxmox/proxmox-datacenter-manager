@@ -1,3 +1,5 @@
+mod certificate_grid;
+
 pub(crate) mod connection_attempt;
 
 mod wizard_page_connect;

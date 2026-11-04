@@ -16,7 +16,7 @@ use yew::{Callback, Component, Context, Properties};
 use proxmox_acme_api::CertificateInfo;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{KVGrid, KVGridRow, Status};
+use proxmox_yew_comp::{KVGridRow, Status};
 use pwt::AsyncPool;
 use pwt::css::{AlignItems, Flex, FlexFit, FontStyle, JustifyContent, WhiteSpace};
 use pwt::prelude::*;
@@ -29,6 +29,8 @@ use pwt::widget::{ActionIcon, Button, Column, Container, Dialog, Fa, Row, Toolba
 use pwt_macros::builder;
 
 use pdm_api_types::remotes::{NodeUrl, Remote, TlsProbeOutcome};
+
+use super::certificate_grid::{certificate_grid, certificate_rows};
 
 /// Per-node outcome relative to the stored fingerprint.
 #[derive(Clone, PartialEq)]
@@ -337,7 +339,7 @@ impl Component for PdmRemoteCertCheck {
         store.write().update_root_tree(tree);
 
         let this = Self {
-            columns: columns(ctx.link().clone(), store.clone(), Rc::new(cert_rows())),
+            columns: columns(ctx.link().clone(), store.clone(), certificate_rows()),
             store,
             pins,
             staged: BTreeMap::new(),
@@ -598,14 +600,7 @@ fn render_detail(
             .class(FontStyle::TitleSmall)
             .with_child(tr!("Newly probed certificate:")),
     );
-    col.add_child(
-        KVGrid::new()
-            .class("pdm-kvgrid-wrap")
-            .borderless(true)
-            .striped(false)
-            .rows(cert_rows.clone())
-            .data(Rc::new(serde_json::to_value(info).unwrap_or_default())),
-    );
+    col.add_child(certificate_grid(cert_rows.clone(), info));
     if new_fp.is_empty() {
         col.add_child(Container::new().with_child(tr!(
             "Could not read the presented certificate's fingerprint."
@@ -760,32 +755,4 @@ fn normalize_fp(fp: &str) -> String {
         .filter(|c| *c != ':')
         .flat_map(|c| c.to_lowercase())
         .collect()
-}
-
-/// KVGrid rows for a [`CertificateInfo`] (mirrors the add-wizard's certificate view).
-fn cert_rows() -> Vec<KVGridRow> {
-    let render_date = |_name: &str, value: &Value, _record: &Value| -> Html {
-        match value.as_i64() {
-            Some(value) => html! { proxmox_yew_comp::utils::render_epoch(value) },
-            None => html! { value.to_string() },
-        }
-    };
-    vec![
-        KVGridRow::new("fingerprint", tr!("Fingerprint")),
-        KVGridRow::new("issuer", tr!("Issuer")),
-        KVGridRow::new("subject", tr!("Subject")),
-        KVGridRow::new("public-key-type", tr!("Public Key Algorithm")),
-        KVGridRow::new("public-key-bits", tr!("Public Key Size")),
-        KVGridRow::new("notbefore", tr!("Valid Since")).renderer(render_date),
-        KVGridRow::new("notafter", tr!("Expires")).renderer(render_date),
-        KVGridRow::new("san", tr!("Subject Alternative Names")).renderer(
-            |_name, value, _record| {
-                let list: Result<Vec<String>, _> = serde_json::from_value(value.clone());
-                match list {
-                    Ok(value) => html! { <pre>{ &value.join("\n") }</pre> },
-                    _ => html! { value.to_string() },
-                }
-            },
-        ),
-    ]
 }

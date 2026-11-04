@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use yew::html::IntoEventCallback;
 use yew::virtual_dom::{Key, VComp, VNode};
 
@@ -12,9 +11,10 @@ use pwt::widget::{Button, Column, Container, Dialog, InputPanel, Row};
 use pwt::{AsyncAbortGuard, prelude::*};
 use pwt_macros::builder;
 
+use super::certificate_grid::{certificate_grid, certificate_rows};
 use super::connection_attempt::{ConnectionAttempt, attempt_mask, failure_notice};
 
-use proxmox_yew_comp::{KVGrid, KVGridRow, SchemaValidation, WizardPageRenderInfo};
+use proxmox_yew_comp::{KVGridRow, SchemaValidation, WizardPageRenderInfo};
 
 use pdm_api_types::CERT_FINGERPRINT_SHA256_SCHEMA;
 use pdm_api_types::remotes::{RemoteType, TlsProbeOutcome};
@@ -125,7 +125,7 @@ impl PdmWizardPageConnect {
     fn create_certificate_confirmation_dialog(&self, ctx: &Context<Self>) -> Option<Dialog> {
         let link = ctx.link();
         let certificate = match &self.scan_result {
-            Some(Ok(TlsProbeOutcome::UntrustedCertificate(info))) => info.clone(),
+            Some(Ok(TlsProbeOutcome::UntrustedCertificate(info))) => info,
             _ => return None,
         };
         Some(
@@ -142,16 +142,7 @@ impl PdmWizardPageConnect {
                         .with_child(Container::new().with_child(tr!(
                             "Do you want to trust the certificate and save its fingerprint?"
                         )))
-                        .with_child(
-                            KVGrid::new()
-                                .class(FlexFit)
-                                .borderless(true)
-                                .striped(false)
-                                .rows(self.rows.clone())
-                                .data(Rc::new(
-                                    serde_json::to_value(certificate).unwrap_or_default(),
-                                )),
-                        )
+                        .with_child(certificate_grid(self.rows.clone(), certificate).class(FlexFit))
                         .with_child(
                             Row::new()
                                 .gap(2)
@@ -198,7 +189,7 @@ impl Component for PdmWizardPageConnect {
             scan_guard: None,
             attempt: None,
             attempt_id: 0,
-            rows: Rc::new(rows()),
+            rows: certificate_rows(),
         }
     }
 
@@ -368,36 +359,6 @@ fn normalize_hostname(hostname: String) -> String {
         result = hostname.to_string();
     }
     result
-}
-
-fn rows() -> Vec<KVGridRow> {
-    let render_date = |_name: &str, value: &Value, _record: &Value| -> Html {
-        match value.as_i64() {
-            Some(value) => html! {proxmox_yew_comp::utils::render_epoch(value)},
-            None => html! {value.to_string()},
-        }
-    };
-    let value = vec![
-        KVGridRow::new("fingerprint", tr!("Fingerprint")),
-        KVGridRow::new("issuer", tr!("Issuer")),
-        KVGridRow::new("subject", tr!("Subject")),
-        KVGridRow::new("public-key-type", tr!("Public Key Algorithm")),
-        KVGridRow::new("public-key-bits", tr!("Public Key Size")),
-        KVGridRow::new("notbefore", tr!("Valid Since")).renderer(render_date),
-        KVGridRow::new("notafter", tr!("Expires")).renderer(render_date),
-        KVGridRow::new("san", tr!("Subject Alternative Names")).renderer(
-            |_name, value, _record| {
-                let list: Result<Vec<String>, _> = serde_json::from_value(value.clone());
-                match list {
-                    Ok(value) => {
-                        html! {<pre>{&value.join("\n")}</pre>}
-                    }
-                    _ => html! {value.to_string()},
-                }
-            },
-        ),
-    ];
-    value
 }
 
 impl From<WizardPageConnect> for VNode {
