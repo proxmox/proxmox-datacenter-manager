@@ -16,7 +16,7 @@ use yew::{Callback, Component, Context, Properties};
 use proxmox_acme_api::CertificateInfo;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{KVGridRow, Status};
+use proxmox_yew_comp::{AclContext, KVGridRow, Status};
 use pwt::AsyncPool;
 use pwt::css::{AlignItems, Flex, FlexFit, FontStyle, JustifyContent, WhiteSpace};
 use pwt::prelude::*;
@@ -28,6 +28,7 @@ use pwt::widget::data_table::{
 use pwt::widget::{ActionIcon, Button, Column, Container, Dialog, Fa, Row, Toolbar, Tooltip};
 use pwt_macros::builder;
 
+use pdm_api_types::PRIV_RESOURCE_MODIFY;
 use pdm_api_types::remotes::{NodeUrl, Remote, TlsProbeOutcome};
 
 use super::certificate_grid::{certificate_grid, certificate_rows};
@@ -139,6 +140,7 @@ enum Msg {
     Apply,
     ApplyResult(Result<(), Error>),
     RecheckAll,
+    UpdateAcl(AclContext),
 }
 
 struct PdmRemoteCertCheck {
@@ -152,10 +154,18 @@ struct PdmRemoteCertCheck {
     last_auto_expanded: Option<String>,
     apply_error: Option<String>,
     applying: bool,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
     _async_pool: AsyncPool,
 }
 
 impl PdmRemoteCertCheck {
+    /// Whether the user may store a changed fingerprint, which the check itself does not need.
+    fn may_modify(&self, ctx: &Context<Self>) -> bool {
+        self.acl_context
+            .check_privs(&["resource", &ctx.props().remote.id], PRIV_RESOURCE_MODIFY)
+    }
+
     fn pinned_fingerprint(&self, hostname: &str) -> Option<String> {
         self.pins.get(hostname).cloned().flatten()
     }
@@ -338,14 +348,28 @@ impl Component for PdmRemoteCertCheck {
         }
         store.write().update_root_tree(tree);
 
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+        let may_modify =
+            acl_context.check_privs(&["resource", &ctx.props().remote.id], PRIV_RESOURCE_MODIFY);
+
         let this = Self {
-            columns: columns(ctx.link().clone(), store.clone(), certificate_rows()),
+            columns: columns(
+                ctx.link().clone(),
+                store.clone(),
+                certificate_rows(),
+                may_modify,
+            ),
             store,
             pins,
             staged: BTreeMap::new(),
             last_auto_expanded: None,
             apply_error: None,
             applying: false,
+            acl_context,
+            _acl_context_handle,
             _async_pool: AsyncPool::new(),
         };
         this.spawn_probes(ctx);
@@ -354,10 +378,24 @@ impl Component for PdmRemoteCertCheck {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         // While applying, ignore staging/recheck clicks; ProbeResult/ApplyResult still flow.
-        if self.applying && !matches!(msg, Msg::ProbeResult(..) | Msg::ApplyResult(_)) {
+        if self.applying
+            && !matches!(
+                msg,
+                Msg::ProbeResult(..) | Msg::ApplyResult(_) | Msg::UpdateAcl(_)
+            )
+        {
             return false;
         }
         match msg {
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
+                self.columns = columns(
+                    ctx.link().clone(),
+                    self.store.clone(),
+                    certificate_rows(),
+                    self.may_modify(ctx),
+                );
+            }
             Msg::ProbeResult(hostname, Ok(outcome)) => {
                 let pinned = self.pinned_fingerprint(&hostname);
                 let new = match outcome {
@@ -537,14 +575,18 @@ impl Component for PdmRemoteCertCheck {
         } else {
             tr!("Apply Pending ({0})", staged_count)
         };
+        let may_modify = self.may_modify(ctx);
         let footer = Toolbar::new()
             .border_top(true)
             .with_flex_spacer()
             .with_child(
-                Button::new(apply_label)
-                    .icon_class("fa fa-play")
-                    .disabled(staged_count == 0 || self.applying)
-                    .on_activate(move |_| link_apply.send_message(Msg::Apply)),
+                Tooltip::new(
+                    Button::new(apply_label)
+                        .icon_class("fa fa-play")
+                        .disabled(staged_count == 0 || self.applying || !may_modify)
+                        .on_activate(move |_| link_apply.send_message(Msg::Apply)),
+                )
+                .tip((!may_modify).then(|| tr!("Requires the {0} privilege", "Resource.Modify"))),
             );
         body.add_child(footer);
 
@@ -617,6 +659,7 @@ fn columns(
     link: yew::html::Scope<PdmRemoteCertCheck>,
     store: TreeStore<CertTreeEntry>,
     cert_rows: Rc<Vec<KVGridRow>>,
+    may_modify: bool,
 ) -> Rc<Vec<DataTableHeader<CertTreeEntry>>> {
     // Node row: hostname; Detail row: cert detail spanning all 3 columns via colspan=3
     // (pwt's data_table/row.rs advances column_num by the colspan so Status/Action are skipped).
@@ -730,7 +773,12 @@ fn columns(
                         _ => return html! {},
                     }
                 };
-                let tip = label.clone();
+                // the label stays the accessible name, the tooltip of a blocked one says why
+                let tip = if may_modify {
+                    label.clone()
+                } else {
+                    tr!("Requires the {0} privilege", "Resource.Modify")
+                };
                 Row::new()
                     .class(JustifyContent::FlexEnd)
                     .with_child(
@@ -739,6 +787,7 @@ fn columns(
                             ActionIcon::new(icon)
                                 .tabindex(0)
                                 .aria_label(label)
+                                .disabled(!may_modify)
                                 .on_activate(cb),
                         )
                         .tip(tip),
