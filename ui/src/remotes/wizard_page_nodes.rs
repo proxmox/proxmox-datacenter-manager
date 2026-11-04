@@ -15,12 +15,13 @@ use pwt::widget::{Button, Column, Container, Dialog, Row, error_message};
 use pwt::{AsyncAbortGuard, prelude::*};
 use pwt_macros::builder;
 
-use proxmox_yew_comp::{KVGrid, KVGridRow, WizardPageRenderInfo};
+use proxmox_yew_comp::{KVGridRow, WizardPageRenderInfo};
 
 use pdm_api_types::{CertificateInfo, remotes::NodeUrl};
 use pdm_client::types::Remote;
 
 use super::NodeUrlList;
+use super::certificate_grid::{certificate_grid, certificate_rows};
 use super::connection_attempt::{
     ConnectionAttempt, attempt_mask, is_gateway_timeout_client, monotonic_now_millis, retry_row,
 };
@@ -355,16 +356,11 @@ impl PdmWizardPageNodes {
                                         ),
                                     )
                                     .with_child(
-                                        KVGrid::new()
-                                            .class(FlexFit)
-                                            .class("pdm-kvgrid-wrap")
-                                            .borderless(true)
-                                            .striped(false)
-                                            .rows(self.certificate_rows.clone())
-                                            .data(Rc::new(
-                                                serde_json::to_value(certificate)
-                                                    .unwrap_or_default(),
-                                            )),
+                                        certificate_grid(
+                                            self.certificate_rows.clone(),
+                                            certificate,
+                                        )
+                                        .class(FlexFit),
                                     )
                                     .into()
                             })),
@@ -404,7 +400,7 @@ impl Component for PdmWizardPageNodes {
             scan_id: 0,
             loading: false,
             attempt: None,
-            certificate_rows: Rc::new(rows()),
+            certificate_rows: certificate_rows(),
         }
     }
 
@@ -635,14 +631,6 @@ impl Component for PdmWizardPageNodes {
         .class(FlexFit)
         .into()
     }
-}
-
-fn rows() -> Vec<KVGridRow> {
-    vec![
-        KVGridRow::new("fingerprint", tr!("Fingerprint")),
-        KVGridRow::new("issuer", tr!("Issuer")),
-        KVGridRow::new("subject", tr!("Subject")),
-    ]
 }
 
 impl From<WizardPageNodes> for VNode {
