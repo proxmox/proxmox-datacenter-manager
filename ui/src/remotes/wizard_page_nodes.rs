@@ -342,6 +342,12 @@ impl PdmWizardPageNodes {
                     .with_child(Container::new().with_child(tr!(
                         "Do you want to trust them by saving their fingerprint?"
                     )))
+                    .with_child(Container::new().with_child(tr!(
+                        "Before you press {0}, compare each fingerprint with the one shown under \
+                         'Certificates' on the node's own web interface, accessed through an \
+                         independently trusted channel.",
+                        tr!("Yes")
+                    )))
                     .with_child(
                         Column::new()
                             .max_height(400)

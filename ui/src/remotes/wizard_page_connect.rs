@@ -142,6 +142,12 @@ impl PdmWizardPageConnect {
                         .with_child(Container::new().with_child(tr!(
                             "Do you want to trust the certificate and save its fingerprint?"
                         )))
+                        .with_child(Container::new().with_child(tr!(
+                            "Before you press {0}, compare the fingerprint with the one shown \
+                             under 'Certificates' on the remote's own web interface, accessed \
+                             through an independently trusted channel.",
+                            tr!("Yes")
+                        )))
                         .with_child(certificate_grid(self.rows.clone(), certificate).class(FlexFit))
                         .with_child(
                             Row::new()
