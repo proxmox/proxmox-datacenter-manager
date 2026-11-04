@@ -130,9 +130,10 @@ fn status_region(operation: Option<&str>) -> Container {
         .with_optional_child(operation.map(ToString::to_string))
 }
 
-/// Reports a failed attempt. An expired deadline is reported as no response within the time limit,
-/// since the gateway timeout's own message only repeats what the countdown showed, and gets a retry
-/// button if `on_retry` is set. Any other error is shown verbatim, without a retry.
+/// Reports a failed attempt, with a retry button if `on_retry` is set. The pages stay locked after
+/// a failure, so this is the way to send the same input again, for example after a temporary
+/// network problem. An expired deadline is reported as no response within the time limit, since
+/// the gateway timeout's own message only repeats what the countdown showed.
 ///
 /// Pass `None` as `on_retry` when the current input is invalid and cannot be sent again.
 pub fn failure_notice(
@@ -140,16 +141,16 @@ pub fn failure_notice(
     endpoint: &str,
     on_retry: Option<Callback<()>>,
 ) -> Row {
-    if !is_gateway_timeout(error) {
-        return error_message(&crate::error_text(error));
-    }
-
-    let secs = REMOTE_ONBOARDING_TIMEOUT_SECS;
-    let notice = error_message(&tr!(
-        "No response from {0} within {n} second."
-            | "No response from {0} within {n} seconds." % secs,
-        endpoint
-    ));
+    let notice = if is_gateway_timeout(error) {
+        let secs = REMOTE_ONBOARDING_TIMEOUT_SECS;
+        error_message(&tr!(
+            "No response from {0} within {n} second."
+                | "No response from {0} within {n} seconds." % secs,
+            endpoint
+        ))
+    } else {
+        error_message(&crate::error_text(error))
+    };
     match on_retry {
         Some(on_retry) => notice.gap(2).with_child(retry_button(on_retry)),
         None => notice,
