@@ -1,16 +1,21 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Error};
+use pdm_api_types::folders::Folder;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::resource::{AsResourceView, ResourceView};
-use pdm_api_types::{AccessControlConfig, Authid, ConfigDigest, PRIV_RESOURCE_AUDIT};
+use pdm_api_types::{
+    AccessControlConfig, Authid, ConfigDigest, PRIV_ACCESS_MODIFY, PRIV_RESOURCE_AUDIT,
+};
+use pdm_config::folders::FolderTree;
 use proxmox_access_control::init::AccessControlConfig as _;
-use proxmox_router::RpcEnvironment;
+use proxmox_router::{RpcEnvironment, http_bail};
 use proxmox_section_config::typed::SectionConfigData;
 
 use crate::context::{PdmApplication, PlacementError, PlacementIndex};
 
 mod permissions;
+pub(crate) use permissions::LockedPlacement;
 pub use permissions::PlacementPermissions;
 
 pub(crate) fn auth_id(rpcenv: &dyn RpcEnvironment) -> Result<Authid, Error> {
@@ -33,6 +38,15 @@ impl Access {
     pub fn for_caller(auth_id: Authid, app: &PdmApplication) -> Result<Self, Error> {
         Ok(Self {
             permissions: PlacementPermissions::new(app)?,
+            auth_id,
+        })
+    }
+
+    /// Read the placement from the files instead of the shared cache, which can lag behind them,
+    /// for a caller that pairs the result with what it reads under a configuration lock.
+    pub(crate) fn loaded(auth_id: Authid, app: &PdmApplication) -> Result<Self, Error> {
+        Ok(Self {
+            permissions: PlacementPermissions::loaded(app)?,
             auth_id,
         })
     }
@@ -88,6 +102,31 @@ impl Access {
         AccessControlConfig.is_superuser(&self.auth_id)
     }
 
+    pub fn require_access_admin(&self) -> Result<(), Error> {
+        self.check(&["access", "acl"], PRIV_ACCESS_MODIFY)
+    }
+
+    /// Access administrators read every folder.
+    pub fn can_read_folder(&self, id: &str) -> bool {
+        self.privs(&["access", "acl"]) & PRIV_ACCESS_MODIFY != 0 || self.may_audit(&["folder", id])
+    }
+
+    /// The folder reference, unless the caller may not read that folder.
+    pub fn visible_folder(&self, folder: Option<String>) -> Option<String> {
+        folder.filter(|id| self.can_read_folder(id))
+    }
+
+    /// The folder, if the caller may read it. Refuses before revealing whether it exists.
+    pub fn require_folder(&self, id: &str) -> Result<&Folder, Error> {
+        if !self.can_read_folder(id) {
+            http_bail!(FORBIDDEN, "permission check failed");
+        }
+        let Some(folder) = self.folders()?.0.get(id) else {
+            http_bail!(NOT_FOUND, "no such folder '{id}'");
+        };
+        Ok(folder)
+    }
+
     pub fn placement(&self) -> Result<&PlacementIndex, PlacementError> {
         self.permissions.placement()
     }
@@ -100,6 +139,10 @@ impl Access {
 
     pub fn remotes(&self) -> Result<&SectionConfigData<Remote>, PlacementError> {
         Ok(&self.remote_config()?.0)
+    }
+
+    pub fn folders(&self) -> Result<&(FolderTree, ConfigDigest), PlacementError> {
+        self.placement()?.folders()
     }
 }
 

@@ -33,16 +33,6 @@ fn index(folders: Result<&str, &str>) -> PlacementIndex {
     PlacementIndex::new(Ok((remotes, ConfigDigest::from_slice([]))), folders)
 }
 
-/// The placement of a snapshot that read `index` already.
-fn loaded(index: PlacementIndex) -> Placement {
-    struct Defaults;
-    impl crate::context::ContextFactory for Defaults {}
-    use crate::context::ContextFactory as _;
-
-    let app = Defaults.make_pdm_application().unwrap();
-    Placement::Cached(app, OnceLock::from(Ok(Arc::new(index))))
-}
-
 const TREE: &str =
     "folder: eu\n\nfolder: eu/at\n\nfolder: eu/at/vienna\n\nfolder: west\n\nfolder: west/at\n";
 
@@ -50,7 +40,7 @@ fn permissions(raw: &str) -> PlacementPermissions {
     let _ = proxmox_access_control::init::init_access_config(&AccessControlConfig);
     PlacementPermissions {
         acl: Arc::new(AclTree::from_raw(raw).unwrap()),
-        placement: loaded(index(Ok(TREE))),
+        placement: Placement::Loaded(Box::new(index(Ok(TREE)))),
     }
 }
 
@@ -235,7 +225,7 @@ fn owner_and_token_limits_follow_the_same_folder_walk() {
 fn broken_placement_does_not_expand_fleet_or_root_token_grants() {
     let mut info = permissions("acl:1:/:user@pdm,root@pam!key:ResourceOperator");
     let user = "user@pdm".parse().unwrap();
-    info.placement = loaded(index(Err("invalid folders.cfg")));
+    info.placement = Placement::Loaded(Box::new(index(Err("invalid folders.cfg"))));
     assert_eq!(info.lookup_privs(&user, &["resource/unfiled"]), OPERATOR);
     assert_eq!(info.lookup_privs(&user, &["resource/site-1"]), 0);
     assert_eq!(
@@ -272,6 +262,8 @@ fn ordinary_namespaces_do_not_load_placement() {
     for path in ["system/status", "access/acl", "view/site", "resource", "/"] {
         assert_eq!(info.lookup_privs(&user, &[path]), OPERATOR);
     }
-    let Placement::Cached(_, index) = &info.placement;
+    let Placement::Cached(_, index) = &info.placement else {
+        unreachable!();
+    };
     assert!(index.get().is_none());
 }

@@ -1,14 +1,17 @@
+use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::Error;
 use proxmox_access_control::acl::{self, AclTree};
 use proxmox_access_control::init::AccessControlConfig as _;
+use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{UserInformation, http_err};
 
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::{AccessControlConfig, Authid, ConfigDigest, acl_path_components};
 use proxmox_section_config::typed::SectionConfigData;
 
+use super::Access;
 use crate::context::{Home, PdmApplication, PlacementError, PlacementIndex};
 
 #[cfg(test)]
@@ -29,11 +32,18 @@ enum Placement {
         PdmApplication,
         OnceLock<Result<Arc<PlacementIndex>, PlacementError>>,
     ),
+    /// Read from the files up front.
+    Loaded(Box<PlacementIndex>),
 }
 
 impl PlacementPermissions {
     pub fn new(app: &PdmApplication) -> Result<Arc<Self>, Error> {
         Self::with_placement(Placement::Cached(app.clone(), OnceLock::new()))
+    }
+
+    pub(super) fn loaded(app: &PdmApplication) -> Result<Arc<Self>, Error> {
+        let index = PlacementIndex::load(app.product_config(), app.remote_config());
+        Self::with_placement(Placement::Loaded(Box::new(index)))
     }
 
     fn with_placement(placement: Placement) -> Result<Arc<Self>, Error> {
@@ -49,6 +59,7 @@ impl PlacementPermissions {
                 .get_or_init(|| app.placement())
                 .as_deref()
                 .map_err(|err| *err),
+            Placement::Loaded(index) => Ok(index),
         }
     }
 
@@ -205,6 +216,52 @@ impl PlacementPermissions {
             (mask, Some(err)) if mask & required == 0 => Err(err.into()),
             (mask, _) => Ok(mask & required != 0),
         }
+    }
+}
+
+/// Serializes a validated folder reference with removal of its destination.
+///
+/// Dereferences to the caller's privileges, evaluated against the locked configuration.
+pub(crate) struct LockedPlacement {
+    access: Access,
+    _folders: ApiLockGuard,
+    _remotes: Option<ApiLockGuard>,
+}
+
+impl LockedPlacement {
+    /// Also lock the remote configuration, before the folders as the lock order requires.
+    pub fn with_remotes(app: &PdmApplication, caller: Authid) -> Result<Self, Error> {
+        let remotes = app.remote_config().lock()?;
+        Self::lock(app, caller, Some(remotes))
+    }
+
+    fn lock(
+        app: &PdmApplication,
+        caller: Authid,
+        remotes: Option<ApiLockGuard>,
+    ) -> Result<Self, Error> {
+        let folders = pdm_config::folders::lock_config(app.product_config())?;
+        Ok(Self {
+            access: Access::loaded(caller, app)?,
+            _folders: folders,
+            _remotes: remotes,
+        })
+    }
+
+    pub fn check_home_change(&self, destination: Option<&str>) -> Result<(), Error> {
+        self.require_access_admin()?;
+        if let Some(id) = destination {
+            self.require_folder(id)?;
+        }
+        Ok(())
+    }
+}
+
+impl Deref for LockedPlacement {
+    type Target = Access;
+
+    fn deref(&self) -> &Access {
+        &self.access
     }
 }
 

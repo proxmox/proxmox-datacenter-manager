@@ -171,6 +171,8 @@ impl Remote {
 pub enum DeletableRemoteProperty {
     /// Delete the web-url property.
     WebUrl,
+    /// Remove the remote from its folder.
+    Folder,
     /// Delete the disable property.
     Disable,
 }

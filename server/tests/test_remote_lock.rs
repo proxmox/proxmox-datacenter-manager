@@ -25,6 +25,8 @@ async fn update_respects_per_remote_lock() -> Result<(), Error> {
             },
             None,
             None,
+            &mut common::rpcenv(),
+            app.clone(),
         )
     };
     let token = |id: &str| config.read().unwrap().0.get(id).unwrap().token.clone();

@@ -8,6 +8,12 @@ The Proxmox Datacenter Manager configuration files are stored at
 ``remotes.cfg``
 ~~~~~~~~~~~~~~~
 
+The optional ``folder`` property files a remote in a folder by path. Changing
+or clearing it affects the permissions inherited by the remote and its guests.
+It requires ``Access.Modify`` on ``/access/acl`` in addition to the remote
+configuration privilege. The same applies when adding or removing a filed
+remote, even if it is disabled.
+
 
 Options
 ^^^^^^^

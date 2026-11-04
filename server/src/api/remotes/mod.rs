@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 use std::future::Future;
 
-use anyhow::{Context, Error, bail, format_err};
+use anyhow::{Error, bail, format_err};
 use pdm_config::remotes::RemoteConfig;
 
-use crate::acl::PlacementPermissions;
+use crate::acl::{Access, LockedPlacement, auth_id};
+use crate::context::PdmApplication;
 use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{
     HttpError, Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err,
@@ -32,8 +33,6 @@ use pve_api_types::ClusterOptionsTokenPolicy;
 
 use crate::metric_collection::trigger_remote_metric_collection;
 use crate::{connection, pbs_client, remote_error};
-
-use crate::acl::Access;
 
 use super::pve;
 use super::rrd_common;
@@ -285,26 +284,14 @@ impl IntoIterator for RemoteIterator {
 )]
 /// List all the remotes this instance is managing.
 pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
-
-    let (remotes, digest) = user_info.placement()?.remotes()?;
+    let access = Access::new(rpcenv, &crate::context::pdm_application())?;
+    let (remotes, digest) = access.remote_config()?;
     rpcenv["digest"] = digest.to_hex().into();
 
     Ok(remotes
         .into_iter()
-        .filter(|(name, _)| {
-            user_info.lookup_privs(&auth_id, &["resource", name]) & PRIV_RESOURCE_AUDIT != 0
-        })
-        .map(|(_, remote)| {
-            let mut remote = remote.clone();
-            // FIXME: proper type here?
-            remote.token = String::new(); // remove secret from api response
-            remote
-        })
+        .filter(|(name, _)| access.may_audit(&["resource", name]))
+        .map(|(_, remote)| visible_config(remote, &access))
         .collect())
 }
 
@@ -334,7 +321,12 @@ pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Erro
 ///
 /// Creating the token times out after 180 seconds. Waiting for the configuration lock and saving
 /// the new entry do not count toward this limit.
-pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Result<(), Error> {
+pub async fn add_remote(
+    mut entry: Remote,
+    create_token: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<(), Error> {
     if create_token.is_none() && !entry.authid.is_token() {
         param_bail!(
             "authid",
@@ -347,16 +339,10 @@ pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Resu
     // and only serialize mutations of this one remote for its duration.
     let _remote_lock = lock_remote_async(&entry.id).await?;
 
-    {
-        let _lock = pdm_config::remotes::lock_config()?;
-        let (remotes, _) = pdm_config::remotes::config()?;
-        if remotes.contains_key(&entry.id) {
-            bail!("entry {:?} already exists", entry.id);
-        }
-    }
-
+    let caller = auth_id(rpcenv)?;
     let created_token = match create_token {
         Some(token_name) => {
+            drop(lock_new_remote(&app, &entry, &caller)?);
             let endpoint = entry
                 .nodes
                 .first()
@@ -373,7 +359,7 @@ pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Resu
     let enabled = !entry.is_disabled();
     let detect_ceph = enabled && entry.ty == RemoteType::Pve;
 
-    if let Err(err) = insert_remote(entry.clone()) {
+    if let Err(err) = insert_remote(&app, &entry, &caller) {
         // The per-remote lock excludes concurrent adds, so only an out-of-band edit or a failed
         // save gets here, but the token created for this attempt must not be orphaned either way.
         if created_token {
@@ -418,17 +404,31 @@ async fn lock_remote_async(id: &str) -> Result<ApiLockGuard, Error> {
     tokio::task::spawn_blocking(move || pdm_config::remotes::lock_remote(&id)).await?
 }
 
-/// Insert a new remote, holding the global config lock only for the load and save.
-fn insert_remote(entry: Remote) -> Result<(), Error> {
-    let _lock = pdm_config::remotes::lock_config()?;
-    let (mut remotes, _) = pdm_config::remotes::config()?;
-
-    if remotes.contains_key(&entry.id) {
+fn lock_new_remote(
+    app: &PdmApplication,
+    entry: &Remote,
+    caller: &Authid,
+) -> Result<LockedPlacement, Error> {
+    let locked = LockedPlacement::with_remotes(app, caller.clone())?;
+    locked.check(&["resource"], PRIV_RESOURCE_MODIFY)?;
+    if entry.folder.is_some() {
+        locked.check_home_change(entry.folder.as_deref())?;
+    }
+    if locked.remotes()?.contains_key(&entry.id) {
         bail!("entry {:?} already exists", entry.id);
     }
+    Ok(locked)
+}
 
-    remotes.insert(entry.id.clone(), entry);
-    pdm_config::remotes::save_config(remotes)
+fn insert_remote(app: &PdmApplication, entry: &Remote, caller: &Authid) -> Result<(), Error> {
+    let locked = lock_new_remote(app, entry, caller)?;
+    let mut remotes = locked.remotes()?.clone();
+    remotes.insert(entry.id.clone(), entry.clone());
+    pdm_config::remotes::save_config(remotes)?;
+    if let Some(folder) = &entry.folder {
+        log::info!("{caller} filed new remote '{}' in '{folder}'", entry.id);
+    }
+    Ok(())
 }
 
 /// Token creation gets the onboarding deadline too. It cannot be retried blindly, so an expired
@@ -750,6 +750,8 @@ pub fn update_remote(
     updater: RemoteUpdater,
     delete: Option<Vec<DeletableRemoteProperty>>,
     digest: Option<ConfigDigest>,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     if let Some(authid) = &updater.authid {
         if !authid.is_token() {
@@ -758,17 +760,29 @@ pub fn update_remote(
     }
 
     let _remote_lock = pdm_config::remotes::lock_remote(&id)?;
-    let _lock = pdm_config::remotes::lock_config()?;
-    let (mut remotes, config_digest) = pdm_config::remotes::config()?;
+    let locked = LockedPlacement::with_remotes(&app, auth_id(rpcenv)?)?;
+    locked.check(&["resource", &id], PRIV_RESOURCE_MODIFY)?;
+    if updater.folder.is_some()
+        || delete
+            .iter()
+            .flatten()
+            .any(|prop| *prop == DeletableRemoteProperty::Folder)
+    {
+        locked.check_home_change(updater.folder.as_deref())?;
+    }
+    let (current, config_digest) = locked.remote_config()?;
     config_digest.detect_modification(digest.as_ref())?;
 
+    let mut remotes = current.clone();
     let entry = remotes
         .get_mut(&id)
         .ok_or_else(|| http_err!(NOT_FOUND, "no such remote {id:?}"))?;
 
+    let old = entry.folder.clone();
     if let Some(delete) = delete {
         for delete_prop in delete {
             match delete_prop {
+                DeletableRemoteProperty::Folder => entry.folder = None,
                 DeletableRemoteProperty::WebUrl => {
                     entry.web_url = None;
                 }
@@ -795,9 +809,19 @@ pub fn update_remote(
     if updater.disable.is_some() {
         entry.disable = updater.disable;
     }
-
+    if updater.folder.is_some() {
+        entry.folder = updater.folder;
+    }
+    let new = entry.folder.clone();
     pdm_config::remotes::save_config(remotes)?;
-
+    if old != new {
+        log::info!(
+            "{} moved remote '{id}' from '{}' to '{}'",
+            locked.auth_id(),
+            old.as_deref().unwrap_or("/"),
+            new.as_deref().unwrap_or("/")
+        );
+    }
     Ok(())
 }
 
@@ -859,33 +883,50 @@ pub async fn probe_remote_certificate(id: String, node: String) -> Result<TlsPro
     },
 )]
 /// Remove a remote that this instance is managing.
-pub async fn remove_remote(id: String, delete_token: bool) -> Result<(), Error> {
+pub async fn remove_remote(
+    id: String,
+    delete_token: bool,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<(), Error> {
     let _remote_lock = lock_remote_async(&id).await?;
+    let caller = auth_id(rpcenv)?;
+    let lock_for_removal = || -> Result<LockedPlacement, Error> {
+        let locked = LockedPlacement::with_remotes(&app, caller.clone())?;
+        locked.check(&["resource"], PRIV_RESOURCE_MODIFY)?;
+        if locked
+            .remotes()?
+            .get(&id)
+            .is_some_and(|r| r.folder.is_some())
+        {
+            locked.check_home_change(None)?;
+        }
+        Ok(locked)
+    };
 
     if delete_token {
         let remote = {
-            let _lock = pdm_config::remotes::lock_config()?;
-            let (remotes, _) = pdm_config::remotes::config()?;
-            remotes
-                .get(&id)
-                .ok_or_else(|| http_err!(NOT_FOUND, "no such remote {id:?}"))?
-                .clone()
+            let locked = lock_for_removal()?;
+            get_remote(locked.remotes()?, &id)?.clone()
         };
 
         delete_remote_token(&remote).await?;
     }
 
     let removed = {
-        let _lock = pdm_config::remotes::lock_config()?;
-        let (mut remotes, _) = pdm_config::remotes::config()?;
-        let removed = remotes.remove(&id).is_some();
-        if removed {
+        let locked = lock_for_removal()?;
+        let mut remotes = locked.remotes()?.clone();
+        let removed = remotes.remove(&id);
+        if let Some(remote) = &removed {
             // Remove the permissions before the ID is free again, so that a failure keeps the
             // remote for a retry instead of passing them on to a new remote with the same ID.
             crate::acl::remove_acl_subtree(&format!("/resource/{id}"))?;
             pdm_config::remotes::save_config(remotes)?;
+            if let Some(folder) = &remote.folder {
+                log::info!("{caller} removed remote '{id}' from '{folder}'");
+            }
         }
-        removed
+        removed.is_some()
     };
 
     if !removed {
@@ -964,12 +1005,23 @@ pub async fn version(id: String) -> Result<pve_api_types::VersionResponse, Error
     },
 )]
 /// Get the Remote Configuration
-pub fn remote_config(id: String) -> Result<Remote, Error> {
-    let (remotes, _) = pdm_config::remotes::config()?;
-    let mut remote = get_remote(&remotes, &id)?.clone();
-    // FIXME: proper type here?
-    remote.token = String::new(); // mask token in response
-    Ok(remote.clone())
+pub fn remote_config(
+    id: String,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<Remote, Error> {
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["resource", &id])?;
+    let (remotes, digest) = access.remote_config()?;
+    rpcenv["digest"] = digest.to_hex().into();
+    Ok(visible_config(get_remote(remotes, &id)?, &access))
+}
+
+fn visible_config(remote: &Remote, access: &Access) -> Remote {
+    let mut remote = remote.clone();
+    remote.token.clear();
+    remote.folder = access.visible_folder(remote.folder);
+    remote
 }
 
 impl DataPoint for RemoteDatapoint {
@@ -1083,11 +1135,17 @@ pbs: pbs-offsite
 
     #[tokio::test]
     async fn user_authid_needs_token_creation() {
+        struct Defaults;
+        impl crate::context::ContextFactory for Defaults {}
+        use crate::context::ContextFactory as _;
+        let app = Defaults.make_pdm_application().unwrap();
+
         let mut entry = parse_config(TEST_CONFIG).get("pve-prod").unwrap().clone();
         entry.id = "pve-new".to_string();
         entry.authid = "admin@test".parse().unwrap();
 
-        let error = add_remote(entry, None)
+        let mut env = proxmox_router::cli::CliEnvironment::new();
+        let error = add_remote(entry, None, &mut env, app.clone())
             .await
             .expect_err("a user without token creation was accepted");
         assert!(
@@ -1100,7 +1158,7 @@ pbs: pbs-offsite
             authid: Some("admin@test".parse().unwrap()),
             ..Default::default()
         };
-        let error = update_remote("pve-prod".to_string(), updater, None, None)
+        let error = update_remote("pve-prod".to_string(), updater, None, None, &mut env, app)
             .expect_err("a user was accepted as API token");
         assert!(
             error
