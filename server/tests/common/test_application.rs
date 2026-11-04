@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,6 +89,7 @@ pub struct TestApplication {
     pve_remotes: HashMap<String, PveTestRemoteWithClientMaker>,
     remote_config_reads: Arc<AtomicUsize>,
     base_dir: Arc<tempfile::TempDir>,
+    remotes_cfg: PathBuf,
 }
 
 impl Default for TestApplication {
@@ -107,6 +109,7 @@ impl TestApplication {
         Self {
             pve_remotes: HashMap::new(),
             remote_config_reads: Arc::default(),
+            remotes_cfg: base_dir.path().join("config/remotes.cfg"),
             base_dir,
         }
     }
@@ -218,8 +221,22 @@ impl ContextFactory for TestApplication {
 }
 
 impl RemoteConfig for TestApplication {
+    fn config_path(&self) -> Option<&Path> {
+        Some(&self.remotes_cfg)
+    }
+
     fn read(&self) -> Result<(SectionConfigData<Remote>, ConfigDigest), anyhow::Error> {
         self.remote_config_reads.fetch_add(1, Ordering::Relaxed);
+        match std::fs::read_to_string(&self.remotes_cfg) {
+            Ok(raw) => {
+                return Ok((
+                    Remote::parse_section_config("remotes.cfg", &raw)?,
+                    ConfigDigest::from_slice(raw),
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            Err(err) => return Err(err.into()),
+        }
         let mut sections = SectionConfigData::default();
 
         for pve_remote in self.pve_remotes.values() {
@@ -239,15 +256,33 @@ impl RemoteConfig for TestApplication {
         unimplemented!()
     }
 
-    fn lock(&self) -> Result<proxmox_product_config::ApiLockGuard, anyhow::Error> {
-        unimplemented!()
+    fn lock(&self) -> Result<proxmox_product_config::ApiLockGuard, Error> {
+        open_api_lockfile(
+            self.base_dir.path().join("config/.remotes.lock"),
+            Some(Duration::from_millis(250)),
+            true,
+        )
     }
 
-    fn write(
-        &self,
-        _remotes: proxmox_section_config::typed::SectionConfigData<pdm_api_types::remotes::Remote>,
-    ) -> Result<(), anyhow::Error> {
-        unimplemented!()
+    fn lock_remote(&self, id: &str) -> Result<proxmox_product_config::ApiLockGuard, Error> {
+        open_api_lockfile(
+            self.base_dir
+                .path()
+                .join(format!("config/.remote-{id}.lock")),
+            Some(Duration::from_millis(250)),
+            true,
+        )
+    }
+
+    fn write(&self, remotes: SectionConfigData<Remote>) -> Result<(), Error> {
+        let raw = Remote::write_section_config("remotes.cfg", &remotes)?;
+        proxmox_sys::fs::replace_file(
+            &self.remotes_cfg,
+            raw.as_bytes(),
+            Default::default(),
+            false,
+        )?;
+        Ok(())
     }
 }
 
@@ -277,8 +312,8 @@ impl ClientFactory for TestApplication {
         bail!("not implemented")
     }
 
-    async fn make_pve_client_and_login(&self, _remote: &Remote) -> Result<Arc<PveClient>, Error> {
-        bail!("not implemented")
+    async fn make_pve_client_and_login(&self, remote: &Remote) -> Result<Arc<PveClient>, Error> {
+        self.make_pve_client(remote)
     }
 
     async fn make_pbs_client_and_login(

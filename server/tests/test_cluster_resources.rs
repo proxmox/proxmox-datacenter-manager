@@ -1,8 +1,10 @@
 use anyhow::Error;
 use http::{Method, StatusCode};
+use proxmox_section_config::typed::ApiSectionDataEntry;
 use pve_api_types::{ClusterResource, ClusterResourceKind};
 use serde_json::{Value, json};
 
+use pdm_api_types::remotes::Remote;
 use server::acl::PlacementPermissions;
 use server::context::PdmApplication;
 
@@ -43,6 +45,15 @@ async fn list(app: &PdmApplication, user: &str) -> Result<Value, Error> {
     .await
 }
 
+/// Write a new revision of the remote configuration, which the next request reads instead of the
+/// cached placement.
+fn new_revision(app: &PdmApplication) -> Result<(), Error> {
+    app.remote_config().write(Remote::parse_section_config(
+        "remotes.cfg",
+        "pve: site\n\tauthid root@pam!pdm\n\tnodes 192.0.2.1\n\ttoken -\n",
+    )?)
+}
+
 #[tokio::test]
 async fn child_audit_lists_its_rows_from_one_config_read() -> Result<(), Error> {
     let test = setup()?;
@@ -58,6 +69,7 @@ async fn child_audit_lists_its_rows_from_one_config_read() -> Result<(), Error> 
             &info
         ));
         state.set("queried", &false);
+        new_revision(app)?;
         let reads = test.factory.remote_config_reads();
         let result = list(app, user).await;
         assert_eq!(test.factory.remote_config_reads() - reads, 1, "{user}");
@@ -70,6 +82,18 @@ async fn child_audit_lists_its_rows_from_one_config_read() -> Result<(), Error> 
             assert_eq!(rows[0]["vmid"], 100);
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unchanged_configuration_is_read_from_the_placement_cache() -> Result<(), Error> {
+    let test = setup()?;
+    let app = &test.app;
+    new_revision(app)?;
+    let rows = list(app, "remote@pdm").await?;
+    let reads = test.factory.remote_config_reads();
+    assert_eq!(list(app, "remote@pdm").await?, rows);
+    assert_eq!(test.factory.remote_config_reads(), reads);
     Ok(())
 }
 

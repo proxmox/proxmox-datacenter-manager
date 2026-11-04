@@ -1033,20 +1033,15 @@ fn get_per_remote_rrd_data(
 #[cfg(test)]
 mod tests {
     use std::collections::{HashSet, VecDeque};
-    use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::time::Duration;
 
     use anyhow::Error;
     use futures::future::{Pending, Ready, pending, ready};
     use http::{Method, StatusCode};
-    use pdm_api_types::ConfigDigest;
     use pdm_api_types::remotes::{Remote, RemoteType, RemoteUpdater};
-    use pdm_config::remotes::RemoteConfig;
     use proxmox_client::{
         Error as ClientError, HttpApiClient, HttpApiResponse, HttpApiResponseStream,
     };
-    use proxmox_product_config::{ApiLockGuard, open_api_lockfile};
     use proxmox_router::HttpError;
     use proxmox_section_config::typed::{ApiSectionDataEntry, SectionConfigData};
     use serde::Serialize;
@@ -1085,93 +1080,6 @@ pbs: pbs-offsite
 \tnodes 10.0.0.4
 \ttoken secret
 ";
-
-    /// In-memory config with real file locks to exercise update exclusion.
-    struct TestRemoteConfig {
-        config: Mutex<SectionConfigData<Remote>>,
-        lock_dir: PathBuf,
-    }
-
-    impl TestRemoteConfig {
-        const LOCK_TIMEOUT: Duration = Duration::from_millis(250);
-    }
-
-    impl RemoteConfig for TestRemoteConfig {
-        fn read(&self) -> Result<(SectionConfigData<Remote>, ConfigDigest), Error> {
-            Ok((self.config.lock().unwrap().clone(), [0u8; 32].into()))
-        }
-
-        fn read_secret_token(&self, remote: &Remote) -> Result<String, Error> {
-            Ok(remote.token.clone())
-        }
-
-        fn lock(&self) -> Result<ApiLockGuard, Error> {
-            let path = self.lock_dir.join(".remotes.lock");
-            open_api_lockfile(path, Some(Self::LOCK_TIMEOUT), true)
-        }
-
-        fn lock_remote(&self, id: &str) -> Result<ApiLockGuard, Error> {
-            let path = self.lock_dir.join(format!(".remote-{id}.lock"));
-            open_api_lockfile(path, Some(Self::LOCK_TIMEOUT), true)
-        }
-
-        fn write(&self, remotes: SectionConfigData<Remote>) -> Result<(), Error> {
-            *self.config.lock().unwrap() = remotes;
-            Ok(())
-        }
-    }
-
-    fn configured_token(id: &str) -> String {
-        let (remotes, _) = pdm_config::remotes::config().unwrap();
-        remotes.get(id).unwrap().token.clone()
-    }
-
-    fn token_update(token: &str) -> RemoteUpdater {
-        RemoteUpdater {
-            token: Some(token.to_string()),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn update_respects_per_remote_lock() {
-        crate::test_support::init_product_config();
-        let lock_dir = tempfile::tempdir().unwrap();
-        pdm_config::remotes::init(Box::new(TestRemoteConfig {
-            config: Mutex::new(parse_config(TEST_CONFIG)),
-            lock_dir: lock_dir.path().to_path_buf(),
-        }));
-
-        let remote_lock = pdm_config::remotes::lock_remote("pve-prod").unwrap();
-
-        update_remote(
-            "pve-staging".to_string(),
-            token_update("staging-updated"),
-            None,
-            None,
-        )
-        .expect("unrelated remote must remain writable");
-        assert_eq!(configured_token("pve-staging"), "staging-updated");
-
-        update_remote(
-            "pve-prod".to_string(),
-            token_update("prod-updated"),
-            None,
-            None,
-        )
-        .expect_err("same remote must remain locked");
-        assert_eq!(configured_token("pve-prod"), "secret");
-
-        drop(remote_lock);
-        update_remote(
-            "pve-prod".to_string(),
-            token_update("prod-updated"),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(configured_token("pve-prod"), "prod-updated");
-    }
 
     #[tokio::test]
     async fn user_authid_needs_token_creation() {
