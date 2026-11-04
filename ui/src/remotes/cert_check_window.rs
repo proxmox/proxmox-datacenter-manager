@@ -465,6 +465,9 @@ impl Component for PdmRemoteCertCheck {
             }
             Msg::RecheckAll => {
                 self.apply_error = None;
+                // a staged fingerprint is the one of the certificate probed before, which the
+                // recheck can replace
+                self.staged.clear();
                 let hosts: Vec<String> = ctx
                     .props()
                     .remote
