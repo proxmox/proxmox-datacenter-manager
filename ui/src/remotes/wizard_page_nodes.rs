@@ -11,6 +11,7 @@ use serde_json::Value;
 use yew::virtual_dom::{VComp, VNode};
 
 use pwt::css::{FlexFit, FontStyle, JustifyContent, Overflow};
+use pwt::widget::form::FormContextObserver;
 use pwt::widget::{Button, Column, Container, Dialog, Row, error_message};
 use pwt::{AsyncAbortGuard, prelude::*};
 use pwt_macros::builder;
@@ -101,9 +102,11 @@ pub enum Msg {
     Cancel,
     Retry,
     Tick,
+    FormChange,
 }
 
 pub struct PdmWizardPageNodes {
+    _form_observer: FormContextObserver,
     endpoint_checks: Vec<EndpointCheck>,
     scan_guard: Option<AsyncAbortGuard>,
     scan_id: usize,
@@ -152,6 +155,15 @@ fn endpoint_nodes_match(checks: &[EndpointCheck], nodes: &[NodeUrl]) -> bool {
             .iter()
             .zip(nodes)
             .all(|(check, node)| check.node == *node)
+}
+
+/// Returns whether checking the current endpoints failed for any of them. After a change of the
+/// endpoints, the results of the old ones do not count.
+fn endpoint_checks_failed(checks: &[EndpointCheck], nodes: &[NodeUrl]) -> bool {
+    endpoint_nodes_match(checks, nodes)
+        && checks
+            .iter()
+            .any(|check| check.result.as_ref().is_some_and(Result::is_err))
 }
 
 fn endpoint_check_decision(checks: &[EndpointCheck], nodes: &[NodeUrl]) -> EndpointCheckDecision {
@@ -266,6 +278,17 @@ fn prepare_endpoint_checks(
 }
 
 impl PdmWizardPageNodes {
+    /// Locks the page while it checks the endpoints and after a check of the current ones failed,
+    /// as the other pages do after a failure, so that the wizard does not move on before all of
+    /// them could be checked; "Retry" checks them again, a change of the endpoints unlocks it.
+    fn update_page_lock(&self, ctx: &Context<Self>) {
+        let info = &ctx.props().info;
+        let form = info.form_ctx.read();
+        let failed = parse_endpoint_nodes(form.get_field_value("nodes"))
+            .is_some_and(|nodes| endpoint_checks_failed(&self.endpoint_checks, &nodes));
+        info.page_lock(self.loading || !form.is_valid() || failed);
+    }
+
     fn abort_scan(&mut self) {
         self.scan_guard = None;
         self.attempt = None;
@@ -392,15 +415,21 @@ impl Component for PdmWizardPageNodes {
     type Message = Msg;
     type Properties = WizardPageNodes;
 
-    fn create(_ctx: &Context<Self>) -> Self {
-        _ctx.props().info.on_next({
-            let link = _ctx.link().clone();
+    fn create(ctx: &Context<Self>) -> Self {
+        let _form_observer = ctx
+            .props()
+            .info
+            .form_ctx
+            .add_listener(ctx.link().callback(|_| Msg::FormChange));
+        ctx.props().info.on_next({
+            let link = ctx.link().clone();
             move |_| {
                 link.send_message(Msg::Scan);
                 false
             }
         });
         Self {
+            _form_observer,
             endpoint_checks: Vec::new(),
             scan_guard: None,
             scan_id: 0,
@@ -445,7 +474,7 @@ impl Component for PdmWizardPageNodes {
                 self.scan_guard = None;
                 self.attempt = None;
                 self.loading = false;
-                props.info.page_lock(!props.info.form_ctx.read().is_valid());
+                self.update_page_lock(ctx);
 
                 if all_endpoint_checks_are_trusted(&self.endpoint_checks) {
                     props.info.go_to_next_page();
@@ -461,7 +490,7 @@ impl Component for PdmWizardPageNodes {
 
                 self.abort_scan();
                 expire_unfinished_endpoint_checks(&mut self.endpoint_checks, &endpoint_indices);
-                props.info.page_lock(!props.info.form_ctx.read().is_valid());
+                self.update_page_lock(ctx);
 
                 if all_endpoint_checks_are_trusted(&self.endpoint_checks) {
                     props.info.go_to_next_page();
@@ -469,8 +498,9 @@ impl Component for PdmWizardPageNodes {
             }
             Msg::Cancel => {
                 self.abort_scan();
-                props.info.page_lock(!props.info.form_ctx.read().is_valid());
+                self.update_page_lock(ctx);
             }
+            Msg::FormChange => self.update_page_lock(ctx),
             Msg::Retry => {
                 let nodes = props.info.form_ctx.read().get_field_value("nodes");
                 let Some(nodes) = parse_endpoint_nodes(nodes) else {
@@ -540,9 +570,7 @@ impl Component for PdmWizardPageNodes {
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         if old_props.info.visible && !ctx.props().info.visible && self.loading {
             self.abort_scan();
-            ctx.props()
-                .info
-                .page_lock(!ctx.props().info.form_ctx.read().is_valid());
+            self.update_page_lock(ctx);
         }
         true
     }
@@ -557,6 +585,9 @@ impl Component for PdmWizardPageNodes {
 
         let mut errors = Vec::new();
         let mut certificates = Vec::new();
+        let nodes_value = ctx.props().info.form_ctx.read().get_field_value("nodes");
+        let failed = parse_endpoint_nodes(nodes_value)
+            .is_some_and(|nodes| endpoint_checks_failed(&self.endpoint_checks, &nodes));
 
         for check in &self.endpoint_checks {
             match &check.result {
@@ -564,6 +595,8 @@ impl Component for PdmWizardPageNodes {
                     certificates.push((&check.node.hostname, cert));
                 }
                 Some(Ok(_)) | None => {}
+                // as for the page lock, the errors no longer count once the endpoints changed
+                Some(Err(_)) if !failed => {}
                 Some(Err(err)) => {
                     // The shared deadline also expires endpoints still waiting in the queue, so do
                     // not claim that each one was waited on for the whole limit.
@@ -739,6 +772,19 @@ mod tests {
             Some(Ok(TlsProbeOutcome::UntrustedCertificate(_)))
         ));
         assert!(checks[2].result.is_none());
+    }
+
+    #[test]
+    fn only_failed_checks_of_the_current_endpoints_lock_the_page() {
+        let nodes = vec![endpoint("node-a").node, endpoint("node-b").node];
+        let mut checks = vec![endpoint("node-a"), endpoint("node-b")];
+        checks[0].result = Some(Ok(TlsProbeOutcome::TrustedCertificate));
+        assert!(!endpoint_checks_failed(&checks, &nodes));
+
+        checks[1].result = Some(Err(endpoint_deadline_error()));
+        assert!(endpoint_checks_failed(&checks, &nodes));
+        // a changed list of endpoints is checked anew with "Next"
+        assert!(!endpoint_checks_failed(&checks, &[endpoint("node-a").node]));
     }
 
     #[test]
