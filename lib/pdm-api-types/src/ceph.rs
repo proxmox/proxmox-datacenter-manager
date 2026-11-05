@@ -25,7 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use proxmox_schema::{Schema, StringSchema, Updater, api};
+use proxmox_schema::{IntegerSchema, Schema, StringSchema, Updater, api};
 
 use crate::{Authid, PROXMOX_SAFE_ID_FORMAT};
 
@@ -52,6 +52,9 @@ pub const CEPH_MEMBER_ID_SCHEMA: Schema = StringSchema::new("Ceph cluster member
     .min_length(8)
     .max_length(80)
     .schema();
+
+/// The ID of a Ceph OSD, as in its name `osd.<id>`.
+pub const CEPH_OSD_ID_SCHEMA: Schema = IntegerSchema::new("The ID of the OSD.").minimum(0).schema();
 
 /// Human-readable display name for a Ceph cluster.
 pub const CEPH_CLUSTER_DISPLAY_NAME_SCHEMA: Schema =

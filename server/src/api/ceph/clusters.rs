@@ -16,8 +16,8 @@ use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::ceph::{
-    CEPH_CLUSTER_ID_SCHEMA, CephClusterListEntry, CephClusterMember, CephClusterStatus, CephMember,
-    CephMemberKind,
+    CEPH_CLUSTER_ID_SCHEMA, CEPH_OSD_ID_SCHEMA, CephClusterListEntry, CephClusterMember,
+    CephClusterStatus, CephMember, CephMemberKind,
 };
 use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid, VIEW_ID_SCHEMA};
 
@@ -58,13 +58,17 @@ async fn connect(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Er
 }
 
 /// Check that the caller may change the whole cluster and connect through one of its PVE members
-/// that still serves it.
-async fn connect_for_change(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Error> {
+/// that still serves it, with its node online if the change goes to that node.
+async fn connect_for_change(
+    auth_id: &Authid,
+    cluster: &str,
+    node_bound: bool,
+) -> Result<CephMemberClient, Error> {
     let (cluster, members) = {
         let (config, _) = pdm_config::ceph::config()?;
         registry::lookup_cluster_for_change(auth_id, &config, cluster, PRIV_SYS_MODIFY)?
     };
-    dispatch::connect_for_change(&cluster, &members).await
+    dispatch::connect_for_change(&cluster, &members, node_bound).await
 }
 
 #[api(
@@ -402,7 +406,7 @@ pub async fn set_flags(
         http_bail!(BAD_REQUEST, "no flag to set or clear");
     }
     let auth_id = auth_id(rpcenv)?;
-    let conn = connect_for_change(&auth_id, &cluster).await?;
+    let conn = connect_for_change(&auth_id, &cluster, false).await?;
     let remote = conn
         .member
         .remote
@@ -415,6 +419,78 @@ pub async fn set_flags(
         )
     })?;
     crate::api::pve::new_remote_upid(remote, upid).await
+}
+
+/// Mark an OSD in or out through a member of the cluster. Ceph runs these on the monitors, so any
+/// member node that is online works, also when the node of the OSD is down.
+async fn set_osd_in(
+    cluster: &str,
+    osdid: i64,
+    mark_in: bool,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<(), Error> {
+    let auth_id = auth_id(rpcenv)?;
+    let conn = connect_for_change(&auth_id, cluster, true).await?;
+    let node = conn
+        .member
+        .node
+        .as_deref()
+        .context("pve ceph member has no node")?;
+    let (result, state) = if mark_in {
+        (conn.client.ceph_osd_in(node, osdid).await, "in")
+    } else {
+        (conn.client.ceph_osd_out(node, osdid).await, "out")
+    };
+    result.map_err(|err| {
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to mark osd.{osdid} {state}"),
+            &Error::from(err),
+        )
+    })
+}
+
+#[api(
+    input: {
+        properties: {
+            cluster: { schema: CEPH_CLUSTER_ID_SCHEMA },
+            osdid: { schema: CEPH_OSD_ID_SCHEMA },
+        },
+    },
+    access: {
+        description: "Requires System.Modify on the remotes of all Proxmox VE members of the \
+            cluster.",
+        permission: &Permission::Anybody,
+    },
+)]
+/// Mark an OSD in, so that Ceph places data on it again.
+pub async fn osd_in(
+    cluster: String,
+    osdid: i64,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<(), Error> {
+    set_osd_in(&cluster, osdid, true, rpcenv).await
+}
+
+#[api(
+    input: {
+        properties: {
+            cluster: { schema: CEPH_CLUSTER_ID_SCHEMA },
+            osdid: { schema: CEPH_OSD_ID_SCHEMA },
+        },
+    },
+    access: {
+        description: "Requires System.Modify on the remotes of all Proxmox VE members of the \
+            cluster.",
+        permission: &Permission::Anybody,
+    },
+)]
+/// Mark an OSD out, so that Ceph moves its data to other OSDs.
+pub async fn osd_out(
+    cluster: String,
+    osdid: i64,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<(), Error> {
+    set_osd_in(&cluster, osdid, false, rpcenv).await
 }
 
 #[api(
@@ -606,6 +682,19 @@ pub async fn get_osd_tree(
 }
 
 #[sortable]
+const OSD_SUBDIRS: SubdirMap = &sorted!([
+    ("in", &Router::new().post(&API_METHOD_OSD_IN)),
+    ("out", &Router::new().post(&API_METHOD_OSD_OUT)),
+]);
+
+const OSD_ROUTER: Router = Router::new().match_all(
+    "osdid",
+    &Router::new()
+        .get(&list_subdirs_api_method!(OSD_SUBDIRS))
+        .subdirs(OSD_SUBDIRS),
+);
+
+#[sortable]
 const CLUSTER_SUBDIRS: SubdirMap = &sorted!([
     (
         "flags",
@@ -617,6 +706,7 @@ const CLUSTER_SUBDIRS: SubdirMap = &sorted!([
     ("mds", &Router::new().get(&API_METHOD_LIST_MDS)),
     ("mgr", &Router::new().get(&API_METHOD_LIST_MGR)),
     ("mon", &Router::new().get(&API_METHOD_LIST_MON)),
+    ("osd", &OSD_ROUTER),
     ("osd-tree", &Router::new().get(&API_METHOD_GET_OSD_TREE)),
     ("pools", &Router::new().get(&API_METHOD_LIST_POOLS)),
     ("status", &Router::new().get(&API_METHOD_GET_STATUS)),
