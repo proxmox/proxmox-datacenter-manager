@@ -318,6 +318,13 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
                     _ => {}
                 }
             }
+            "folder" => {
+                // Only the canonical spelling, so that an entry names exactly one folder.
+                if let Some(folder) = path.strip_prefix("/folder/") {
+                    crate::folders::FOLDER_PATH_SCHEMA.parse_simple_value(folder)?;
+                    return Ok(());
+                }
+            }
             "view" => {
                 // `/view` and `/view/{view-id}`
                 if components_len <= 2 {
@@ -355,5 +362,29 @@ mod tests {
             privs(&["resource", "two", "guest", "100"]),
             ROLE_ADMINISTRATOR
         );
+    }
+
+    #[test]
+    fn folder_acl_paths_name_one_folder() {
+        use proxmox_access_control::init::AccessControlConfig as _;
+
+        let check = |path| AccessControlConfig.check_acl_path(path);
+        for path in [
+            "/folder/vienna",
+            "/folder/vienna/test",
+            "/folder/europe/austria/vienna",
+        ] {
+            assert!(check(path).is_ok(), "{path}");
+        }
+        for path in [
+            "/folder",
+            "/folder/",
+            "/folder//vienna",
+            "/folder/vienna/",
+            "//folder/vienna",
+            "/folder/a/b/c/d",
+        ] {
+            assert!(check(path).is_err(), "{path}");
+        }
     }
 }

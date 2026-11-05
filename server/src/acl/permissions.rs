@@ -224,11 +224,15 @@ impl PlacementPermissions {
 /// Dereferences to the caller's privileges, evaluated against the locked configuration.
 pub(crate) struct LockedPlacement {
     access: Access,
-    _folders: ApiLockGuard,
+    folders: ApiLockGuard,
     _remotes: Option<ApiLockGuard>,
 }
 
 impl LockedPlacement {
+    pub fn new(app: &PdmApplication, caller: Authid) -> Result<Self, Error> {
+        Self::lock(app, caller, None)
+    }
+
     /// Also lock the remote configuration, before the folders as the lock order requires.
     pub fn with_remotes(app: &PdmApplication, caller: Authid) -> Result<Self, Error> {
         let remotes = app.remote_config().lock()?;
@@ -243,15 +247,19 @@ impl LockedPlacement {
         let folders = pdm_config::folders::lock_config(app.product_config())?;
         Ok(Self {
             access: Access::loaded(caller, app)?,
-            _folders: folders,
+            folders,
             _remotes: remotes,
         })
     }
 
+    pub fn into_guard(self) -> ApiLockGuard {
+        self.folders
+    }
+
     pub fn check_home_change(&self, destination: Option<&str>) -> Result<(), Error> {
         self.require_access_admin()?;
-        if let Some(id) = destination {
-            self.require_folder(id)?;
+        if let Some(folder) = destination {
+            self.require_folder(folder)?;
         }
         Ok(())
     }

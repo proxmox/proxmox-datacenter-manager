@@ -102,27 +102,31 @@ impl Access {
         AccessControlConfig.is_superuser(&self.auth_id)
     }
 
+    pub fn is_access_admin(&self) -> bool {
+        self.privs(&["access", "acl"]) & PRIV_ACCESS_MODIFY != 0
+    }
+
     pub fn require_access_admin(&self) -> Result<(), Error> {
         self.check(&["access", "acl"], PRIV_ACCESS_MODIFY)
     }
 
     /// Access administrators read every folder.
-    pub fn can_read_folder(&self, id: &str) -> bool {
-        self.privs(&["access", "acl"]) & PRIV_ACCESS_MODIFY != 0 || self.may_audit(&["folder", id])
+    pub fn can_read_folder(&self, path: &str) -> bool {
+        self.is_access_admin() || self.may_audit(&["folder", path])
     }
 
     /// The folder reference, unless the caller may not read that folder.
     pub fn visible_folder(&self, folder: Option<String>) -> Option<String> {
-        folder.filter(|id| self.can_read_folder(id))
+        folder.filter(|path| self.can_read_folder(path))
     }
 
     /// The folder, if the caller may read it. Refuses before revealing whether it exists.
-    pub fn require_folder(&self, id: &str) -> Result<&Folder, Error> {
-        if !self.can_read_folder(id) {
+    pub fn require_folder(&self, path: &str) -> Result<&Folder, Error> {
+        if !self.can_read_folder(path) {
             http_bail!(FORBIDDEN, "permission check failed");
         }
-        let Some(folder) = self.folders()?.0.get(id) else {
-            http_bail!(NOT_FOUND, "no such folder '{id}'");
+        let Some(folder) = self.folders()?.0.get(path) else {
+            http_bail!(NOT_FOUND, "no such folder '{path}'");
         };
         Ok(folder)
     }
@@ -147,7 +151,31 @@ impl Access {
 }
 
 pub fn init(path: impl AsRef<std::path::Path>) -> Result<(), Error> {
-    proxmox_access_control::init::init(&pdm_api_types::AccessControlConfig, path)
+    proxmox_access_control::init::init_with_acl_write_guard(
+        &pdm_api_types::AccessControlConfig,
+        path,
+        guard_folder_acl,
+    )
+}
+
+fn guard_folder_acl(
+    update: &proxmox_access_control::init::AclUpdate<'_>,
+) -> Result<Option<Box<dyn std::any::Any + Send>>, Error> {
+    let parts = proxmox_access_control::acl::split_acl_path(update.path);
+    if parts.first() != Some(&"folder") {
+        return Ok(None);
+    }
+    let app = crate::context::pdm_application();
+    let guard = if update.delete {
+        // Historical paths need not name a current folder, or even be valid for a new grant.
+        pdm_config::folders::lock_config(app.product_config())?
+    } else {
+        pdm_api_types::AccessControlConfig.check_acl_path(update.path)?;
+        let locked = LockedPlacement::new(&app, update.caller.clone())?;
+        locked.require_folder(&parts[1..].join("/"))?;
+        locked.into_guard()
+    };
+    Ok(Some(Box::new(guard)))
 }
 
 /// Remove all ACL entries on `path` and on the paths below it.

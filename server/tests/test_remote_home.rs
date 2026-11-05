@@ -184,6 +184,7 @@ async fn non_admins_cannot_move_or_remove_a_filed_remote() -> Result<(), Error> 
             Default::default(),
             Some(vec![DeletableRemoteProperty::Folder]),
             Some(digest.clone()),
+            None,
             env,
             app.clone()
         ),
@@ -196,6 +197,7 @@ async fn non_admins_cannot_move_or_remove_a_filed_remote() -> Result<(), Error> 
                 folder: Some("missing".into()),
                 ..Default::default()
             },
+            None,
             None,
             None,
             env,
@@ -225,6 +227,7 @@ async fn access_admins_can_unfile_a_remote() -> Result<(), Error> {
         Default::default(),
         Some(vec![DeletableRemoteProperty::Folder]),
         Some(digest),
+        None,
         &mut common::rpcenv_as(MANAGER, app),
         app.clone(),
     )?;
@@ -251,12 +254,39 @@ async fn access_admins_move_a_remote_into_a_nested_folder() -> Result<(), Error>
     )?;
     filed_remote(app)?;
     set_admin(true);
-    let updater = RemoteUpdater {
+    let updater = || RemoteUpdater {
         folder: Some("other/test".into()),
         ..Default::default()
     };
     let env = &mut common::rpcenv_as(MANAGER, app);
-    update_remote("onboard".into(), updater, None, None, env, app.clone())?;
+    // a move reviewed before a grant on the destination changed is refused
+    let (_, reviewed) = proxmox_access_control::acl::config()?;
+    common::set_acl(&format!(
+        "{RESOURCE_ADMIN}\nacl:0:/access/acl:{MANAGER}:Administrator\n\
+         acl:1:/folder/other:auditor@pdm:ResourceAuditor"
+    ))?;
+    common::assert_http_error!(
+        update_remote(
+            "onboard".into(),
+            updater(),
+            None,
+            None,
+            Some(reviewed),
+            env,
+            app.clone()
+        ),
+        StatusCode::CONFLICT
+    );
+    let (_, reviewed) = proxmox_access_control::acl::config()?;
+    update_remote(
+        "onboard".into(),
+        updater(),
+        None,
+        None,
+        Some(reviewed),
+        env,
+        app.clone(),
+    )?;
     let placement = app.placement()?;
     for (folder, filed) in [
         ("hidden", false),

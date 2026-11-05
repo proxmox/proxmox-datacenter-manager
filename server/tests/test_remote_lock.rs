@@ -25,6 +25,7 @@ async fn update_respects_per_remote_lock() -> Result<(), Error> {
             },
             None,
             None,
+            None,
             &mut common::rpcenv(),
             app.clone(),
         )

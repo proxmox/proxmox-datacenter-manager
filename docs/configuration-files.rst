@@ -20,6 +20,20 @@ Options
 
 .. include:: config/remotes/config.rst
 
+``folders.cfg``
+~~~~~~~~~~~~~~~
+
+Each ``folder: <path>`` section defines a folder with an optional one-line
+``comment``. The path consists of up to three names of up to 64 characters
+each, joined by ``/``, for example ``vienna/test``, and is up to 120 characters
+long. Its parent, the path without the last name, must have a section too. The
+ACL path of the folder is ``/folder/<path>``.
+
+Use the ``/config/folders`` API to add, update or delete folders. It requires
+``Access.Modify`` on ``/access/acl``. Before deleting a folder, remove its
+subfolders and move its remotes, including disabled ones, out of it. Deletion
+removes the folder's permission entries.
+
 ``views.cfg``
 ~~~~~~~~~~~~~
 

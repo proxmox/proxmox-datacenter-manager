@@ -102,6 +102,26 @@ pub struct Folder {
     pub comment: Option<String>,
 }
 
+#[api(properties: { folder: { flatten: true, type: Folder } })]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+/// A folder in the caller's navigation tree.
+pub struct FolderListEntry {
+    #[serde(flatten)]
+    pub folder: Folder,
+    /// Only the path is visible, to reach an accessible subfolder.
+    pub ancestor_only: bool,
+}
+
+#[api]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+/// Folder property to clear.
+pub enum DeletableFolderProperty {
+    /// Remove the comment.
+    Comment,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FolderEntry {

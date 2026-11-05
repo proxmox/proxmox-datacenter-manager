@@ -738,18 +738,24 @@ async fn delete_remote_token(remote: &Remote) -> Result<(), Error> {
                 optional: true,
                 type: ConfigDigest,
             },
+            "acl-digest": {
+                optional: true,
+                type: ConfigDigest,
+            },
         },
     },
     access: {
         permission: &Permission::Privilege(&["resource", "{id}"], PRIV_RESOURCE_MODIFY, false),
     },
 )]
-/// Update an existing managed remote.
+/// Update an existing managed remote. A move to another folder is refused if the access control
+/// list changed since the one of `acl-digest`, against which the caller reviewed the move.
 pub fn update_remote(
     id: String,
     updater: RemoteUpdater,
     delete: Option<Vec<DeletableRemoteProperty>>,
     digest: Option<ConfigDigest>,
+    acl_digest: Option<ConfigDigest>,
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<(), Error> {
@@ -813,6 +819,14 @@ pub fn update_remote(
         entry.folder = updater.folder;
     }
     let new = entry.folder.clone();
+    // Folder grants are only added under the folder lock held here, so the reviewed changes of
+    // inherited permissions are the ones the move makes. Deleting a user or token removes its
+    // entries under the ACL lock alone, which affects only the deleted auth ID.
+    if let Some(reviewed) = acl_digest.filter(|_| old != new) {
+        if proxmox_access_control::acl::config()?.1 != reviewed {
+            http_bail!(CONFLICT, "permissions changed since the move was reviewed");
+        }
+    }
     pdm_config::remotes::save_config(remotes)?;
     if old != new {
         log::info!(
@@ -1158,8 +1172,16 @@ pbs: pbs-offsite
             authid: Some("admin@test".parse().unwrap()),
             ..Default::default()
         };
-        let error = update_remote("pve-prod".to_string(), updater, None, None, &mut env, app)
-            .expect_err("a user was accepted as API token");
+        let error = update_remote(
+            "pve-prod".to_string(),
+            updater,
+            None,
+            None,
+            None,
+            &mut env,
+            app,
+        )
+        .expect_err("a user was accepted as API token");
         assert!(
             error
                 .to_string()
