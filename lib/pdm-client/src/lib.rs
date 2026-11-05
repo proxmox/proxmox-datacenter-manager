@@ -81,7 +81,7 @@ pub mod types {
     pub use pve_api_types::{ListControllersType, ListZonesType, SdnObjectState};
 
     pub use pve_api_types::{
-        CephFlagInfo, CephFlagInfoName, CephFs, CephMds, CephMgr, CephMon, CephPool,
+        CephFlagInfo, CephFlagInfoName, CephFs, CephMds, CephMgr, CephMon, CephPool, SetCephFlags,
     };
 
     pub use pve_api_types::ClusterResourceNetworkType;
@@ -2259,6 +2259,31 @@ impl<T: HttpApiClient> PdmClient<T> {
             .maybe_arg("view", &view)
             .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// Set or clear global OSD flags of a Ceph cluster. Flags that `flags` does not contain keep
+    /// their state. Returns the task that changes them on the remote.
+    pub async fn ceph_set_flags(
+        &self,
+        cluster: &str,
+        flags: &SetCephFlags,
+    ) -> Result<RemoteUpid, Error> {
+        let path = format!("/api2/extjs/ceph/clusters/{cluster}/flags");
+        Ok(self.0.put(&path, flags).await?.expect_json()?.data)
+    }
+
+    /// Mark an OSD of a Ceph cluster in.
+    pub async fn ceph_osd_in(&self, cluster: &str, osdid: i64) -> Result<(), Error> {
+        let path = format!("/api2/extjs/ceph/clusters/{cluster}/osd/{osdid}/in");
+        self.0.post_without_body(&path).await?.nodata()?;
+        Ok(())
+    }
+
+    /// Mark an OSD of a Ceph cluster out.
+    pub async fn ceph_osd_out(&self, cluster: &str, osdid: i64) -> Result<(), Error> {
+        let path = format!("/api2/extjs/ceph/clusters/{cluster}/osd/{osdid}/out");
+        self.0.post_without_body(&path).await?.nodata()?;
+        Ok(())
     }
 
     /// Get the list of views.
