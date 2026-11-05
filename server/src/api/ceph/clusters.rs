@@ -160,6 +160,13 @@ pub async fn list_clusters(
                 .find(|m| m.remote.as_deref() == Some(r))
                 .and_then(|m| m.node.clone())
         });
+        let mut remotes: Vec<String> = members
+            .iter()
+            .filter(|m| m.kind == CephMemberKind::Pve)
+            .filter_map(|m| m.remote.clone())
+            .collect();
+        remotes.sort();
+        remotes.dedup();
         out.push(CephClusterListEntry {
             cluster: cluster.id,
             display_name,
@@ -168,6 +175,7 @@ pub async fn list_clusters(
             health,
             remote,
             node,
+            remotes,
             bytes_used,
             bytes_total,
             bytes_avail,

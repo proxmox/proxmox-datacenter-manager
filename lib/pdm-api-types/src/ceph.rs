@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use proxmox_schema::{IntegerSchema, Schema, StringSchema, Updater, api};
 
+use crate::remotes::REMOTE_ID_SCHEMA;
 use crate::{Authid, PROXMOX_SAFE_ID_FORMAT};
 
 /// Cluster identifier on the PDM side.
@@ -249,6 +250,11 @@ pub struct CephMember {
         health: { type: String, optional: true },
         remote: { type: String, optional: true },
         node: { type: String, optional: true },
+        remotes: {
+            type: Array,
+            optional: true,
+            items: { schema: REMOTE_ID_SCHEMA },
+        },
         "bytes-used": { type: Integer, optional: true },
         "bytes-total": { type: Integer, optional: true },
         "bytes-avail": { type: Integer, optional: true },
@@ -291,6 +297,9 @@ pub struct CephClusterListEntry {
     /// Ceph panel. Absent if no PVE member is known.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub node: Option<String>,
+    /// The remotes of all PVE members, sorted. A change to the cluster needs privileges on all.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub remotes: Vec<String>,
     /// Used raw capacity in bytes, from the cached status; absent if uncached.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub bytes_used: Option<i64>,
