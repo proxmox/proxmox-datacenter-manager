@@ -3,7 +3,7 @@
 //! The endpoint returns the raw PVE `ceph osd tree` object (`{root, flags}`), a recursive bucket
 //! tree (root -> host -> osd). We parse it defensively into a [`TreeStore`] so the panel survives
 //! Ceph-release shape changes, and render a host/OSD tree with status, device class, usage and
-//! latency.
+//! latency. The selected OSD can be marked in or out, like in Proxmox VE.
 
 use std::cmp::Ordering;
 use std::future::Future;
@@ -20,19 +20,24 @@ use pwt::prelude::*;
 use pwt::props::ExtractPrimaryKey;
 use pwt::state::{Selection, SlabTree, Store, TreeStore};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
-use pwt::widget::{Button, Container, Fa, Row, Toolbar};
+use pwt::widget::{Button, Column, Container, Fa, Row, Toolbar, Tooltip, error_message};
 
+use proxmox_yew_comp::ceph::CephOsdAction;
+use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::{
     LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
     LoadableComponentScopeExt, LoadableComponentState, Status,
 };
 
 use super::renderer::usage_pct_cell;
+use crate::pve::blocked_reason;
 use crate::renderer::render_tree_column;
 
 /// A single OSD's display data, flattened from the tree node.
 #[derive(Clone, PartialEq, Debug)]
 struct OsdData {
+    /// The OSD ID, as in its name `osd.<id>`; actions need it.
+    id: Option<i64>,
     name: String,
     /// Name of the enclosing `host` CRUSH bucket. Empty in the tree view (the hierarchy conveys
     /// it); set when flattened for the flat view.
@@ -101,12 +106,24 @@ fn i64_field(v: &Value, key: &str) -> i64 {
         .unwrap_or(0)
 }
 
+/// The ID of an OSD, which Proxmox VE returns as a string, while raw `ceph osd tree` output has a
+/// number. Buckets have negative IDs.
+fn osd_id(v: &Value) -> Option<i64> {
+    let id = match v.get("id")? {
+        Value::Number(n) => n.as_i64()?,
+        Value::String(s) => s.parse().ok()?,
+        _ => return None,
+    };
+    (id >= 0).then_some(id)
+}
+
 fn f64_field(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(|x| x.as_f64()).unwrap_or(0.0)
 }
 
 fn parse_osd(node: &Value) -> OsdData {
     OsdData {
+        id: osd_id(node),
         name: str_field(node, "name").unwrap_or_default(),
         host: String::new(),
         status: str_field(node, "status").unwrap_or_default(),
@@ -243,12 +260,23 @@ async fn load_tree(cluster: &str) -> Result<Value, Error> {
 #[derive(PartialEq, Properties)]
 pub struct CephOsdsPanel {
     cluster: AttrValue,
+    /// The name of the cluster shown to the user.
+    display_name: AttrValue,
+    /// Whether the user may mark OSDs in or out.
+    #[prop_or_default]
+    may_modify: bool,
 }
 
 impl CephOsdsPanel {
-    pub fn new(cluster: impl Into<AttrValue>) -> Self {
+    pub fn new(
+        cluster: impl Into<AttrValue>,
+        display_name: impl Into<AttrValue>,
+        may_modify: bool,
+    ) -> Self {
         yew::props!(Self {
-            cluster: cluster.into()
+            cluster: cluster.into(),
+            display_name: display_name.into(),
+            may_modify,
         })
     }
 }
@@ -256,22 +284,71 @@ impl CephOsdsPanel {
 pub enum Msg {
     /// Switch between the host/OSD tree and the flat, globally-sortable list.
     ToggleFlat,
+    /// Redraw the toolbar for the selected OSD.
+    SelectionChanged,
+    /// Deliver a tree reload so transient poll errors stay inline and preserve open dialogs.
+    LoadFinished(Result<Value, Error>),
+    /// Mark the OSD with the ID in or out.
+    SetInOut(i64, CephOsdAction),
 }
 
 pub struct PdmCephOsdsPanel {
     state: LoadableComponentState<()>,
     store: TreeStore<OsdTreeEntry>,
     columns: Rc<Vec<DataTableHeader<OsdTreeEntry>>>,
+    load_error: Option<String>,
     /// When set, render the flat list instead of the tree.
     flat: bool,
     flat_store: Store<OsdData>,
     flat_columns: Rc<Vec<DataTableHeader<OsdData>>>,
-    // row-highlight only; tree and flat selections are separate so they do not bleed across views
+    // tree and flat selections are separate so they do not bleed across views
     tree_selection: Selection,
     flat_selection: Selection,
 }
 
 pwt::impl_deref_mut_property!(PdmCephOsdsPanel, state, LoadableComponentState<()>);
+
+impl PdmCephOsdsPanel {
+    fn selected_osd(&self) -> Option<OsdData> {
+        if self.flat {
+            let key = self.flat_selection.selected_key()?;
+            self.flat_store.read().lookup_record(&key).cloned()
+        } else {
+            let key = self.tree_selection.selected_key()?;
+            match self.store.read().lookup_node(&key)?.record() {
+                OsdTreeEntry::Osd(osd) => Some(osd.clone()),
+                _ => None,
+            }
+        }
+    }
+
+    /// A button to mark the selected OSD in or out, enabled when applicable and permitted.
+    fn in_out_button(
+        &self,
+        ctx: &LoadableComponentContext<Self>,
+        action: CephOsdAction,
+    ) -> Tooltip {
+        let missing_privilege = (!ctx.props().may_modify).then_some("System.Modify");
+        let blocked = blocked_reason(missing_privilege, None);
+        let target = blocked
+            .is_none()
+            .then(|| {
+                self.selected_osd().and_then(|osd| {
+                    let id = osd.id.filter(|_| action.applies_to(osd.in_cluster))?;
+                    Some((osd.name, id))
+                })
+            })
+            .flatten();
+        let mut button = action.confirm_button(
+            target.as_ref().map(|(name, _)| name.as_str()),
+            Some(ctx.props().display_name.as_str()),
+        );
+        if let Some((_, id)) = target {
+            button = button.on_activate(ctx.link().callback(move |_| Msg::SetInOut(id, action)));
+        }
+        Tooltip::new(button).tip(blocked)
+    }
+}
 
 fn default_sorter(a: &OsdTreeEntry, b: &OsdTreeEntry) -> Ordering {
     a.sort_name().cmp(b.sort_name())
@@ -290,19 +367,49 @@ impl LoadableComponent for PdmCephOsdsPanel {
             state: LoadableComponentState::new(),
             columns: columns(store.clone()),
             store,
+            load_error: None,
             flat: false,
             flat_store: Store::with_extract_key(|o: &OsdData| Key::from(o.name.clone())),
             flat_columns: flat_columns(),
-            tree_selection: Selection::new(),
-            flat_selection: Selection::new(),
+            tree_selection: Selection::new()
+                .on_select(ctx.link().callback(|_| Msg::SelectionChanged)),
+            flat_selection: Selection::new()
+                .on_select(ctx.link().callback(|_| Msg::SelectionChanged)),
         }
     }
 
-    fn update(&mut self, _ctx: &LoadableComponentContext<Self>, msg: Self::Message) -> bool {
+    fn update(&mut self, ctx: &LoadableComponentContext<Self>, msg: Self::Message) -> bool {
         match msg {
             Msg::ToggleFlat => {
                 self.flat = !self.flat;
                 true
+            }
+            Msg::SelectionChanged => true,
+            Msg::LoadFinished(Ok(raw)) => {
+                self.load_error = None;
+                let tree = build_tree(&raw);
+                let flat = flatten_osds(&raw);
+                self.store.write().update_root_tree(tree);
+                self.flat_store.write().set_data(flat);
+                true
+            }
+            Msg::LoadFinished(Err(err)) => {
+                self.load_error = Some(crate::error_text(&err));
+                true
+            }
+            Msg::SetInOut(id, action) => {
+                let url = format!(
+                    "/ceph/clusters/{}/osd",
+                    percent_encode_component(&ctx.props().cluster)
+                );
+                let link = ctx.link().clone();
+                ctx.link().spawn(async move {
+                    match action.execute(&url, id).await {
+                        Ok(()) => link.send_reload(),
+                        Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
+                    }
+                });
+                false
             }
         }
     }
@@ -312,16 +419,11 @@ impl LoadableComponent for PdmCephOsdsPanel {
         ctx: &LoadableComponentContext<Self>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
         let cluster = ctx.props().cluster.clone();
-        let store = self.store.clone();
-        let flat_store = self.flat_store.clone();
+        let link = ctx.link().clone();
         Box::pin(async move {
-            // Resolve before taking either store's write borrow (a guard held across an await
-            // panics with "RefCell already borrowed").
-            let raw = load_tree(&cluster).await.map_err(crate::shown_error)?;
-            let tree = build_tree(&raw);
-            let flat = flatten_osds(&raw);
-            store.write().update_root_tree(tree);
-            flat_store.write().set_data(flat);
+            // Keep transient 15s poll errors inline so an open confirmation dialog survives.
+            let res = load_tree(&cluster).await;
+            link.send_message(Msg::LoadFinished(res));
             Ok(())
         })
     }
@@ -339,6 +441,8 @@ impl LoadableComponent for PdmCephOsdsPanel {
             Toolbar::new()
                 .class("pwt-overflow-hidden")
                 .class("pwt-border-bottom")
+                .with_child(self.in_out_button(ctx, CephOsdAction::Out))
+                .with_child(self.in_out_button(ctx, CephOsdAction::In))
                 .with_flex_spacer()
                 .with_child(
                     Button::new(toggle_label)
@@ -351,7 +455,7 @@ impl LoadableComponent for PdmCephOsdsPanel {
     }
 
     fn main_view(&self, _ctx: &LoadableComponentContext<Self>) -> Html {
-        if self.flat {
+        let table: Html = if self.flat {
             DataTable::new(Rc::clone(&self.flat_columns), self.flat_store.clone())
                 .class(pwt::css::FlexFit)
                 .selection(self.flat_selection.clone())
@@ -361,7 +465,12 @@ impl LoadableComponent for PdmCephOsdsPanel {
                 .class(pwt::css::FlexFit)
                 .selection(self.tree_selection.clone())
                 .into()
-        }
+        };
+        Column::new()
+            .class(pwt::css::FlexFit)
+            .with_optional_child(self.load_error.as_deref().map(error_message))
+            .with_child(table)
+            .into()
     }
 }
 
@@ -545,5 +654,42 @@ fn flat_status_rank(o: &OsdData) -> i64 {
         1
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn osd_ids_as_pve_returns_them() {
+        // Proxmox VE returns every ID of the tree as a string
+        let tree = json!({
+            "root": {
+                "children": [{
+                    "id": "-1",
+                    "name": "default",
+                    "type": "root",
+                    "children": [{
+                        "id": "-3",
+                        "name": "pve1",
+                        "type": "host",
+                        "children": [
+                            { "id": "0", "name": "osd.0", "type": "osd", "status": "up", "in": 1 },
+                            { "id": "5", "name": "osd.5", "type": "osd", "status": "up", "in": 0 },
+                        ],
+                    }],
+                }],
+            },
+        });
+        let ids: Vec<_> = flatten_osds(&tree).iter().map(|osd| osd.id).collect();
+        assert_eq!(ids, [Some(0), Some(5)]);
+
+        assert_eq!(osd_id(&json!({ "id": 3 })), Some(3));
+        for invalid in [json!({}), json!({ "id": "x" }), json!({ "id": "-1" })] {
+            assert_eq!(osd_id(&invalid), None, "{invalid}");
+        }
     }
 }

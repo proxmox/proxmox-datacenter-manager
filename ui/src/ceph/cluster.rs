@@ -200,7 +200,10 @@ impl yew::Component for PdmCephClusterPanel {
                     .icon_class("fa fa-hdd-o"),
                 {
                     let cluster = props.cluster.clone();
-                    move |_| CephOsdsPanel::new(cluster.clone()).into()
+                    let display_name = props.display_name.clone();
+                    move |_| {
+                        CephOsdsPanel::new(cluster.clone(), display_name.clone(), may_modify).into()
+                    }
                 },
             )
             .with_item_builder(
