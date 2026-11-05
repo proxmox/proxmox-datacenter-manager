@@ -31,7 +31,8 @@ pub const TERM_PREFIX: &str = "PDMTERM";
 
 /// Pre-load lazy-static pre-load things like csrf & auth key
 pub fn init(use_private_key: bool) {
-    crate::acl::init();
+    crate::acl::init(pdm_buildcfg::configdir!("/access"))
+        .expect("failed to setup access control config");
 
     let _ = key::public_auth_key(); // load with lazy_static
     let _ = csrf::csrf_secret(); // load with lazy_static

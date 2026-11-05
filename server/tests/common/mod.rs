@@ -62,8 +62,7 @@ pub fn test_setup() -> &'static Path {
         STATIC_TEMP_DIR.set(dir.clone()).unwrap();
 
         proxmox_rest_server::init_worker_tasks(dir.clone(), file_opts).unwrap();
-        proxmox_access_control::init::init(&pdm_api_types::AccessControlConfig, dir)
-            .expect("failed to setup access control config");
+        server::acl::init(dir).expect("failed to setup access control config");
 
         unsafe {
             libc::atexit(cleanup);

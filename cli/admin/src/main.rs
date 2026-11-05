@@ -26,11 +26,8 @@ async fn run() -> Result<(), Error> {
     let priv_user = pdm_config::priv_user().context("could not get privileged user")?;
 
     proxmox_product_config::init(api_user.clone(), priv_user);
-    proxmox_access_control::init::init(
-        &pdm_api_types::AccessControlConfig,
-        pdm_buildcfg::configdir!("/access"),
-    )
-    .context("failed to setup access control config")?;
+    server::acl::init(pdm_buildcfg::configdir!("/access"))
+        .context("failed to setup access control config")?;
     proxmox_acme_api::init(pdm_buildcfg::configdir!("/acme"), false)
         .context("failed to initialize acme config")?;
 
