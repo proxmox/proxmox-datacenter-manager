@@ -190,7 +190,8 @@ Ceph
 ^^^^
 
 This menu collects the Ceph clusters of all connected hyper-converged Proxmox VE
-remotes for read-only monitoring. See the :ref:`ceph` section for details.
+remotes for monitoring and the common maintenance actions. See the :ref:`ceph`
+section for details.
 
 Guests
 ^^^^^^

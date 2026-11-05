@@ -73,7 +73,8 @@ permission checks in the API.
   Allows knowing about the system and its status.
 
 **System.Modify**
-  Allows modifying system-level configuration.
+  Allows modifying system-level configuration, or cluster-wide Ceph settings on
+  hyper-converged Proxmox VE remotes.
 
 **Sys.Console**
   Allows access to the system's console
