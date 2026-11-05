@@ -80,6 +80,7 @@ impl yew::Component for PdmCephView {
             Some(entry) => CephClusterPanel::new(entry.cluster.clone(), entry.display_name.clone())
                 .remote(entry.remote.clone())
                 .node(entry.node.clone())
+                .remotes(entry.remotes.clone())
                 .into(),
             None => placeholder(),
         };

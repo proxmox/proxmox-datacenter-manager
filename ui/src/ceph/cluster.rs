@@ -14,6 +14,10 @@ use pwt::css::{AlignItems, ColorScheme, FlexFit};
 use pwt::prelude::*;
 use pwt::widget::{Button, Fa, MiniScrollMode, Row, TabBarItem, TabPanel};
 
+use proxmox_yew_comp::AclContext;
+
+use pdm_api_types::PRIV_SYS_MODIFY;
+
 use super::cephfs::CephFsPanel;
 use super::dashboard::CephDashboardPanel;
 use super::flags::CephFlagsPanel;
@@ -34,6 +38,9 @@ pub struct CephClusterPanel {
     /// panel directly rather than the remote root.
     #[prop_or_default]
     pub node: Option<String>,
+    /// The remotes of all PVE members, on each of which changes need System.Modify.
+    #[prop_or_default]
+    pub remotes: Vec<String>,
 }
 
 impl CephClusterPanel {
@@ -53,6 +60,11 @@ impl CephClusterPanel {
         self.node = node;
         self
     }
+
+    pub fn remotes(mut self, remotes: Vec<String>) -> Self {
+        self.remotes = remotes;
+        self
+    }
 }
 
 impl From<CephClusterPanel> for VNode {
@@ -64,18 +76,34 @@ impl From<CephClusterPanel> for VNode {
     }
 }
 
-struct PdmCephClusterPanel;
+struct PdmCephClusterPanel {
+    acl: Option<AclContext>,
+    _acl_handle: Option<ContextHandle<AclContext>>,
+}
 
 impl yew::Component for PdmCephClusterPanel {
-    type Message = ();
+    type Message = AclContext;
     type Properties = CephClusterPanel;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
-        Self
+    fn create(ctx: &yew::Context<Self>) -> Self {
+        let (acl, _acl_handle) = ctx.link().context(ctx.link().callback(|acl| acl)).unzip();
+        Self { acl, _acl_handle }
+    }
+
+    fn update(&mut self, _ctx: &yew::Context<Self>, acl: AclContext) -> bool {
+        self.acl = Some(acl);
+        true
     }
 
     fn view(&self, ctx: &yew::Context<Self>) -> Html {
         let props = ctx.props();
+
+        let may_modify = !props.remotes.is_empty()
+            && props.remotes.iter().all(|remote| {
+                self.acl
+                    .as_ref()
+                    .is_some_and(|acl| acl.check_privs(&["resource", remote], PRIV_SYS_MODIFY))
+            });
 
         let title: Html = Row::new()
             .gap(2)
@@ -202,7 +230,11 @@ impl yew::Component for PdmCephClusterPanel {
                     .icon_class("fa fa-flag"),
                 {
                     let cluster = props.cluster.clone();
-                    move |_| CephFlagsPanel::new(cluster.clone()).into()
+                    let display_name = props.display_name.clone();
+                    move |_| {
+                        CephFlagsPanel::new(cluster.clone(), display_name.clone(), may_modify)
+                            .into()
+                    }
                 },
             )
             .into()
