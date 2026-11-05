@@ -5,15 +5,18 @@
 //! provides them (sorted by id, so selection is deterministic) and picks the member node for
 //! node-level calls from the cluster status of that remote, see [`usable_nodes`].
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Context, Error, bail, format_err};
 use http::StatusCode;
 
-use pdm_api_types::ceph::{CephMember, CephMemberKind};
+use pdm_api_types::ceph::{CephCluster, CephMember, CephMemberKind};
+use proxmox_router::HttpError;
 use pve_api_types::{ClusterNodeStatus, ClusterNodeStatusType};
 
 use crate::connection::PveClient;
+use crate::remote_error::{self, FailureKind};
 
 /// A PVE member of the cluster together with a client for its remote.
 pub struct CephMemberClient {
@@ -85,6 +88,120 @@ fn connect_first(members: &[CephMember]) -> Result<CephMemberClient, Error> {
 /// status.
 pub fn cluster_client(members: &[CephMember]) -> Result<Arc<PveClient>, Error> {
     Ok(connect_first(members)?.client)
+}
+
+/// Connect to a PVE member of the cluster for a change.
+///
+/// The registry is only updated by the detection sweep, and a change request carries no fsid, so
+/// the remote of a member could by now serve another Ceph cluster, for example after Ceph was
+/// purged and set up again. A member is therefore only used if its remote reports the fsid of the
+/// cluster, and a remote that reports another one refuses the change. Errors returned from here
+/// mean that no change was sent.
+pub async fn connect_for_change(
+    cluster: &CephCluster,
+    members: &[CephMember],
+) -> Result<CephMemberClient, Error> {
+    let (remotes, _) = pdm_config::remotes::config()?;
+    connect_for_change_with(&cluster.id, members, |remote| {
+        crate::api::pve::get_remote(&remotes, remote).and_then(crate::api::pve::connect)
+    })
+    .await
+}
+
+async fn connect_for_change_with(
+    fsid: &str,
+    members: &[CephMember],
+    connect: impl Fn(&str) -> Result<Arc<PveClient>, Error>,
+) -> Result<CephMemberClient, Error> {
+    let mut seen_remotes: HashSet<&str> = HashSet::new();
+    let mut errors = Vec::new();
+    let mut remote_kinds = Vec::new();
+
+    for member in members {
+        let (CephMemberKind::Pve, Some(remote)) = (member.kind, member.remote.as_deref()) else {
+            continue;
+        };
+        if !seen_remotes.insert(remote) {
+            continue;
+        }
+
+        let client = match connect(remote) {
+            Ok(client) => client,
+            Err(err) => {
+                if let Some(kind) = remote_error::classify_error(&err) {
+                    remote_kinds.push(kind);
+                }
+                errors.push(format!(
+                    "remote '{remote}': {}",
+                    remote_error::describe_error(&err)
+                ));
+                continue;
+            }
+        };
+
+        match client.cluster_ceph_status().await {
+            Ok(status) => match status["fsid"].as_str() {
+                Some(found) if found == fsid => {
+                    return Ok(CephMemberClient {
+                        member: member.clone(),
+                        client,
+                    });
+                }
+                Some(found) => bail!("remote '{remote}' serves ceph cluster {found}, not {fsid}"),
+                None => bail!("remote '{remote}' serves no ceph cluster anymore"),
+            },
+            Err(err) => {
+                remote_kinds.push(remote_error::classify(&err));
+                errors.push(format!(
+                    "remote '{remote}': {}",
+                    remote_error::describe(&err)
+                ));
+            }
+        }
+    }
+
+    Err(change_connection_error(fsid, errors, remote_kinds))
+}
+
+fn change_connection_error(
+    fsid: &str,
+    errors: Vec<String>,
+    remote_kinds: Vec<FailureKind>,
+) -> Error {
+    if errors.is_empty() {
+        return format_err!("ceph cluster {fsid} has no PVE member to send the change through");
+    }
+
+    let error_count = errors.len();
+    let message = format!(
+        "no member of ceph cluster {fsid} can take the change - {}",
+        errors.join(", ")
+    );
+
+    if error_count == 1 && remote_kinds.len() == 1 {
+        let status = remote_kinds[0].status();
+        if status != StatusCode::BAD_REQUEST {
+            return HttpError::new(status, message).into();
+        }
+        return Error::msg(message);
+    }
+    if !remote_kinds.is_empty()
+        && remote_kinds.len() == error_count
+        && remote_kinds
+            .iter()
+            .all(|kind| *kind == FailureKind::TimedOut)
+    {
+        return HttpError::new(StatusCode::GATEWAY_TIMEOUT, message).into();
+    }
+    if remote_kinds.iter().any(|kind| {
+        matches!(
+            kind.status(),
+            StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
+        )
+    }) {
+        return HttpError::new(StatusCode::BAD_GATEWAY, message).into();
+    }
+    Error::msg(message)
 }
 
 /// The Ceph member nodes of `remote` to send node-level calls to, in the order of `nodes`.
@@ -345,5 +462,189 @@ mod tests {
                 Some(expected_kind)
             );
         }
+    }
+
+    struct FakeChangeRemote {
+        ceph_status: Result<Option<&'static str>, fn() -> proxmox_client::Error>,
+    }
+
+    impl FakeChangeRemote {
+        fn serves(fsid: &'static str) -> Self {
+            Self {
+                ceph_status: Ok(Some(fsid)),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl pve_api_types::client::PveClient for FakeChangeRemote {
+        async fn cluster_ceph_status(&self) -> Result<serde_json::Value, proxmox_client::Error> {
+            match self.ceph_status {
+                Ok(fsid) => Ok(serde_json::json!({ "fsid": fsid })),
+                Err(mk_err) => Err(mk_err()),
+            }
+        }
+
+        async fn cluster_status(&self) -> Result<Vec<ClusterNodeStatus>, proxmox_client::Error> {
+            Err(proxmox_client::Error::Client("unused".into()))
+        }
+
+        async fn list_nodes(
+            &self,
+        ) -> Result<Vec<pve_api_types::ClusterNodeIndexResponse>, proxmox_client::Error> {
+            Err(proxmox_client::Error::Client("unused".into()))
+        }
+    }
+
+    fn member(remote: &str, node: &str) -> CephMember {
+        CephMember {
+            id: format!("A-{node}"),
+            cluster: "A".into(),
+            kind: CephMemberKind::Pve,
+            remote: Some(remote.into()),
+            node: Some(node.into()),
+            address: None,
+            fingerprint: None,
+            authid: None,
+            site: None,
+        }
+    }
+
+    fn conn_refused() -> proxmox_client::Error {
+        proxmox_client::Error::Connect(Box::new(std::io::Error::other("connection refused")))
+    }
+
+    fn timed_out() -> proxmox_client::Error {
+        proxmox_client::Error::Client(Box::new(std::io::Error::from(std::io::ErrorKind::TimedOut)))
+    }
+
+    fn not_implemented() -> proxmox_client::Error {
+        proxmox_client::Error::Api(StatusCode::NOT_IMPLEMENTED, "not implemented".into())
+    }
+
+    async fn run_change(
+        members: &[CephMember],
+        remotes: Vec<(&str, FakeChangeRemote)>,
+    ) -> Result<CephMemberClient, Error> {
+        let remotes: std::collections::HashMap<String, Arc<PveClient>> = remotes
+            .into_iter()
+            .map(|(name, remote)| (name.to_string(), Arc::new(remote) as Arc<PveClient>))
+            .collect();
+        connect_for_change_with("A", members, |name| {
+            remotes
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format_err!("no such remote '{name}'"))
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn changes_go_to_a_remote_serving_the_cluster() {
+        let members = [member("r1", "n1"), member("r2", "n2")];
+
+        let conn = run_change(
+            &members,
+            vec![
+                ("r1", FakeChangeRemote::serves("A")),
+                ("r2", FakeChangeRemote::serves("A")),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(conn.member.node.as_deref(), Some("n1"));
+
+        let conn = run_change(
+            &members,
+            vec![
+                (
+                    "r1",
+                    FakeChangeRemote {
+                        ceph_status: Err(conn_refused),
+                    },
+                ),
+                ("r2", FakeChangeRemote::serves("A")),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(conn.member.node.as_deref(), Some("n2"));
+
+        // registered cluster A, but the remote now serves B: refuse instead of changing B
+        let err = run_change(
+            &members,
+            vec![
+                ("r1", FakeChangeRemote::serves("B")),
+                ("r2", FakeChangeRemote::serves("A")),
+            ],
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("serves ceph cluster B"), "{err}");
+
+        // even with a valid r2 behind it, a remote serving no cluster anymore refuses at once
+        let err = run_change(
+            &members,
+            vec![
+                (
+                    "r1",
+                    FakeChangeRemote {
+                        ceph_status: Ok(None),
+                    },
+                ),
+                ("r2", FakeChangeRemote::serves("A")),
+            ],
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            err.to_string().contains("serves no ceph cluster anymore"),
+            "{err}"
+        );
+
+        let err = run_change(&[], vec![]).await.err().unwrap();
+        assert!(err.to_string().contains("no PVE member"), "{err}");
+
+        let err = run_change(
+            &members,
+            vec![(
+                "r1",
+                FakeChangeRemote {
+                    ceph_status: Err(conn_refused),
+                },
+            )],
+        )
+        .await
+        .err()
+        .unwrap()
+        .downcast::<HttpError>()
+        .unwrap();
+        assert_eq!(err.code, StatusCode::BAD_GATEWAY);
+
+        let err = run_change(
+            &[member("r1", "n1")],
+            vec![(
+                "r1",
+                FakeChangeRemote {
+                    ceph_status: Err(not_implemented),
+                },
+            )],
+        )
+        .await
+        .err()
+        .unwrap()
+        .downcast::<HttpError>()
+        .unwrap();
+        assert_eq!(err.code, StatusCode::NOT_IMPLEMENTED);
+
+        let err = connect_for_change_with("A", &members, |_| Err(Error::new(timed_out())))
+            .await
+            .err()
+            .unwrap()
+            .downcast::<HttpError>()
+            .unwrap();
+        assert_eq!(err.code, StatusCode::GATEWAY_TIMEOUT);
     }
 }

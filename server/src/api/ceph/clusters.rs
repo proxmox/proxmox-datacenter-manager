@@ -1,14 +1,17 @@
-//! `/ceph/clusters` - list registered Ceph clusters and read their state.
+//! `/ceph/clusters` - list registered Ceph clusters, read their state and run maintenance actions.
 //!
-//! Read-only (phase 1b). Cluster reads are forwarded through a PVE member of
-//! the cluster (see [`crate::ceph::dispatch`]); access is enforced per cluster
-//! via the registry, derived from the underlying remote's `Resource.Audit`.
+//! Cluster reads and actions are forwarded through a PVE member of the cluster (see
+//! [`crate::ceph::dispatch`]); access is enforced per cluster via the registry, derived from the
+//! underlying remotes: reads need `Resource.Audit` on the remote of any member, the actions, which
+//! affect the whole cluster, `System.Modify` on the remotes of all PVE members.
 
 use anyhow::{Context, Error};
 use serde_json::Value;
 
 use proxmox_access_control::CachedUserInfo;
-use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
+use proxmox_router::{
+    Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
+};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
@@ -16,9 +19,9 @@ use pdm_api_types::ceph::{
     CEPH_CLUSTER_ID_SCHEMA, CephClusterListEntry, CephClusterMember, CephClusterStatus, CephMember,
     CephMemberKind,
 };
-use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, VIEW_ID_SCHEMA};
+use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid, VIEW_ID_SCHEMA};
 
-use pve_api_types::{CephFlagInfo, CephFs, CephMds, CephMgr, CephMon, CephPool};
+use pve_api_types::{CephFlagInfo, CephFs, CephMds, CephMgr, CephMon, CephPool, SetCephFlags};
 
 use crate::ceph::dispatch::{self, CephMemberClient};
 use crate::ceph::{cache, registry};
@@ -52,6 +55,16 @@ fn access_checked_members(auth_id: &Authid, cluster: &str) -> Result<Vec<CephMem
 /// Access-check the cluster and connect through one of its PVE members.
 async fn connect(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Error> {
     dispatch::connect_cluster(&access_checked_members(auth_id, cluster)?).await
+}
+
+/// Check that the caller may change the whole cluster and connect through one of its PVE members
+/// that still serves it.
+async fn connect_for_change(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Error> {
+    let (cluster, members) = {
+        let (config, _) = pdm_config::ceph::config()?;
+        registry::lookup_cluster_for_change(auth_id, &config, cluster, PRIV_SYS_MODIFY)?
+    };
+    dispatch::connect_for_change(&cluster, &members).await
 }
 
 #[api(
@@ -360,6 +373,51 @@ pub async fn list_flags(
 }
 
 #[api(
+    input: {
+        properties: {
+            cluster: { schema: CEPH_CLUSTER_ID_SCHEMA },
+            flags: {
+                type: SetCephFlags,
+                flatten: true,
+            },
+        },
+    },
+    returns: { type: RemoteUpid },
+    access: {
+        description: "Requires System.Modify on the remotes of all Proxmox VE members of the \
+            cluster.",
+        permission: &Permission::Anybody,
+    },
+)]
+/// Set or clear global OSD flags of the cluster. Flags that are not passed keep their state. The
+/// change runs as a task on the remote that the cluster is reached through.
+pub async fn set_flags(
+    cluster: String,
+    flags: SetCephFlags,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<RemoteUpid, Error> {
+    // Proxmox VE would run a task that changes nothing
+    let changes = serde_json::to_value(&flags)?;
+    if changes.as_object().is_none_or(|changes| changes.is_empty()) {
+        http_bail!(BAD_REQUEST, "no flag to set or clear");
+    }
+    let auth_id = auth_id(rpcenv)?;
+    let conn = connect_for_change(&auth_id, &cluster).await?;
+    let remote = conn
+        .member
+        .remote
+        .clone()
+        .context("pve ceph member has no remote")?;
+    let upid = conn.client.set_ceph_flags(flags).await.map_err(|err| {
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to change flags"),
+            &Error::from(err),
+        )
+    })?;
+    crate::api::pve::new_remote_upid(remote, upid).await
+}
+
+#[api(
     input: { properties: { cluster: { schema: CEPH_CLUSTER_ID_SCHEMA } } },
     returns: {
         type: Array,
@@ -549,7 +607,12 @@ pub async fn get_osd_tree(
 
 #[sortable]
 const CLUSTER_SUBDIRS: SubdirMap = &sorted!([
-    ("flags", &Router::new().get(&API_METHOD_LIST_FLAGS)),
+    (
+        "flags",
+        &Router::new()
+            .get(&API_METHOD_LIST_FLAGS)
+            .put(&API_METHOD_SET_FLAGS)
+    ),
     ("fs", &Router::new().get(&API_METHOD_LIST_FS)),
     ("mds", &Router::new().get(&API_METHOD_LIST_MDS)),
     ("mgr", &Router::new().get(&API_METHOD_LIST_MGR)),

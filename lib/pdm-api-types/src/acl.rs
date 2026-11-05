@@ -27,7 +27,8 @@ constnamedbitmap! {
     PRIVILEGES: u64 => {
         /// `System.Audit` allows knowing about the system and its status.
         PRIV_SYS_AUDIT("System.Audit");
-        /// `System.Modify` allows modifying system-level configuration.
+        /// `System.Modify` allows modifying system-level configuration or cluster-wide Ceph
+        /// settings on remotes.
         PRIV_SYS_MODIFY("System.Modify");
         /// `Sys.Console` allows access to the system's console
         PRIV_SYS_CONSOLE("Sys.Console");
