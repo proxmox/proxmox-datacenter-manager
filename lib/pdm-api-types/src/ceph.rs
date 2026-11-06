@@ -267,6 +267,7 @@ pub struct CephMember {
         degraded: { type: Boolean, optional: true },
         nearfull: { type: Boolean, optional: true },
         "problem-count": { type: Integer, optional: true },
+        "muted-count": { type: Integer, optional: true },
     },
     additional_properties: true,
 )]
@@ -330,16 +331,26 @@ pub struct CephClusterListEntry {
     /// Whether objects are degraded (reduced redundancy).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub degraded: Option<bool>,
-    /// Whether a near-full / full health check is active (storage pressure).
+    /// Whether a near-full / full health check is active (storage pressure). A muted check does not
+    /// count, as Ceph leaves muted checks out of the health status too.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub nearfull: Option<bool>,
     /// Number of active Ceph health checks, from the cached status; lets the list show a problem
-    /// count without a per-cluster fetch.
+    /// count without a per-cluster fetch. Muted checks do not count, as Ceph leaves them out of the
+    /// health status too.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub problem_count: Option<i64>,
+    /// Number of active Ceph health checks that are muted, from the cached status. Ceph leaves them
+    /// out of the health status.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub muted_count: Option<i64>,
 }
 
-#[api]
+#[api(
+    properties: {
+        muted: { type: Boolean, optional: true },
+    },
+)]
 /// A single active Ceph health check.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -350,6 +361,9 @@ pub struct CephHealthCheck {
     pub severity: String,
     /// One-line human-readable summary.
     pub summary: String,
+    /// Whether the check is muted in Ceph, which leaves it out of the overall health.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 #[api]

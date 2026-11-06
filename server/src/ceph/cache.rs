@@ -86,6 +86,10 @@ pub fn summarize_status(fsid: &str, raw: &Value) -> CephClusterStatus {
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .to_string(),
+                    muted: detail
+                        .get("muted")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                 })
                 .collect()
         })
@@ -207,9 +211,21 @@ mod tests {
                 "checks": {
                     "OSD_DOWN": {
                         "severity": "HEALTH_WARN",
-                        "summary": { "message": "1 osds down" }
+                        "summary": { "message": "1 osds down" },
+                        "muted": false
+                    },
+                    "OSDMAP_FLAGS": {
+                        "severity": "HEALTH_WARN",
+                        "summary": { "message": "noout flag(s) set" },
+                        "muted": true
                     }
-                }
+                },
+                "mutes": [{
+                    "code": "OSDMAP_FLAGS",
+                    "sticky": false,
+                    "summary": "noout flag(s) set",
+                    "count": 1
+                }]
             },
             "monmap": { "num_mons": 3 },
             "quorum_names": ["a", "b", "c"],
@@ -228,9 +244,11 @@ mod tests {
 
         let s = summarize_status("4b4f7f8e-1234-5678-abcd-ef0123456789", &raw);
         assert_eq!(s.health, "HEALTH_WARN");
-        assert_eq!(s.checks.len(), 1);
-        assert_eq!(s.checks[0].code, "OSD_DOWN");
-        assert_eq!(s.checks[0].summary, "1 osds down");
+        assert_eq!(s.checks.len(), 2);
+        let check = |code: &str| s.checks.iter().find(|check| check.code == code).unwrap();
+        assert_eq!(check("OSD_DOWN").summary, "1 osds down");
+        assert!(!check("OSD_DOWN").muted);
+        assert!(check("OSDMAP_FLAGS").muted);
         assert_eq!(
             (s.bytes_used, s.bytes_total, s.bytes_avail),
             (1000, 4000, 3000)

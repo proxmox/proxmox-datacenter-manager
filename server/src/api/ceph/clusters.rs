@@ -136,7 +136,7 @@ pub async fn list_clusters(
         let mons_in_quorum = summary.as_ref().map(|s| s.mons_in_quorum);
         let mons_total = summary.as_ref().map(|s| s.mons_total);
         // Activity signals for at-a-glance triage: recovery/backfill running, reduced redundancy,
-        // or storage pressure (any *FULL* check).
+        // or storage pressure (any *FULL* check that is not muted, as for Ceph's overall health).
         let recovering = summary
             .as_ref()
             .map(|s| s.recovery_bytes_sec.is_some() || s.misplaced_ratio.is_some_and(|r| r > 0.0));
@@ -145,8 +145,13 @@ pub async fn list_clusters(
             .map(|s| s.degraded_ratio.is_some_and(|r| r > 0.0));
         let nearfull = summary
             .as_ref()
-            .map(|s| s.checks.iter().any(|c| c.code.contains("FULL")));
-        let problem_count = summary.as_ref().map(|s| s.checks.len() as i64);
+            .map(|s| s.checks.iter().any(|c| !c.muted && c.code.contains("FULL")));
+        let muted_count = summary
+            .as_ref()
+            .map(|s| s.checks.iter().filter(|c| c.muted).count() as i64);
+        let problem_count = summary
+            .as_ref()
+            .map(|s| s.checks.iter().filter(|c| !c.muted).count() as i64);
 
         let display_name = cluster
             .display_name
@@ -188,6 +193,7 @@ pub async fn list_clusters(
             degraded,
             nearfull,
             problem_count,
+            muted_count,
         });
     }
     Ok(out)
