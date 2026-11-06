@@ -28,7 +28,9 @@ columns:
 
 * **Health**: the overall Ceph health status, with the number of active health
   checks in parentheses. The cell is colored so that a warning or error stands
-  out.
+  out. Health checks that are muted in Ceph, which leaves them out of the
+  overall health status, are counted separately, for example
+  ``Warning (1, 2 muted)``.
 * **Name** and **Remote**: the cluster name and the Proxmox VE remote that backs
   it.
 * **Capacity** and **Available**: the raw total and free capacity of the
@@ -57,7 +59,8 @@ The Dashboard tab is the at-a-glance summary of the cluster:
 
 * **Health**: the health status together with a plain-language assessment of
   whether data is at risk, the recovery progress when a recovery is in flight,
-  and the list of active Ceph health checks.
+  and the list of active Ceph health checks. A muted check is shown with a
+  faded, crossed-out bell instead of its severity.
 * **Capacity**: the cluster-wide usage meter.
 * **Services**: the count of monitors in quorum, managers, OSDs, pools, and
   placement groups, plus the running Ceph version. A mixed-version cluster is
