@@ -15,17 +15,20 @@ use pdm_api_types::ceph::{CephClusterListEntry, CephClusterState};
 
 use crate::LoadResult;
 use crate::ceph::clusters::health_cell;
+use crate::ceph::renderer::ceph_muted_icon;
 use crate::dashboard::{
     create_title_with_icon, empty_panel_message, interactive_tile, loading_column, tile_list,
 };
 
-/// Number of clusters by their health, as shown in the Ceph cluster list.
+/// Number of clusters by their health, as shown in the Ceph cluster list, and of those with
+/// muted health checks, which Ceph leaves out of the health.
 #[derive(Clone, Default, PartialEq)]
 struct HealthCounts {
     ok: u64,
     warning: u64,
     error: u64,
     unknown: u64,
+    muted: u64,
 }
 
 impl From<&[CephClusterListEntry]> for HealthCounts {
@@ -41,6 +44,9 @@ impl From<&[CephClusterListEntry]> for HealthCounts {
                 Status::Warning => counts.warning += 1,
                 Status::Error => counts.error += 1,
                 Status::Unknown => counts.unknown += 1,
+            }
+            if cluster.muted_count.is_some_and(|muted| muted > 0) {
+                counts.muted += 1;
             }
         }
         counts
@@ -97,13 +103,17 @@ impl Component for PdmCephPanel {
             (Status::Error, tr!("Error"), counts.error),
             (Status::Unknown, tr!("Unknown"), counts.unknown),
         ];
+        let muted =
+            (counts.muted > 0).then(|| (ceph_muted_icon(), tr!("With Muted Checks"), counts.muted));
 
         let tiles: Vec<ListTile> = rows
             .into_iter()
             .filter(|(status, _, count)| *status != Status::Unknown || *count > 0)
-            .map(|(status, label, count)| {
+            .map(|(status, label, count)| (Fa::from(status), label, count))
+            .chain(muted)
+            .map(|(icon, label, count)| {
                 let tile = ListTile::new()
-                    .with_child(Fa::from(status))
+                    .with_child(icon)
                     .with_child(Container::new().padding_x(2).with_child(label))
                     .with_child(Container::new().class(TextAlign::Right).with_child(count));
                 if props.may_audit_remotes {

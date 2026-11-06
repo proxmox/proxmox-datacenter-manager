@@ -19,9 +19,9 @@ use yew::virtual_dom::{VComp, VNode};
 
 use proxmox_human_byte::HumanByte;
 
-use pwt::css::{AlignItems, ColorScheme, FlexFit};
+use pwt::css::{AlignItems, ColorScheme, FlexFit, Opacity};
 use pwt::prelude::*;
-use pwt::widget::{Button, Column, Container, Fa, Row, Toolbar};
+use pwt::widget::{Button, Column, Container, Fa, Row, Toolbar, Tooltip};
 
 use proxmox_yew_comp::{
     LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
@@ -30,7 +30,7 @@ use proxmox_yew_comp::{
 
 use pdm_api_types::ceph::{CephClusterStatus, CephHealthCheck};
 
-use super::renderer::{ceph_health_label, ceph_health_status, usage_cell};
+use super::renderer::{ceph_health_label, ceph_health_status, ceph_muted_icon, usage_cell};
 use crate::renderer::{render_title_row, separator};
 
 /// `max-age=0` forces the server to skip its status cache and fetch fresh, used for an explicit
@@ -342,11 +342,27 @@ fn check_row(check: &CephHealthCheck) -> Row {
     } else {
         check.summary.clone()
     };
+    let (icon, text): (Html, Html) = if check.muted {
+        (
+            Tooltip::new(ceph_muted_icon())
+                .tip(tr!("Muted in Ceph, ignored for the overall status"))
+                .into(),
+            Container::new()
+                .class(Opacity::ThreeQuarters)
+                .with_child(text)
+                .into(),
+        )
+    } else {
+        (
+            Fa::from(ceph_health_status(Some(&check.severity))).into(),
+            html! { { text } },
+        )
+    };
     Row::new()
         .gap(2)
         .class(AlignItems::Center)
-        .with_child(Fa::from(ceph_health_status(Some(&check.severity))))
-        .with_child(html! { { text } })
+        .with_child(icon)
+        .with_child(text)
 }
 
 fn capacity_row(status: &CephClusterStatus) -> MeterLabel {

@@ -261,14 +261,22 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
         DataTableColumn::new(tr!("Health"))
             .width("minmax(80px,2fr)")
             .render(|item: &CephClusterListEntry| {
-                let (status, mut label) = health_cell(item);
-                // Fold the active health-check count into the label rather than a separate column
-                // that just restates the icon.
-                if let Some(n) = item.problem_count {
-                    if n > 0 {
-                        label = tr!("{0} ({1})", label, n);
-                    }
-                }
+                let (status, label) = health_cell(item);
+                // Fold the number of active health checks into the label rather than a separate
+                // column that just restates the icon, the muted ones apart, as they do not count
+                // for the health.
+                let problems = item.problem_count.unwrap_or(0);
+                let muted = item.muted_count.unwrap_or(0);
+                let label = match (problems, muted) {
+                    (0, 0) => label,
+                    (_, 0) => tr!("{0} ({1})", label, problems),
+                    (0, _) => tr!("{0} ({n} muted)" | "{0} ({n} muted)" % muted, label),
+                    _ => tr!(
+                        "{0} ({1}, {n} muted)" | "{0} ({1}, {n} muted)" % muted,
+                        label,
+                        problems
+                    ),
+                };
                 Row::new()
                     .gap(2)
                     .class(AlignItems::Center)

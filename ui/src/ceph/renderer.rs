@@ -1,8 +1,8 @@
 //! Shared rendering helpers for the Ceph UI.
 
-use pwt::css::FontColor;
+use pwt::css::{FontColor, Opacity};
 use pwt::prelude::*;
-use pwt::widget::Container;
+use pwt::widget::{Container, Fa};
 
 use proxmox_yew_comp::Status;
 
@@ -42,6 +42,12 @@ pub fn ceph_health_status(health: Option<&str>) -> Status {
         Some("HEALTH_ERR") => Status::Error,
         _ => Status::Unknown,
     }
+}
+
+/// Icon for a health check that is muted in Ceph, faded like the one for an unknown state, as
+/// Proxmox VE shows such a check.
+pub fn ceph_muted_icon() -> Fa {
+    Fa::new("bell-slash").class(Opacity::Quarter)
 }
 
 /// Humanized, translatable health label. The severity icon already conveys the state, so this gives
