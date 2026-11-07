@@ -152,8 +152,9 @@ directly in place:
 A running guest applies some changes, like a new name, right away. Changes that
 a guest cannot apply right away, like more memory without memory hotplug, show
 as pending in the "Config" tab and can be reverted or take effect on the next
-cold start. To change other options or the hardware of a guest, use "Open Web
-UI" to open the guest in the web interface of its remote.
+cold start. To change other options or the hardware of a guest, open it in the
+web interface of its remote with the external link icon in the header of its
+panel.
 
 Tags, notes, and settings are only saved if the configuration of the guest did
 not change since it was loaded for editing; otherwise, open the editor again.

@@ -145,8 +145,8 @@ impl yew::Component for QemuPanelComp {
             ))
             .tool(
                 Tooltip::new(
-                    Button::new(tr!("Open Web UI"))
-                        .icon_class("fa fa-external-link")
+                    // the icon alone, as in the resource lists, leaves room for the title
+                    Button::new_icon("fa fa-external-link")
                         .aria_label(tr!("Open the web UI of VM {0}.", props.info.vmid))
                         .on_activate({
                             let link = ctx.link().clone();
