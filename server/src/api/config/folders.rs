@@ -14,12 +14,15 @@ use pdm_config::folders::{self, FolderConfig, FolderTree};
 use crate::acl::{Access, LockedPlacement, auth_id, remove_acl_subtree};
 use crate::context::PdmApplication;
 
+pub mod notes;
+
 const ADMIN: Permission = Permission::Privilege(&["access", "acl"], PRIV_ACCESS_MODIFY, false);
 pub const ROUTER: Router = Router::new()
     .get(&API_METHOD_LIST_FOLDERS)
     .post(&API_METHOD_ADD_FOLDER)
     .put(&API_METHOD_UPDATE_FOLDER)
-    .delete(&API_METHOD_REMOVE_FOLDER);
+    .delete(&API_METHOD_REMOVE_FOLDER)
+    .subdirs(&[("notes", &notes::ROUTER)]);
 
 #[api(
     input: {
@@ -138,6 +141,7 @@ pub fn add_folder(
     }
     let tree = FolderTree::try_from(config)?;
     remove_acl_subtree(&folder_acl_path(&path))?;
+    notes::clear(&app, &path)?;
     folders::save_config(app.product_config(), &tree)
 }
 
@@ -212,7 +216,7 @@ pub fn update_folder(
         permission: &ADMIN,
     },
 )]
-/// Remove an empty remote folder and its permission entries.
+/// Remove an empty remote folder, its permission entries, and its notes.
 pub fn remove_folder(
     #[state] app: PdmApplication,
     folder: String,
@@ -238,5 +242,6 @@ pub fn remove_folder(
     // denial. Without the section the entries grant nothing, as placement walks only existing
     // folders, and a new folder at the same path removes what a failed cleanup leaves.
     folders::save_config(app.product_config(), &FolderTree::try_from(config)?)?;
-    remove_acl_subtree(&folder_acl_path(&folder))
+    remove_acl_subtree(&folder_acl_path(&folder))?;
+    notes::clear(&app, &folder)
 }

@@ -32,7 +32,11 @@ ACL path of the folder is ``/folder/<path>``.
 Use the ``/config/folders`` API to add, update or delete folders. It requires
 ``Access.Modify`` on ``/access/acl``. Before deleting a folder, remove its
 subfolders and move its remotes, including disabled ones, out of it. Deletion
-removes the folder's permission entries.
+removes the folder's permission entries. Markdown notes live in a separate file,
+named ``folder-<path>.md`` with each ``/`` of the path replaced by ``+``, and
+are removed with the folder. Reading notes requires ``Resource.Audit`` on the
+folder or ``Access.Modify`` on ``/access/acl``. Editing them requires
+``Access.Modify`` on ``/access/acl`` and the digest of the current notes.
 
 ``views.cfg``
 ~~~~~~~~~~~~~

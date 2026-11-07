@@ -13,11 +13,12 @@ pub const ROUTER: Router = Router::new()
 
 pub const NOTES_FILENAME: &str = configdir!("/notes.md");
 
-fn read_notes() -> Result<(String, ConfigDigest), Error> {
-    let notes = proxmox_sys::fs::file_read_optional_string(NOTES_FILENAME)?.unwrap_or_default();
-    let digest = openssl::sha::sha256(notes.as_bytes());
-
-    Ok((notes, digest.into()))
+pub(super) fn read_notes(
+    path: impl AsRef<std::path::Path>,
+) -> Result<(String, ConfigDigest), Error> {
+    let notes = proxmox_sys::fs::file_read_optional_string(path)?.unwrap_or_default();
+    let digest = ConfigDigest::from_slice(notes.as_bytes());
+    Ok((notes, digest))
 }
 
 #[api(
@@ -32,7 +33,7 @@ fn read_notes() -> Result<(String, ConfigDigest), Error> {
 )]
 /// Get notes.
 pub fn get_notes(rpcenv: &mut dyn RpcEnvironment) -> Result<String, Error> {
-    let (notes, digest) = read_notes()?;
+    let (notes, digest) = read_notes(NOTES_FILENAME)?;
     rpcenv["digest"] = digest.to_hex().into();
     Ok(notes)
 }
@@ -58,7 +59,7 @@ pub fn get_notes(rpcenv: &mut dyn RpcEnvironment) -> Result<String, Error> {
 /// Update Notes
 pub fn update_notes(notes: String, digest: Option<ConfigDigest>) -> Result<(), Error> {
     if digest.is_some() {
-        let (_old, expected_digest) = read_notes()?;
+        let (_old, expected_digest) = read_notes(NOTES_FILENAME)?;
         expected_digest.detect_modification(digest.as_ref())?;
     }
     proxmox_product_config::replace_config(NOTES_FILENAME, notes.as_bytes())
