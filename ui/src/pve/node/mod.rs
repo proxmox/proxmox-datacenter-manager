@@ -6,10 +6,10 @@ use proxmox_yew_comp::{AptHistory, AptPackageManager, ConsoleType, XTermJs};
 use yew::virtual_dom::{Key, VComp, VNode};
 
 use pwt::{
-    css::{AlignItems, ColorScheme},
+    css::ColorScheme,
     prelude::*,
-    props::{ContainerBuilder, WidgetBuilder},
-    widget::{Fa, Row, TabBarItem, TabPanel},
+    props::WidgetBuilder,
+    widget::{TabBarItem, TabPanel},
 };
 use pwt_macros::builder;
 
@@ -24,7 +24,7 @@ use crate::pve::utils::render_console;
 use crate::{
     get_deep_url,
     remotes::{RemoteNodePowerTools, RemoteTaskList},
-    renderer::render_resource_extra_info,
+    renderer::{render_panel_title, render_resource_extra_info},
 };
 
 #[derive(Clone, Debug, PartialEq, Properties)]
@@ -72,15 +72,11 @@ impl yew::Component for PveNodePanelComp {
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
 
-        let title: Html = Row::new()
-            .gap(2)
-            .class(AlignItems::Baseline)
-            .with_child(Fa::new("building"))
-            .with_child(tr! {"Node '{0}'", props.node})
-            .with_optional_child(render_resource_extra_info(ResourceView::PveNode(
-                &props.info,
-            )))
-            .into();
+        let title = render_panel_title(
+            "building",
+            tr! {"Node '{0}'", props.node},
+            render_resource_extra_info(ResourceView::PveNode(&props.info)),
+        );
 
         TabPanel::new()
             .router(true)

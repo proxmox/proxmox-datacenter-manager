@@ -1,8 +1,8 @@
 use proxmox_yew_comp::MeterLabel;
-use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent, TextAlign};
+use pwt::css::{AlignItems, FlexFit, FlexWrap, FontStyle, JustifyContent, TextAlign, TextTruncate};
 use pwt::prelude::*;
 use pwt::props::ContainerBuilder;
-use pwt::widget::{Badge, Column, Container, Fa, Panel, Row, TabPanel};
+use pwt::widget::{Badge, Column, Container, Fa, Panel, Row};
 
 use proxmox_human_byte::HumanByte;
 
@@ -131,24 +131,93 @@ pub(crate) fn render_tree_column(icon: Html, text: String) -> Row {
         )
 }
 
-/// Returns the tab panel with its title and tools in a header of their own, followed by `line`
-/// across the whole width of the panel, so that its content, like tags, does not compete with the
-/// title or the tools for room.
-pub(crate) fn render_tab_panel_with_header_line(mut tabs: TabPanel, line: Html) -> Html {
-    let mut header = Panel::new();
-    header.title = tabs.title.take();
-    header.tools = std::mem::take(&mut tabs.tools);
-    Column::new()
-        .class(FlexFit)
+/// Returns the title of a resource panel, with optional extras like badges after the name.
+///
+/// The header also holds the panel tools, so in a narrow panel the extras move below the name,
+/// and the name is truncated from its end, keeping IDs placed at its start readable.
+pub(crate) fn render_panel_title(icon: &str, name: String, extra: Option<Html>) -> Html {
+    Row::new()
+        .class(FlexWrap::Wrap)
+        .class(AlignItems::Center)
+        .class("pwt-column-gap-2")
+        .class("pwt-row-gap-1")
         .with_child(
-            header.with_child(
-                Container::new()
-                    .class("pwt-panel-header")
-                    .style("padding-top", "0")
-                    .with_child(line),
-            ),
+            Row::new()
+                .min_width(0)
+                .class(AlignItems::Center)
+                .gap(2)
+                .with_child(Fa::new(icon))
+                .with_child(Container::new().class(TextTruncate).with_child(name)),
         )
-        .with_child(tabs)
+        .with_optional_child(extra.map(|extra| {
+            Container::new()
+                .min_width(0)
+                .class(FontStyle::BodyMedium)
+                .with_child(extra)
+        }))
+        .into()
+}
+
+/// Returns a panel header with `title` and `tools` in a wrapping row, an optional inline
+/// `title_action` that stays next to the title without wrapping, and an optional `line` below
+/// them across the whole width of the panel. In a narrow panel the tools wrap onto a row below
+/// the title so that the guest name stays readable.
+pub(crate) fn render_panel_header(
+    title: Option<Html>,
+    title_action: Option<Html>,
+    tools: Vec<Html>,
+    line: Option<Html>,
+) -> Html {
+    let has_header = title.is_some() || title_action.is_some() || !tools.is_empty();
+
+    let mut header_row = Row::new()
+        .attribute("role", "group")
+        .attribute("aria-label", tr!("Panel header"))
+        .class("pwt-panel-header")
+        .class(FlexWrap::Wrap)
+        .class(AlignItems::Center)
+        .class("pwt-column-gap-2")
+        .class("pwt-row-gap-1");
+    if title.is_some() || title_action.is_some() {
+        header_row.add_child(
+            Row::new()
+                .attribute("role", "none")
+                .class("pwt-panel-header-text")
+                .class(AlignItems::Center)
+                .gap(2)
+                .min_width(0)
+                .style("flex", "1 1 20rem")
+                .with_optional_child(
+                    title.map(|title| Container::new().min_width(0).with_child(title)),
+                )
+                .with_optional_child(title_action.map(|action| {
+                    Row::new()
+                        .class(FontStyle::BodyMedium)
+                        .class(AlignItems::Center)
+                        .style("flex-shrink", "0")
+                        .with_child(action)
+                })),
+        );
+    }
+    if !tools.is_empty() {
+        header_row.add_child(
+            Row::new()
+                .class(AlignItems::Center)
+                .class(FlexWrap::Wrap)
+                .gap(1)
+                .style("margin-left", "auto")
+                .children(tools),
+        );
+    }
+
+    Panel::new()
+        .with_optional_child(has_header.then_some(header_row))
+        .with_optional_child(line.map(|line| {
+            Container::new()
+                .class("pwt-panel-header")
+                .style("padding-top", "0")
+                .with_child(line)
+        }))
         .into()
 }
 

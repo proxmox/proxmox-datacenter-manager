@@ -1,5 +1,6 @@
-//! The tags of a guest on a line of their own in the panel header, with a dialog to edit them.
-//! Editing in place, as in Proxmox VE, would need more room than a line of tags.
+//! The tags of a guest in its panel header, with a dialog to edit them. When a guest has tags,
+//! they sit on a line below the title and tools; without tags, the edit icon sits in the title
+//! row. Editing in place, as in Proxmox VE, would need more room than a line of tags.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -8,16 +9,18 @@ use anyhow::Error;
 use serde_json::json;
 use yew::virtual_dom::{VComp, VNode};
 
-use pwt::css::{AlignItems, FlexWrap};
+use pwt::css::{AlignItems, FlexFit, FlexWrap};
 use pwt::prelude::*;
 use pwt::widget::form::{Field, FormContext};
-use pwt::widget::{ActionIcon, Column, Row};
+use pwt::widget::{ActionIcon, Column, Row, TabPanel};
 
 use proxmox_client::ApiResponseData;
 use proxmox_yew_comp::{AclContext, ApiLoadCallback, EditWindow};
 
 use pdm_api_types::pve::{PVE_TAG_SCHEMA, split_pve_tags};
 use pdm_api_types::{ConfigurationState, PRIV_RESOURCE_MODIFY};
+
+use crate::renderer::render_panel_header;
 
 use super::utils::{render_guest_tag, render_guest_tags_limited};
 use super::{GuestInfo, GuestType, action_tooltip, config_change_blocked};
@@ -35,6 +38,10 @@ pub struct GuestTags {
     /// The config lock of the guest, which blocks changes.
     #[prop_or_default]
     lock: Option<AttrValue>,
+    #[prop_or_default]
+    title: Option<Html>,
+    #[prop_or_default]
+    tools: Vec<Html>,
 }
 
 impl GuestTags {
@@ -52,6 +59,19 @@ impl GuestTags {
             tags,
             lock: lock.map(AttrValue::from),
         })
+    }
+
+    /// Returns `tabs` with a header that shows the tags and edit icon on a line below the title
+    /// and tools when the guest has tags, or places the edit icon in the title row when it has
+    /// none.
+    pub fn render_tab_panel(mut self, mut tabs: TabPanel) -> Html {
+        self.title = tabs.title.take();
+        self.tools = std::mem::take(&mut tabs.tools);
+        Column::new()
+            .class(FlexFit)
+            .with_child(self)
+            .with_child(tabs)
+            .into()
     }
 }
 
@@ -293,14 +313,21 @@ impl Component for PdmGuestTags {
             blocked,
         );
         let tags = self.saved.as_ref().unwrap_or(&props.tags);
-        let content = Row::new()
-            .gap(2)
-            .class(AlignItems::Center)
-            .min_width(0)
-            .with_child(render_guest_tags_limited(tags, HEADER_TAGS))
-            .with_child(edit);
+        let (title_action, line) = if tags.is_empty() {
+            (Some(edit.into()), None)
+        } else {
+            let line = Row::new()
+                .gap(2)
+                .class(AlignItems::Center)
+                .min_width(0)
+                .with_child(render_guest_tags_limited(tags, HEADER_TAGS))
+                .with_child(edit);
+            (None, Some(line.into()))
+        };
+        let header =
+            render_panel_header(props.title.clone(), title_action, props.tools.clone(), line);
 
-        html! {<>{content}{editor}</>}
+        html! {<>{header}{editor}</>}
     }
 }
 

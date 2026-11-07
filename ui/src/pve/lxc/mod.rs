@@ -12,7 +12,7 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use proxmox_deb_version::Version;
 use pwt::css::FlexFit;
 use pwt::prelude::*;
-use pwt::widget::{Button, Column, Container, Fa, Row, TabBarItem, TabPanel, Tooltip};
+use pwt::widget::{Button, Column, Container, TabBarItem, TabPanel, Tooltip};
 use pwt_macros::builder;
 
 use pdm_api_types::resource::{PveLxcResource, PveResource};
@@ -25,7 +25,7 @@ use crate::pve::{
     render_config_readonly_hint,
 };
 use crate::remotes::RemoteTaskList;
-use crate::renderer::{render_tab_panel_with_header_line, render_title_row};
+use crate::renderer::{render_panel_title, render_title_row};
 use crate::widget::SnapshotWindow;
 
 #[derive(Clone, Debug, Properties, PartialEq)]
@@ -120,12 +120,11 @@ impl yew::Component for LxcPanelComp {
             props.info.tags.clone(),
             props.info.lock.clone(),
         );
-        let title: Html = Row::new()
-            .gap(2)
-            .class(pwt::css::AlignItems::Baseline)
-            .with_child(Fa::new("cube"))
-            .with_child(tr! {"CT '{0}'", render_lxc_name(&props.info, true)})
-            .into();
+        let title = render_panel_title(
+            "cube",
+            tr! {"CT '{0}'", render_lxc_name(&props.info, true)},
+            None,
+        );
 
         let mut tabs = TabPanel::new()
             .router(true)
@@ -312,7 +311,7 @@ impl yew::Component for LxcPanelComp {
                 },
             );
         }
-        render_tab_panel_with_header_line(tabs, tags.into())
+        tags.render_tab_panel(tabs)
     }
 }
 
