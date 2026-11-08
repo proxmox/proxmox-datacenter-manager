@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Error, bail, format_err};
 use futures::StreamExt;
 
-use crate::acl::PlacementPermissions;
+use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err, list_subdirs_api_method,
 };
@@ -35,7 +35,7 @@ use pve_api_types::{ClusterResourceKind, ClusterResourceType};
 
 use super::resources::{map_pve_lxc, map_pve_node, map_pve_qemu, map_pve_storage};
 
-use crate::acl::Access;
+use crate::acl::{Access, PlacementPermissions};
 use crate::api::remotes::RemoteIterator;
 use crate::connection::PveClient;
 use crate::connection::{self, probe_tls_connection};
@@ -153,6 +153,50 @@ fn connect_to_remote(
     id: &str,
 ) -> Result<Arc<PveClient>, Error> {
     connect(get_remote(config, id)?)
+}
+
+/// A PVE remote and its client for a call that first discovers state on the remote. A discovery
+/// result may only be acted upon after [`Self::recheck`] with the check that authorized the call.
+struct GuestDispatch<A, T> {
+    remote: Remote,
+    client: Arc<PveClient>,
+    authorize: A,
+    /// The privileges of the last check.
+    access: Access,
+    /// The result of the last check.
+    checked: T,
+}
+
+impl<A, T> GuestDispatch<A, T>
+where
+    A: Fn(&Access) -> Result<T, Error>,
+{
+    fn connect(access: &Access, remote: &str, authorize: A) -> Result<Self, Error> {
+        let checked = authorize(access)?;
+        let remote = get_remote(access.remotes()?, remote)?.clone();
+        let client = connect(&remote)?;
+        Ok(Self {
+            remote,
+            client,
+            authorize,
+            access: access.clone(),
+            checked,
+        })
+    }
+
+    fn recheck(&mut self, lock: Option<&ApiLockGuard>) -> Result<(), Error> {
+        let caller = self.access.auth_id();
+        (self.access, self.checked) =
+            super::remotes::recheck_dispatch(&self.remote, caller, lock, &self.authorize)?;
+        Ok(())
+    }
+
+    /// Await a discovery made with the client and return its result only once rechecked.
+    async fn discover<D>(&mut self, discovery: impl Future<Output = D>) -> Result<D, Error> {
+        let result = discovery.await;
+        self.recheck(None)?;
+        Ok(result)
+    }
 }
 
 /// Load remote config, look up a PVE remote by id and connect.

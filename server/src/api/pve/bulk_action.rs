@@ -4,10 +4,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 use http::StatusCode;
 
-use crate::acl::PlacementPermissions;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
@@ -16,7 +15,7 @@ use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 use pdm_api_types::{
-    Authid, BULK_ACTION_GUESTS_SCHEMA, BULK_ACTION_MAX_WORKERS_SCHEMA, BULK_MIGRATE_ONLINE_SCHEMA,
+    BULK_ACTION_GUESTS_SCHEMA, BULK_ACTION_MAX_WORKERS_SCHEMA, BULK_MIGRATE_ONLINE_SCHEMA,
     BULK_MIGRATE_WITH_LOCAL_DISKS_SCHEMA, BULK_SHUTDOWN_FORCE_STOP_SCHEMA,
     BULK_SHUTDOWN_TIMEOUT_SCHEMA, NODE_SCHEMA, PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE,
     PRIV_RESOURCE_POWER_MANAGEMENT, RemoteUpid, privs_to_priv_names,
@@ -26,9 +25,11 @@ use pve_api_types::{
     ClusterResourceKind, ClusterResourceType, PveUpid,
 };
 
+use crate::acl::Access;
 use crate::connection::PveClient;
+use crate::context::PdmApplication;
 
-use super::{connect_to_remote, new_remote_upid};
+use super::{GuestDispatch, new_remote_upid};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -78,11 +79,16 @@ async fn bulk_start(
     vms: Vec<u32>,
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<RemoteUpid, Error> {
-    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
-    run_bulk_action(pve, &remote, &vms, |pve, vms| async move {
-        pve.bulk_start_guests(start_params(vms, max_workers)).await
-    })
+    run_bulk_action(
+        &Access::new(rpcenv, &app)?,
+        &remote,
+        &vms,
+        PRIV_RESOURCE_POWER_MANAGEMENT,
+        None,
+        |pve, vms| async move { pve.bulk_start_guests(start_params(vms, max_workers)).await },
+    )
     .await
 }
 
@@ -125,12 +131,19 @@ async fn bulk_shutdown(
     timeout: Option<u16>,
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<RemoteUpid, Error> {
-    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_POWER_MANAGEMENT)?;
-    run_bulk_action(pve, &remote, &vms, |pve, vms| async move {
-        let params = shutdown_params(vms, force_stop, timeout, max_workers);
-        pve.bulk_shutdown_guests(params).await
-    })
+    run_bulk_action(
+        &Access::new(rpcenv, &app)?,
+        &remote,
+        &vms,
+        PRIV_RESOURCE_POWER_MANAGEMENT,
+        None,
+        |pve, vms| async move {
+            let params = shutdown_params(vms, force_stop, timeout, max_workers);
+            pve.bulk_shutdown_guests(params).await
+        },
+    )
     .await
 }
 
@@ -162,12 +175,19 @@ async fn bulk_hibernate(
     vms: Vec<u32>,
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<RemoteUpid, Error> {
-    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_MANAGE)?;
-    run_bulk_action(pve, &remote, &vms, |pve, vms| async move {
-        pve.bulk_suspend_guests(hibernate_params(vms, max_workers))
-            .await
-    })
+    run_bulk_action(
+        &Access::new(rpcenv, &app)?,
+        &remote,
+        &vms,
+        PRIV_RESOURCE_MANAGE,
+        None,
+        |pve, vms| async move {
+            pve.bulk_suspend_guests(hibernate_params(vms, max_workers))
+                .await
+        },
+    )
     .await
 }
 
@@ -236,6 +256,7 @@ fn hibernate_params(vms: Vec<u32>, max_workers: Option<u8>) -> BulkSuspendGuests
 /// Migrate guests within a Proxmox VE remote to `target` with the cluster-wide bulk migrate.
 /// Guests already on `target` are skipped, and `online` triggers a restart migration for running
 /// containers. Requires `pve-manager 9.0.13` or newer on the remote.
+#[allow(clippy::too_many_arguments)]
 async fn bulk_migrate(
     remote: String,
     vms: Vec<u32>,
@@ -244,14 +265,20 @@ async fn bulk_migrate(
     with_local_disks: Option<bool>,
     max_workers: Option<u8>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<RemoteUpid, Error> {
-    let pve = bulk_client(rpcenv, &remote, &vms, PRIV_RESOURCE_MIGRATE)?;
-    let resources = pve.cluster_resources(None).await?;
-    ensure_target_node(&remote, &target, &resources)?;
-    let vms = existing_guests(&remote, &vms, &resources)?;
-    let params = migrate_params(vms, target, online, with_local_disks, max_workers);
-    let upid = map_bulk_result(&remote, pve.bulk_migrate_guests(params).await)?;
-    new_remote_upid(remote, upid).await
+    run_bulk_action(
+        &Access::new(rpcenv, &app)?,
+        &remote,
+        &vms,
+        PRIV_RESOURCE_MIGRATE,
+        Some(&target),
+        |pve, vms| {
+            let params = migrate_params(vms, target.clone(), online, with_local_disks, max_workers);
+            async move { pve.bulk_migrate_guests(params).await }
+        },
+    )
+    .await
 }
 
 fn migrate_params(
@@ -285,22 +312,8 @@ fn ensure_target_node(
     Ok(())
 }
 
-/// Connect to the remote only if every selected guest permits the operation.
-fn bulk_client(
-    rpcenv: &mut dyn RpcEnvironment,
-    remote: &str,
-    vms: &[u32],
-    privilege: u64,
-) -> Result<Arc<PveClient>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
-
-    let denied = guests_lacking_privilege(remote, vms, privilege, |path| {
-        user_info.lookup_privs(&auth_id, path)
-    });
+fn check_guests(access: &Access, remote: &str, vms: &[u32], privilege: u64) -> Result<(), Error> {
+    let denied = guests_lacking_privilege(remote, vms, privilege, |path| access.privs(path));
     if !denied.is_empty() {
         http_bail!(
             FORBIDDEN,
@@ -309,7 +322,7 @@ fn bulk_client(
             join_vmids(&denied),
         );
     }
-    connect_to_remote(&user_info.placement()?.remotes()?.0, remote)
+    Ok(())
 }
 
 /// Returns the guests on whose path `lookup_privs` lacks `privilege`, sorted.
@@ -333,18 +346,27 @@ fn guests_lacking_privilege(
 /// Run the cluster-wide bulk action for `vms` after checking all exist on the remote, and track
 /// the returned task.
 async fn run_bulk_action<F, Fut>(
-    pve: Arc<PveClient>,
+    access: &Access,
     remote: &str,
     vms: &[u32],
+    privilege: u64,
+    target: Option<&str>,
     call: F,
 ) -> Result<RemoteUpid, Error>
 where
     F: FnOnce(Arc<PveClient>, Vec<u32>) -> Fut,
     Fut: Future<Output = Result<PveUpid, proxmox_client::Error>>,
 {
-    let resources = pve.cluster_resources(Some(ClusterResourceKind::Vm)).await?;
+    let authorize = |access: &Access| check_guests(access, remote, vms, privilege);
+    let mut dispatch = GuestDispatch::connect(access, remote, authorize)?;
+    let kind = target.is_none().then_some(ClusterResourceKind::Vm);
+    let client = Arc::clone(&dispatch.client);
+    let resources = dispatch.discover(client.cluster_resources(kind)).await??;
+    if let Some(target) = target {
+        ensure_target_node(remote, target, &resources)?;
+    }
     let vms = existing_guests(remote, vms, &resources)?;
-    let upid = map_bulk_result(remote, call(pve, vms).await)?;
+    let upid = map_bulk_result(remote, call(dispatch.client, vms).await)?;
     new_remote_upid(remote.to_string(), upid).await
 }
 
@@ -404,6 +426,8 @@ mod tests {
     use proxmox_access_control::acl::AclTree;
     use proxmox_router::HttpError;
     use serde_json::json;
+
+    use pdm_api_types::Authid;
 
     use super::*;
 

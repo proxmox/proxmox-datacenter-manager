@@ -3,8 +3,7 @@ use std::sync::Once;
 use http::{Method, StatusCode};
 use proxmox_access_control::{CachedUserInfo, acl};
 use proxmox_client::Error as ClientError;
-use proxmox_router::cli::CliEnvironment;
-use proxmox_router::{ApiHandler, RpcEnvironment, check_api_permission};
+use proxmox_router::{ApiHandler, check_api_permission};
 use pve_api_types::{
     BulkShutdownGuests, BulkStartGuests, ClusterResource, ClusterResourceKind, PveUpid,
 };
@@ -84,9 +83,8 @@ async fn bulk_power_requires_each_guest_and_keeps_remote_refusals() {
     setup_acl();
     let state = common::TestRemoteState::default();
     let factory = common::TestApplication::new().with_pve_remote("r", state.clone(), PowerClient);
-    let _app = server::context::init_with_factory(&factory).unwrap();
-    let mut env = CliEnvironment::new();
-    env.set_auth_id(Some("operator@pdm".into()));
+    let app = server::context::init_with_factory(&factory).unwrap();
+    let mut env = common::rpcenv_as("operator@pdm", &app);
     for action in ["start", "shutdown", "migrate", "hibernate"] {
         let method = server::api::pve::ROUTER
             .find_method(

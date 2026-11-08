@@ -120,6 +120,29 @@ pub fn get_remote_for_node<'a>(
     Ok(remote)
 }
 
+/// Reauthorize `caller` from a fresh snapshot before acting on what a call learned from `original`.
+/// A move alone need not invalidate it, but a different remote must never receive the resulting
+/// operation.
+///
+/// A caller holding the remote configuration `lock` pairs the result with secrets read under it,
+/// so its snapshot is read from the files, not from the shared cache.
+pub(crate) fn recheck_dispatch<T>(
+    original: &Remote,
+    caller: &Authid,
+    lock: Option<&ApiLockGuard>,
+    authorize: impl FnOnce(&Access) -> Result<T, Error>,
+) -> Result<(Access, T), Error> {
+    let app = crate::context::pdm_application();
+    let access = match lock {
+        Some(_) => Access::loaded(caller.clone(), &app)?,
+        None => Access::for_caller(caller.clone(), &app)?,
+    };
+    let checked = authorize(&access)?;
+    let current = get_remote(access.remotes()?, &original.id)?;
+    connection::check_dispatch_target(original, current)?;
+    Ok((access, checked))
+}
+
 /// Builder for iterating over remotes with optional filtering.
 ///
 /// Loads the remote config once, skips disabled remotes and provides chainable filter methods.

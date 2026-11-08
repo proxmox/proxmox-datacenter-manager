@@ -350,6 +350,22 @@ pub(crate) fn ensure_remote_enabled(remote: &Remote) -> Result<(), Error> {
     Ok(())
 }
 
+/// Keep a discovered node bound to its original connection target.
+pub(crate) fn check_dispatch_target(original: &Remote, current: &Remote) -> Result<(), Error> {
+    ensure_remote_enabled(current)?;
+    if current.ty != original.ty
+        || current.nodes != original.nodes
+        || current.authid != original.authid
+        || current.token != original.token
+    {
+        return Err(http_err!(
+            CONFLICT,
+            "remote configuration changed during discovery"
+        ));
+    }
+    Ok(())
+}
+
 pub type PveClient = dyn pve_api_types::client::PveClient + Send + Sync;
 
 /// A cached client for a remote (to reuse connections and share info about connection issues in
