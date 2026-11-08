@@ -1,7 +1,6 @@
-use anyhow::{Context, Error, bail};
+use anyhow::{Error, bail};
 use futures::TryFutureExt;
 
-use crate::acl::PlacementPermissions;
 use proxmox_router::{
     ApiMethod, Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method,
 };
@@ -11,10 +10,9 @@ use proxmox_sortable_macro::sortable;
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::{
-    Authid, CIDR_FORMAT, ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT,
-    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY,
-    PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE, RemoteUpid, SNAPSHOT_NAME_SCHEMA,
-    VMID_SCHEMA,
+    CIDR_FORMAT, ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE,
+    PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE,
+    RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
 };
 
 use pve_api_types::{
@@ -30,9 +28,9 @@ use crate::context::PdmApplication;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
-    QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagAccess, check_migration_privs,
-    check_qemu_startup_change_privs, check_tag_change_privs, check_tag_update, connect_to_remote,
-    find_node_for_vm, guest_target, new_migration_upid, new_remote_upid, query_all_nodes,
+    GuestRef, QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagAccess,
+    check_qemu_startup_change_privs, check_tag_change_privs, check_tag_update, find_node_for_vm,
+    guest_target, new_migration_upid, new_remote_upid, prepare_migration, query_all_nodes,
     validate_guest_config_update,
 };
 
@@ -967,55 +965,39 @@ pub async fn qemu_remote_migrate(
     bwlimit: Option<u64>,
     target_endpoint: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<RemoteUpid, Error> {
-    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    check_migration_privs(
-        &user_info,
-        &auth_id,
-        &remote,
-        vmid,
+    let dispatch = prepare_migration(
+        &crate::acl::Access::new(rpcenv, &app)?,
+        GuestRef {
+            remote: &remote,
+            node,
+            vmid,
+        },
         &target,
         target_vmid,
+        target_endpoint.as_deref(),
         delete,
-    )?;
-
-    let source = remote; // let's stick to "source" and "target" naming
-
-    log::info!("remote migration requested");
-
-    if source == target {
-        bail!("source and destination clusters must be different");
-    }
-
-    let (remotes, _) = user_info.placement()?.remotes()?;
-    let target = get_remote(remotes, &target)?;
-    let source_conn = connect_to_remote(remotes, &source)?;
-
-    let node = find_node_for_vm(node, vmid, source_conn.as_ref()).await?;
-
-    let target_node = super::select_migration_target_node(target, target_endpoint.as_deref())?;
-    let target_endpoint = super::build_migration_endpoint(target, target_node)?;
-    let migration_target = super::remote_migration_target(target, target_node);
-
-    log::info!("forwarding remote migration requested");
+    )
+    .await?;
+    let node = dispatch.node;
     let params = pve_api_types::RemoteMigrateQemu {
         target_bridge,
         target_storage,
         delete: Some(delete),
         online: Some(online),
         target_vmid,
-        target_endpoint,
+        target_endpoint: dispatch.target_endpoint,
         bwlimit,
         allow_new_uid: None,
     };
     log::info!("migrating vm {vmid} of node {node:?}");
-    let upid = source_conn.remote_migrate_qemu(&node, vmid, params).await?;
+    let upid = dispatch
+        .client
+        .remote_migrate_qemu(&node, vmid, params)
+        .await?;
 
-    new_migration_upid(source, upid, migration_target).await
+    new_migration_upid(remote, upid, dispatch.target).await
 }
 
 fn encode_term_ticket_path(remote: &str, vmid: u32) -> String {

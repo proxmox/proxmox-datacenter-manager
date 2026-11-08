@@ -35,7 +35,7 @@ use pve_api_types::{ClusterResourceKind, ClusterResourceType};
 
 use super::resources::{map_pve_lxc, map_pve_node, map_pve_qemu, map_pve_storage};
 
-use crate::acl::{Access, PlacementPermissions};
+use crate::acl::Access;
 use crate::api::remotes::RemoteIterator;
 use crate::connection::PveClient;
 use crate::connection::{self, probe_tls_connection};
@@ -985,38 +985,50 @@ pub(super) fn check_qemu_startup_change_privs(
     )
 }
 
-fn check_migration_privs(
-    info: &PlacementPermissions,
-    caller: &Authid,
-    source: &str,
-    vmid: u32,
+struct MigrationDispatch {
+    client: Arc<PveClient>,
+    node: String,
+    target_endpoint: String,
+    target: MigrationTarget,
+}
+
+async fn prepare_migration(
+    access: &Access,
+    source: GuestRef<'_>,
     target: &str,
     target_vmid: Option<u32>,
+    target_endpoint: Option<&str>,
     delete: bool,
-) -> Result<(), Error> {
+) -> Result<MigrationDispatch, Error> {
     let migrate = pdm_api_types::PRIV_RESOURCE_MIGRATE;
-    let required = if delete {
-        migrate | PRIV_RESOURCE_DELETE
-    } else {
-        migrate
+    let destination = GuestRef {
+        remote: target,
+        node: None,
+        vmid: target_vmid.unwrap_or(source.vmid),
     };
-    info.check_privs(
-        caller,
-        &["resource", source, "guest", &vmid.to_string()],
-        required,
-        false,
-    )?;
-    info.check_privs(
-        caller,
-        &[
-            "resource",
-            target,
-            "guest",
-            &target_vmid.unwrap_or(vmid).to_string(),
-        ],
-        migrate,
-        false,
-    )
+    let authorize = |access: &Access| {
+        let delete = if delete { PRIV_RESOURCE_DELETE } else { 0 };
+        source.check(access, migrate | delete)?;
+        destination.check(access, migrate)
+    };
+    let mut dispatch = GuestDispatch::connect(access, source.remote, authorize)?;
+    if source.remote == target {
+        bail!("source and destination clusters must be different");
+    }
+    let result = find_node_for_vm(source.node.clone(), source.vmid, &*dispatch.client).await;
+
+    // Pair the target endpoint with its shadow credential under the remote writer's lock.
+    let lock = pdm_config::remotes::lock_config()?;
+    dispatch.recheck(Some(&lock))?;
+    let node = result?;
+    let target = get_remote(dispatch.access.remotes()?, target)?;
+    let endpoint = select_migration_target_node(target, target_endpoint)?;
+    Ok(MigrationDispatch {
+        client: dispatch.client,
+        node,
+        target_endpoint: build_migration_endpoint(target, endpoint)?,
+        target: remote_migration_target(target, endpoint),
+    })
 }
 
 #[api(

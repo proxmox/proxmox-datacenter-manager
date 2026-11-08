@@ -13,12 +13,18 @@ pub mod common;
 
 const FOLDER_ADMIN: &str = "acl:1:/folder/granted:manager@pdm:Administrator";
 const FOLDER_OPERATOR: &str = "acl:1:/folder/granted:operator@pdm:ResourceOperator";
+const SOURCE_GUEST: &str = "acl:0:/resource/site/guest/100:manager@pdm:Administrator";
+const DESTINATION_GUEST: &str = "acl:0:/resource/dest/guest/200:manager@pdm:Administrator";
 
 /// A change on the PDM side while the remote answers a discovery.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 enum DispatchRace {
     /// The remote moves to a folder without grants.
     Move,
+    /// Only the grant on guest 100 of `site` remains.
+    KeepSourceGuest,
+    /// Only the grant on guest 200 of `dest` remains.
+    KeepDestinationGuest,
     /// All grants are withdrawn.
     Revoke,
 }
@@ -37,6 +43,8 @@ common::test_pve_client!(DispatchClient {
         self.state().set("queries", &(count + 1));
         match self.state().get::<DispatchRace>("race") {
             Some(DispatchRace::Move) => file(&pdm_application(), "other").unwrap(),
+            Some(DispatchRace::KeepSourceGuest) => common::set_acl(SOURCE_GUEST).unwrap(),
+            Some(DispatchRace::KeepDestinationGuest) => common::set_acl(DESTINATION_GUEST).unwrap(),
             Some(DispatchRace::Revoke) => common::set_acl("").unwrap(),
             None => (),
         }
@@ -56,6 +64,20 @@ common::test_pve_client!(DispatchClient {
     }
 
     async fn set_lxc_firewall_options(&self, _: &str, _: u32, _: pve_api_types::UpdateGuestFirewallOptions) -> Result<(), ClientError> {
+        self.state().set("forwarded", &true);
+        Err(ClientError::Client("fake operation".into()))
+    }
+
+    async fn remote_migrate_qemu(&self, _: &str, _: u32, params: pve_api_types::RemoteMigrateQemu) -> Result<PveUpid, ClientError> {
+        assert_eq!(params.target_vmid, Some(200));
+        assert_eq!(params.delete, Some(true));
+        self.state().set("forwarded", &true);
+        Err(ClientError::Client("fake operation".into()))
+    }
+
+    async fn remote_migrate_lxc(&self, _: &str, _: u32, params: pve_api_types::RemoteMigrateLxc) -> Result<PveUpid, ClientError> {
+        assert_eq!(params.target_vmid, Some(200));
+        assert_eq!(params.delete, Some(true));
         self.state().set("forwarded", &true);
         Err(ClientError::Client("fake operation".into()))
     }
@@ -211,5 +233,65 @@ async fn guest_calls_with_a_node_check_once_without_discovery() -> Result<(), Er
             assert!(forwarded);
         },
     )
+    .await
+}
+
+/// Migrate guest 100 of `site` to guest 200 of `dest` for both guest types, each on a fresh
+/// setup, and check the result and whether the migration reached the source remote.
+async fn for_each_migration(
+    race: Option<DispatchRace>,
+    check: impl Fn(Result<Value, Error>, bool),
+) -> Result<(), Error> {
+    let raw = "pve: site\n\tauthid manager@test!pdm\n\tnodes 10.0.0.1\n\ttoken -\n\n\
+        pve: dest\n\tauthid manager@test!pdm\n\tnodes 10.0.0.2\n\ttoken -\n";
+    for guest in ["qemu", "lxc"] {
+        let test = setup(&format!("{SOURCE_GUEST}\n{DESTINATION_GUEST}"), race)?;
+        test.app
+            .remote_config()
+            .write(Remote::parse_section_config("test", raw)?)?;
+        let params = json!({
+            "remote": "site",
+            "vmid": 100,
+            "target": "dest",
+            "target-vmid": 200,
+            "delete": true,
+            "target-endpoint": "10.0.0.2",
+            "target-storage": [],
+            "target-bridge": [],
+        });
+        let path = ["remotes", "site", guest, "100", "remote-migrate"];
+        let result = call_as(&test, "manager@pdm", Method::POST, &path, params).await;
+        check(result, outcome(&test).1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn migration_rechecks_the_destination_guest() -> Result<(), Error> {
+    for_each_migration(Some(DispatchRace::KeepSourceGuest), |result, forwarded| {
+        common::assert_http_error!(result, StatusCode::FORBIDDEN);
+        assert!(!forwarded);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn migration_rechecks_the_source_guest() -> Result<(), Error> {
+    for_each_migration(
+        Some(DispatchRace::KeepDestinationGuest),
+        |result, forwarded| {
+            common::assert_http_error!(result, StatusCode::FORBIDDEN);
+            assert!(!forwarded);
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn migration_reaches_the_source_with_both_guests_granted() -> Result<(), Error> {
+    for_each_migration(None, |result, forwarded| {
+        assert_reached(result);
+        assert!(forwarded);
+    })
     .await
 }

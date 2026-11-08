@@ -30,6 +30,11 @@ Additionally, the platform supports live migration of guests. This capability ex
 between independent clusters, facilitating load balancing and planned maintenance while maintaining
 high availability.
 
+Cross-remote migration hands the API token of Proxmox Datacenter Manager on the target remote to
+the source cluster. Use it only between remotes whose administrators can be trusted with that
+credential. Proxmox Datacenter Manager checks migration privileges on the source and target guests,
+but these checks do not restrict what the token can do on the target.
+
 Data Collection
 ---------------
 

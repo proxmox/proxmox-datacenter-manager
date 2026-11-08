@@ -197,7 +197,9 @@ is the power action that fits the status of the guest:
 Templates have no power actions. The other icons are:
 
 * **Migrate**: migrate the guest to another node, within the same remote
-  (cluster) or across remotes.
+  (cluster) or across remotes. For a cross-remote migration the source cluster
+  receives the API token of Proxmox Datacenter Manager on the target remote.
+  Only migrate between remotes whose administrators you trust with that token.
 * **Open Guest**: open the panel of the guest on the page of its remote, with
   its status, notes, configuration, and tasks.
 * **More Actions**: a menu with the other power actions that the status of the

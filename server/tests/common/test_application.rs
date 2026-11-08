@@ -251,9 +251,9 @@ impl RemoteConfig for TestApplication {
 
     fn read_secret_token(
         &self,
-        _remote: &pdm_api_types::remotes::Remote,
+        remote: &pdm_api_types::remotes::Remote,
     ) -> Result<String, anyhow::Error> {
-        unimplemented!()
+        Ok(format!("test-token-{}", remote.id))
     }
 
     fn lock(&self) -> Result<proxmox_product_config::ApiLockGuard, Error> {
