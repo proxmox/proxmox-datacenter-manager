@@ -40,6 +40,7 @@ use crate::parallel_fetcher::DEFAULT_MAX_CONNECTIONS_PER_REMOTE;
 use crate::remote_tasks;
 use crate::remote_updates::get_available_updates_for_remote;
 
+mod bulk_action;
 mod firewall;
 mod lxc;
 mod node;
@@ -75,6 +76,7 @@ const MAIN_ROUTER: Router = Router::new()
 
 #[sortable]
 const REMOTE_SUBDIRS: SubdirMap = &sorted!([
+    ("bulk-action", &bulk_action::ROUTER),
     ("lxc", &lxc::ROUTER),
     ("firewall", &firewall::CLUSTER_FW_ROUTER),
     ("nodes", &NODES_ROUTER),
