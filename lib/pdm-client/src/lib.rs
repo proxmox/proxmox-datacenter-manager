@@ -726,6 +726,97 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.get(&query).await?.expect_json()?.data)
     }
 
+    /// Start guests of a remote with the cluster-wide bulk start, also those not set to start at
+    /// boot. Returns the started remote task.
+    pub async fn pve_bulk_start(
+        &self,
+        remote: &str,
+        vms: &[u32],
+        max_workers: Option<u8>,
+    ) -> Result<RemoteUpid, Error> {
+        let mut request = json!({ "vms": vms });
+        if let Some(max_workers) = max_workers {
+            request["max-workers"] = max_workers.into();
+        }
+        self.pve_bulk_action(remote, "start", &request).await
+    }
+
+    /// Shut down guests of a remote with the cluster-wide bulk shutdown. When `force_stop` is
+    /// omitted, it defaults to `true` (matching Proxmox VE) and is sent explicitly. Paused virtual
+    /// machines are skipped unless `force_stop` is enabled. Returns the started remote task.
+    pub async fn pve_bulk_shutdown(
+        &self,
+        remote: &str,
+        vms: &[u32],
+        force_stop: Option<bool>,
+        timeout: Option<u16>,
+        max_workers: Option<u8>,
+    ) -> Result<RemoteUpid, Error> {
+        let mut request = json!({
+            "vms": vms,
+            "force-stop": force_stop.unwrap_or(true),
+        });
+        if let Some(timeout) = timeout {
+            request["timeout"] = timeout.into();
+        }
+        if let Some(max_workers) = max_workers {
+            request["max-workers"] = max_workers.into();
+        }
+        self.pve_bulk_action(remote, "shutdown", &request).await
+    }
+
+    /// Hibernate virtual machines of a remote with the cluster-wide bulk suspend, which skips
+    /// containers. Returns the started remote task.
+    pub async fn pve_bulk_hibernate(
+        &self,
+        remote: &str,
+        vms: &[u32],
+        max_workers: Option<u8>,
+    ) -> Result<RemoteUpid, Error> {
+        let mut request = json!({ "vms": vms });
+        if let Some(max_workers) = max_workers {
+            request["max-workers"] = max_workers.into();
+        }
+        self.pve_bulk_action(remote, "hibernate", &request).await
+    }
+
+    /// Migrate guests of a remote to `target` with the cluster-wide bulk migrate, skipping guests
+    /// already on `target`. Returns the started remote task.
+    pub async fn pve_bulk_migrate(
+        &self,
+        remote: &str,
+        vms: &[u32],
+        target: &str,
+        online: Option<bool>,
+        with_local_disks: Option<bool>,
+        max_workers: Option<u8>,
+    ) -> Result<RemoteUpid, Error> {
+        let mut request = json!({
+            "vms": vms,
+            "target": target,
+        });
+        if let Some(online) = online {
+            request["online"] = online.into();
+        }
+        if let Some(with_local_disks) = with_local_disks {
+            request["with-local-disks"] = with_local_disks.into();
+        }
+        if let Some(max_workers) = max_workers {
+            request["max-workers"] = max_workers.into();
+        }
+        self.pve_bulk_action(remote, "migrate", &request).await
+    }
+
+    async fn pve_bulk_action(
+        &self,
+        remote: &str,
+        action: &str,
+        request: &Value,
+    ) -> Result<RemoteUpid, Error> {
+        let path = format!("/api2/extjs/pve/remotes/{remote}/bulk-action/guest/{action}");
+        Ok(self.0.post(&path, request).await?.expect_json()?.data)
+    }
+
     pub async fn pve_list_qemu(
         &self,
         remote: &str,
