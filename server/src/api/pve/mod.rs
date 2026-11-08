@@ -39,7 +39,7 @@ use crate::acl::{Access, PlacementPermissions};
 use crate::api::remotes::RemoteIterator;
 use crate::connection::PveClient;
 use crate::connection::{self, probe_tls_connection};
-use crate::context::PdmApplication;
+use crate::context::{PdmApplication, pdm_application};
 use crate::parallel_fetcher::DEFAULT_MAX_CONNECTIONS_PER_REMOTE;
 use crate::remote_tasks;
 use crate::remote_tasks::task_cache::MigrationTarget;
@@ -155,6 +155,22 @@ fn connect_to_remote(
     connect(get_remote(config, id)?)
 }
 
+/// A guest addressed by an API call. Without a node, the call discovers it on the remote.
+struct GuestRef<'a> {
+    remote: &'a str,
+    node: Option<String>,
+    vmid: u32,
+}
+
+impl GuestRef<'_> {
+    fn check(&self, access: &Access, privilege: u64) -> Result<(), Error> {
+        access.check(
+            &["resource", self.remote, "guest", &self.vmid.to_string()],
+            privilege,
+        )
+    }
+}
+
 /// A PVE remote and its client for a call that first discovers state on the remote. A discovery
 /// result may only be acted upon after [`Self::recheck`] with the check that authorized the call.
 struct GuestDispatch<A, T> {
@@ -196,6 +212,24 @@ where
         let result = discovery.await;
         self.recheck(None)?;
         Ok(result)
+    }
+
+    /// Connect for a call on `guest` and find its node unless the caller named it.
+    async fn locate(
+        access: &Access,
+        guest: &GuestRef<'_>,
+        authorize: A,
+    ) -> Result<(Self, String), Error> {
+        let mut dispatch = Self::connect(access, guest.remote, authorize)?;
+        let node = match &guest.node {
+            Some(node) => node.clone(),
+            None => {
+                let client = Arc::clone(&dispatch.client);
+                let discovery = find_node_for_vm(None, guest.vmid, &*client);
+                dispatch.discover(discovery).await??
+            }
+        };
+        Ok((dispatch, node))
     }
 }
 
@@ -466,6 +500,20 @@ fn build_migration_endpoint(remote: &Remote, node: &NodeUrl) -> Result<String, E
         endpoint.push_str(fp);
     }
     Ok(endpoint)
+}
+
+async fn guest_target(
+    rpcenv: &mut dyn RpcEnvironment,
+    remote: &str,
+    node: Option<String>,
+    vmid: u32,
+    privilege: u64,
+) -> Result<(Arc<PveClient>, String), Error> {
+    let access = Access::new(rpcenv, &pdm_application())?;
+    let guest = GuestRef { remote, node, vmid };
+    let authorize = |access: &Access| guest.check(access, privilege);
+    let (dispatch, node) = GuestDispatch::locate(&access, &guest, authorize).await?;
+    Ok((dispatch.client, node))
 }
 
 async fn find_node_for_vm(

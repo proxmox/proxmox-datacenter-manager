@@ -32,8 +32,8 @@ use crate::remote_tasks::task_cache::MigrationTarget;
 use super::{
     QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagAccess, check_migration_privs,
     check_qemu_startup_change_privs, check_tag_change_privs, check_tag_update, connect_to_remote,
-    connect_to_remote_by_id, find_node_for_vm, new_migration_upid, new_remote_upid,
-    query_all_nodes, validate_guest_config_update,
+    find_node_for_vm, guest_target, new_migration_upid, new_remote_upid, query_all_nodes,
+    validate_guest_config_update,
 };
 
 pub const ROUTER: Router = Router::new()
@@ -178,10 +178,9 @@ pub async fn qemu_get_config(
     vmid: u32,
     state: ConfigurationState,
     snapshot: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<pve_api_types::QemuConfig, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
 
     Ok(pve
         .qemu_get_config(&node, vmid, state.current(), snapshot)
@@ -279,10 +278,9 @@ pub async fn qemu_get_pending(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<PendingConfigValue>, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
 
     Ok(pve.qemu_get_pending(&node, vmid).await?)
 }
@@ -309,10 +307,9 @@ pub async fn qemu_get_status(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<pve_api_types::QemuStatus, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
 
     Ok(pve.qemu_get_status(&node, vmid).await?)
 }
@@ -338,10 +335,10 @@ pub async fn qemu_start(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let upid = pve
         .start_qemu_async(&node, vmid, Default::default())
@@ -377,10 +374,10 @@ pub async fn qemu_stop(
     node: Option<String>,
     vmid: u32,
     overrule_shutdown: Option<bool>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let params = pve_api_types::StopQemu {
         overrule_shutdown,
@@ -412,10 +409,10 @@ pub async fn qemu_shutdown(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let upid = pve
         .shutdown_qemu_async(&node, vmid, Default::default())
@@ -446,10 +443,10 @@ pub async fn qemu_reboot(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let upid = pve
         .reboot_qemu_async(&node, vmid, Default::default())
@@ -479,10 +476,9 @@ pub async fn qemu_reset(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
 
     let upid = pve
         .reset_qemu_async(&node, vmid, Default::default())
@@ -520,10 +516,9 @@ pub async fn qemu_suspend(
     node: Option<String>,
     vmid: u32,
     todisk: Option<bool>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
 
     let params = pve_api_types::SuspendQemu {
         todisk,
@@ -555,10 +550,9 @@ pub async fn qemu_resume(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
 
     let upid = pve
         .resume_qemu_async(&node, vmid, Default::default())
@@ -592,9 +586,9 @@ pub async fn qemu_list_snapshots(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::QemuSnapshot>, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
     Ok(pve.qemu_list_snapshots(&node, vmid).await?)
 }
 
@@ -633,9 +627,9 @@ pub async fn qemu_create_snapshot(
     snapname: String,
     description: Option<String>,
     vmstate: Option<bool>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let params = pve_api_types::CreateQemuSnapshot {
         snapname,
         description,
@@ -668,9 +662,9 @@ pub async fn qemu_delete_snapshot(
     node: Option<String>,
     vmid: u32,
     snapname: String,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let upid = pve
         .delete_qemu_snapshot(&node, vmid, &snapname, Default::default())
         .await?;
@@ -708,9 +702,9 @@ pub async fn qemu_rollback_snapshot(
     vmid: u32,
     snapname: String,
     start: Option<bool>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let params = pve_api_types::RollbackQemuSnapshot {
         start,
         sync_time_on_resume: None,
@@ -749,9 +743,9 @@ pub async fn qemu_update_snapshot_config(
     vmid: u32,
     snapname: String,
     description: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let params = pve_api_types::UpdateQemuSnapshotConfig { description };
     pve.update_qemu_snapshot_config(&node, vmid, &snapname, params)
         .await?;
@@ -828,12 +822,11 @@ pub async fn qemu_migrate(
     target: String,
     target_storage: Option<Vec<String>>,
     with_local_disks: Option<bool>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
     log::info!("in-cluster migration requested for remote {remote:?} vm {vmid} to node {target:?}");
 
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MIGRATE).await?;
 
     if node == target {
         bail!("refusing migration to the same node");
@@ -889,10 +882,9 @@ async fn qemu_migrate_preconditions(
     node: Option<String>,
     target: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<QemuMigratePreconditions, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MIGRATE).await?;
 
     let res = pve.qemu_migrate_preconditions(&node, vmid, target).await?;
     Ok(res)

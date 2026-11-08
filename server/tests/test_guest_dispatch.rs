@@ -11,6 +11,7 @@ use server::context::{PdmApplication, pdm_application};
 
 pub mod common;
 
+const FOLDER_ADMIN: &str = "acl:1:/folder/granted:manager@pdm:Administrator";
 const FOLDER_OPERATOR: &str = "acl:1:/folder/granted:operator@pdm:ResourceOperator";
 
 /// A change on the PDM side while the remote answers a discovery.
@@ -47,6 +48,16 @@ common::test_pve_client!(DispatchClient {
                 serde_json::from_value(guest).unwrap()
             })
             .into())
+    }
+
+    async fn qemu_firewall_options(&self, _: &str, _: u32) -> Result<pve_api_types::GuestFirewallOptions, ClientError> {
+        self.state().set("forwarded", &true);
+        Err(ClientError::Client("fake operation".into()))
+    }
+
+    async fn set_lxc_firewall_options(&self, _: &str, _: u32, _: pve_api_types::UpdateGuestFirewallOptions) -> Result<(), ClientError> {
+        self.state().set("forwarded", &true);
+        Err(ClientError::Client("fake operation".into()))
     }
 
     async fn bulk_start_guests(&self, _: BulkStartGuests) -> Result<PveUpid, ClientError> {
@@ -130,4 +141,75 @@ async fn bulk_start_reaches_the_remote_after_one_discovery() -> Result<(), Error
     assert_eq!(queries, 1);
     assert!(forwarded);
     Ok(())
+}
+
+/// Call the firewall options of guest 100 for both guest types, each on a fresh setup, and check
+/// the result, the number of discoveries and whether the call reached the remote.
+async fn for_each_firewall_call(
+    acl: &str,
+    race: Option<DispatchRace>,
+    node: Option<&str>,
+    check: impl Fn(Result<Value, Error>, usize, bool),
+) -> Result<(), Error> {
+    for (guest, method) in [("qemu", Method::GET), ("lxc", Method::PUT)] {
+        let test = setup(acl, race)?;
+        let mut params = json!({"remote": "site", "vmid": 100});
+        if let Some(node) = node {
+            params["node"] = node.into();
+        }
+        let path = ["remotes", "site", guest, "100", "firewall", "options"];
+        let result = call_as(&test, "manager@pdm", method, &path, params).await;
+        let (queries, forwarded) = outcome(&test);
+        check(result, queries, forwarded);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn guest_calls_recheck_privileges_after_finding_the_node() -> Result<(), Error> {
+    for race in [DispatchRace::Move, DispatchRace::Revoke] {
+        for_each_firewall_call(
+            FOLDER_ADMIN,
+            Some(race),
+            None,
+            |result, queries, forwarded| {
+                common::assert_http_error!(result, StatusCode::FORBIDDEN);
+                assert_eq!(queries, 1);
+                assert!(!forwarded);
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn guest_calls_find_the_node_and_reach_the_remote() -> Result<(), Error> {
+    for_each_firewall_call(FOLDER_ADMIN, None, None, |result, queries, forwarded| {
+        assert_reached(result);
+        assert_eq!(queries, 1);
+        assert!(forwarded);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn guest_calls_with_a_node_check_once_without_discovery() -> Result<(), Error> {
+    for_each_firewall_call("", None, Some("pve"), |result, queries, forwarded| {
+        common::assert_http_error!(result, StatusCode::FORBIDDEN);
+        assert_eq!(queries, 0);
+        assert!(!forwarded);
+    })
+    .await?;
+    for_each_firewall_call(
+        FOLDER_ADMIN,
+        None,
+        Some("pve"),
+        |result, queries, forwarded| {
+            assert_reached(result);
+            assert_eq!(queries, 0);
+            assert!(forwarded);
+        },
+    )
+    .await
 }

@@ -26,8 +26,8 @@ use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
     LXC_UPDATE_DELETABLE, LXC_UPDATE_PROPERTIES, TagAccess, check_migration_privs,
-    check_tag_change_privs, check_tag_update, connect_to_remote, connect_to_remote_by_id,
-    new_migration_upid, new_remote_upid, query_all_nodes, validate_guest_config_update,
+    check_tag_change_privs, check_tag_update, connect_to_remote, guest_target, new_migration_upid,
+    new_remote_upid, query_all_nodes, validate_guest_config_update,
 };
 
 use super::find_node_for_vm;
@@ -165,10 +165,9 @@ pub async fn lxc_get_config(
     vmid: u32,
     state: ConfigurationState,
     snapshot: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<pve_api_types::LxcConfig, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
 
     Ok(pve
         .lxc_get_config(&node, vmid, state.current(), snapshot)
@@ -266,10 +265,9 @@ pub async fn lxc_get_pending(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<PendingConfigValue>, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
 
     Ok(pve.lxc_get_pending(&node, vmid).await?)
 }
@@ -296,10 +294,9 @@ pub async fn lxc_get_status(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<pve_api_types::LxcStatus, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
 
     Ok(pve.lxc_get_status(&node, vmid).await?)
 }
@@ -325,10 +322,10 @@ pub async fn lxc_start(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let upid = pve.start_lxc_async(&node, vmid, Default::default()).await?;
 
@@ -360,9 +357,9 @@ pub async fn lxc_list_snapshots(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::LxcSnapshot>, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
     Ok(pve.lxc_list_snapshots(&node, vmid).await?)
 }
 
@@ -395,9 +392,9 @@ pub async fn lxc_create_snapshot(
     vmid: u32,
     snapname: String,
     description: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let params = pve_api_types::CreateLxcSnapshot {
         snapname,
         description,
@@ -429,9 +426,9 @@ pub async fn lxc_delete_snapshot(
     node: Option<String>,
     vmid: u32,
     snapname: String,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let upid = pve
         .delete_lxc_snapshot(&node, vmid, &snapname, Default::default())
         .await?;
@@ -468,9 +465,9 @@ pub async fn lxc_rollback_snapshot(
     vmid: u32,
     snapname: String,
     start: Option<bool>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let params = pve_api_types::RollbackLxcSnapshot { start };
     let upid = pve
         .rollback_lxc_snapshot(&node, vmid, &snapname, params)
@@ -506,9 +503,9 @@ pub async fn lxc_update_snapshot_config(
     vmid: u32,
     snapname: String,
     description: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MANAGE).await?;
     let params = pve_api_types::UpdateLxcSnapshotConfig { description };
     pve.update_lxc_snapshot_config(&node, vmid, &snapname, params)
         .await?;
@@ -542,10 +539,10 @@ pub async fn lxc_stop(
     node: Option<String>,
     vmid: u32,
     overrule_shutdown: Option<bool>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let params = pve_api_types::StopLxc {
         overrule_shutdown,
@@ -577,10 +574,10 @@ pub async fn lxc_shutdown(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let upid = pve
         .shutdown_lxc_async(&node, vmid, Default::default())
@@ -611,10 +608,10 @@ pub async fn lxc_reboot(
     remote: String,
     node: Option<String>,
     vmid: u32,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) =
+        guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_POWER_MANAGEMENT).await?;
 
     let upid = pve
         .reboot_lxc_async(&node, vmid, Default::default())
@@ -681,14 +678,13 @@ pub async fn lxc_migrate(
     target: String,
     target_storage: Option<Vec<String>>,
     timeout: Option<i64>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<RemoteUpid, Error> {
     let bwlimit = bwlimit.map(|n| n as f64);
 
     log::info!("in-cluster migration requested for remote {remote:?} ct {vmid} to node {target:?}");
 
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MIGRATE).await?;
 
     if node == target {
         bail!("refusing migration to the same node");

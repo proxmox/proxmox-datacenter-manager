@@ -17,7 +17,7 @@ use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, Remote};
 use pdm_api_types::{NODE_SCHEMA, VMID_SCHEMA};
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
 
-use super::{connect_to_remote_by_id, find_node_for_vm};
+use super::{connect_to_remote_by_id, guest_target};
 use crate::api::remotes::RemoteIterator;
 use crate::connection::PveClient;
 use crate::context::PdmApplication;
@@ -561,12 +561,9 @@ pub async fn lxc_firewall_options(
     remote: String,
     node: Option<String>,
     vmid: u32,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<pve_api_types::GuestFirewallOptions, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
     Ok(pve.lxc_firewall_options(&node, vmid).await?)
 }
 
@@ -674,12 +671,9 @@ pub async fn qemu_firewall_options(
     remote: String,
     node: Option<String>,
     vmid: u32,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<pve_api_types::GuestFirewallOptions, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
     Ok(pve.qemu_firewall_options(&node, vmid).await?)
 }
 
@@ -708,12 +702,9 @@ pub async fn update_lxc_firewall_options(
     node: Option<String>,
     vmid: u32,
     update: pve_api_types::UpdateGuestFirewallOptions,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MODIFY).await?;
     Ok(pve.set_lxc_firewall_options(&node, vmid, update).await?)
 }
 
@@ -742,12 +733,9 @@ pub async fn update_qemu_firewall_options(
     node: Option<String>,
     vmid: u32,
     update: pve_api_types::UpdateGuestFirewallOptions,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_MODIFY).await?;
     Ok(pve.set_qemu_firewall_options(&node, vmid, update).await?)
 }
 
@@ -776,12 +764,9 @@ pub async fn lxc_firewall_rules(
     remote: String,
     node: Option<String>,
     vmid: u32,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::ListFirewallRules>, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
     Ok(pve.list_lxc_firewall_rules(&node, vmid).await?)
 }
 
@@ -810,11 +795,8 @@ pub async fn qemu_firewall_rules(
     remote: String,
     node: Option<String>,
     vmid: u32,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::ListFirewallRules>, Error> {
-    let pve = connect_to_remote_by_id(&remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-
+    let (pve, node) = guest_target(rpcenv, &remote, node, vmid, PRIV_RESOURCE_AUDIT).await?;
     Ok(pve.list_qemu_firewall_rules(&node, vmid).await?)
 }
