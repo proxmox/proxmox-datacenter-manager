@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use proxmox_schema::api_types::{DNS_NAME_STR, IPRE_BRACKET_STR, PORT_REGEX_STR};
 use proxmox_schema::{
-    ApiStringFormat, ApiType, ArraySchema, IntegerSchema, ReturnType, Schema, StringSchema,
-    Updater, api, const_regex,
+    ApiStringFormat, ApiType, ArraySchema, BooleanSchema, IntegerSchema, ReturnType, Schema,
+    StringSchema, Updater, api, const_regex,
 };
 use proxmox_time::parse_daily_duration;
 
@@ -238,6 +238,41 @@ pub enum NodePowerCommand {
     /// Shutdown the server
     Shutdown,
 }
+
+pub const BULK_ACTION_GUESTS_SCHEMA: Schema =
+    ArraySchema::new("The IDs of the guests to act on.", &VMID_SCHEMA)
+        .min_length(1)
+        .schema();
+
+pub const BULK_ACTION_MAX_WORKERS_SCHEMA: Schema = IntegerSchema::new(
+    "How many guests the remote handles at the same time, instead of its default.",
+)
+.minimum(1)
+.maximum(64)
+.schema();
+
+pub const BULK_SHUTDOWN_FORCE_STOP_SCHEMA: Schema =
+    BooleanSchema::new("Stop guests that do not shut down within the timeout.")
+        .default(true)
+        .schema();
+
+pub const BULK_SHUTDOWN_TIMEOUT_SCHEMA: Schema = IntegerSchema::new(
+    "How many seconds to wait for a guest to shut down, if its startup settings set no shutdown \
+     timeout.",
+)
+.minimum(0)
+.maximum(7200)
+.default(180)
+.schema();
+
+pub const BULK_MIGRATE_ONLINE_SCHEMA: Schema = BooleanSchema::new(
+    "Enable live migration for running virtual machines and restart migration for running \
+     containers.",
+)
+.schema();
+
+pub const BULK_MIGRATE_WITH_LOCAL_DISKS_SCHEMA: Schema =
+    BooleanSchema::new("Enable live storage migration for local disks.").schema();
 
 #[api]
 /// The state of a task.
