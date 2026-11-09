@@ -603,7 +603,8 @@ impl Component for PdmRemoteCertCheck {
         body.add_child(footer);
 
         Dialog::new(tr!("Certificate Check - {0}", props.remote.id.as_str()))
-            .min_width(960)
+            // a minimum width wins over a maximum one, so it has to give way itself
+            .min_width("min(960px, 95vw)")
             .min_height(480)
             .max_height("80vh")
             .resizable(true)
