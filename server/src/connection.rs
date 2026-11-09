@@ -350,7 +350,7 @@ pub(crate) fn ensure_remote_enabled(remote: &Remote) -> Result<(), Error> {
     Ok(())
 }
 
-/// Keep a discovered node bound to its original connection target.
+/// Keep a discovered node or console ticket bound to its original connection target.
 pub(crate) fn check_dispatch_target(original: &Remote, current: &Remote) -> Result<(), Error> {
     ensure_remote_enabled(current)?;
     if current.ty != original.ty
@@ -709,6 +709,7 @@ where
 pub(crate) async fn call_pve_single_endpoint<T, F, Fut>(
     remote: &Remote,
     preferred_node: Option<&str>,
+    guard: impl Fn() -> Result<proxmox_product_config::ApiLockGuard, Error>,
     call: F,
 ) -> Result<(T, String), Error>
 where
@@ -718,7 +719,10 @@ where
     try_single_endpoint(
         remote,
         preferred_node,
-        |hostname| make_pve_client_with_endpoint(remote, Some(hostname)),
+        |hostname| {
+            let _guard = guard()?;
+            make_pve_client_with_endpoint(remote, Some(hostname))
+        },
         call,
     )
     .await
@@ -729,6 +733,7 @@ where
 /// server.
 pub(crate) async fn call_pbs_single_endpoint<T, F, Fut>(
     remote: &Remote,
+    guard: impl Fn() -> Result<proxmox_product_config::ApiLockGuard, Error>,
     call: F,
 ) -> Result<(T, String), Error>
 where
@@ -739,6 +744,7 @@ where
         remote,
         None,
         |hostname| {
+            let _guard = guard()?;
             let client = connect(remote, Some(hostname))?;
             let endpoint = endpoint(
                 &client,

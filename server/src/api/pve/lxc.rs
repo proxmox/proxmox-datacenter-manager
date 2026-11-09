@@ -8,7 +8,6 @@ use proxmox_sortable_macro::sortable;
 use pve_api_types::{PendingConfigValue, UpdateLxcConfig};
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
-use pdm_api_types::remotes::Remote;
 use pdm_api_types::{
     ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE,
     PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE,
@@ -16,8 +15,9 @@ use pdm_api_types::{
 };
 
 use crate::api::nodes::vncwebsocket::required_integer_param;
-use crate::api::pve::get_remote;
-use crate::api::remotes::shell::{RemoteConsoleTarget, TermTicketType};
+use crate::api::remotes::shell::{
+    ConsoleDispatch, ConsoleScope, RemoteConsoleTarget, TermTicketType,
+};
 use crate::api::resources::refresh_cached_resources;
 use crate::context::PdmApplication;
 use crate::remote_tasks::task_cache::MigrationTarget;
@@ -28,7 +28,7 @@ use super::{
     validate_guest_config_update,
 };
 
-use super::find_node_for_vm;
+use super::guest_console_node;
 
 pub const ROUTER: Router = Router::new()
     .get(&API_METHOD_LIST_LXC)
@@ -857,9 +857,9 @@ fn lxc_shell_ticket(
     remote: String,
     vmid: u32,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Value, Error> {
-    let (remotes, _) = pdm_config::remotes::config()?;
-    crate::connection::ensure_remote_enabled(get_remote(&remotes, &remote)?)?;
+    ConsoleScope::Guest(vmid).remote(&crate::acl::Access::new(rpcenv, &app)?, &remote)?;
 
     crate::api::remotes::shell::create_term_ticket(
         rpcenv,
@@ -911,23 +911,21 @@ crate::api::remotes::shell::upgrade_to_websocket_impl! {
     },
     |remote, &vmid| encode_term_ticket_path(remote, vmid),
     TermTicketType,
+    ConsoleScope::Guest,
     async |
-        remote: &Remote,
+        dispatch: &ConsoleDispatch,
         vmid: &u32,
         kind: TermTicketType,
     | -> Result<RemoteConsoleTarget<String>, Error> {
-        if remote.ty != pdm_api_types::remotes::RemoteType::Pve {
-            bail!("expected a PVE remote type for console ticket");
-        }
         if kind != TermTicketType::Lxc {
             bail!("expected ticket for an LXC terminal, got: '{kind}'");
         }
         let vmid = *vmid;
-        let pve = crate::connection::make_pve_client(remote)?;
-        let node = find_node_for_vm(None, vmid, pve.as_ref()).await?;
+        let node = guest_console_node(dispatch, vmid).await?;
         let (ticket, endpoint) = crate::connection::call_pve_single_endpoint(
-            remote,
+            &dispatch.remote,
             Some(node.as_str()),
+            || dispatch.guard(),
             |pve| {
                 let node = node.clone();
                 async move { pve.lxc_termproxy(&node, vmid).await }

@@ -16,9 +16,11 @@ const FOLDER_OPERATOR: &str = "acl:1:/folder/granted:operator@pdm:ResourceOperat
 const SOURCE_GUEST: &str = "acl:0:/resource/site/guest/100:manager@pdm:Administrator";
 const DESTINATION_GUEST: &str = "acl:0:/resource/dest/guest/200:manager@pdm:Administrator";
 
-/// A change on the PDM side while the remote answers a discovery.
+/// A change on the PDM side while the remote answers a discovery or opens a console proxy.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 enum DispatchRace {
+    /// The API token of the remote changes.
+    RotateToken,
     /// The remote moves to a folder without grants.
     Move,
     /// Only the grant on guest 100 of `site` remains.
@@ -27,6 +29,8 @@ enum DispatchRace {
     KeepDestinationGuest,
     /// All grants are withdrawn.
     Revoke,
+    /// All grants are withdrawn while the remote opens the console proxy.
+    RevokeAtProxy,
 }
 
 fn file(app: &PdmApplication, folder: &str) -> Result<(), Error> {
@@ -42,11 +46,12 @@ common::test_pve_client!(DispatchClient {
         let count = self.state().get::<usize>("queries").unwrap_or(0);
         self.state().set("queries", &(count + 1));
         match self.state().get::<DispatchRace>("race") {
+            Some(DispatchRace::RotateToken) => self.state().set("test-token", &"rotated"),
             Some(DispatchRace::Move) => file(&pdm_application(), "other").unwrap(),
             Some(DispatchRace::KeepSourceGuest) => common::set_acl(SOURCE_GUEST).unwrap(),
             Some(DispatchRace::KeepDestinationGuest) => common::set_acl(DESTINATION_GUEST).unwrap(),
             Some(DispatchRace::Revoke) => common::set_acl("").unwrap(),
-            None => (),
+            Some(DispatchRace::RevokeAtProxy) | None => (),
         }
         Ok([100, 101]
             .map(|vmid| {
@@ -65,6 +70,14 @@ common::test_pve_client!(DispatchClient {
 
     async fn set_lxc_firewall_options(&self, _: &str, _: u32, _: pve_api_types::UpdateGuestFirewallOptions) -> Result<(), ClientError> {
         self.state().set("forwarded", &true);
+        Err(ClientError::Client("fake operation".into()))
+    }
+
+    async fn qemu_vncproxy(&self, _: &str, _: u32, _: pve_api_types::QemuVncProxy) -> Result<pve_api_types::QemuVncTicket, ClientError> {
+        self.state().set("forwarded", &true);
+        if self.state().get::<DispatchRace>("race") == Some(DispatchRace::RevokeAtProxy) {
+            common::set_acl("").unwrap();
+        }
         Err(ClientError::Client("fake operation".into()))
     }
 
@@ -244,6 +257,64 @@ async fn guest_calls_with_a_node_check_once_without_discovery() -> Result<(), Er
         },
     )
     .await
+}
+
+/// Open a VNC proxy to guest 100 as the manager with `role` on the folder `granted`, and return
+/// the result and whether the proxy call reached the remote.
+async fn open_console(
+    role: &str,
+    race: Option<DispatchRace>,
+) -> Result<(Result<Value, Error>, bool), Error> {
+    let test = setup(&format!("acl:1:/folder/granted:manager@pdm:{role}"), race)?;
+    test.factory
+        .remote_state("site")
+        .set("test-token", &"original");
+    let path = ["remotes", "site", "qemu", "100", "vncproxy"];
+    let params = json!({"remote": "site", "vmid": 100});
+    let result = call_as(&test, "manager@pdm", Method::POST, &path, params).await;
+    Ok((result, outcome(&test).1))
+}
+
+#[tokio::test]
+async fn console_needs_the_console_privilege() -> Result<(), Error> {
+    let (result, forwarded) = open_console("ResourceOperator", None).await?;
+    common::assert_http_error!(result, StatusCode::FORBIDDEN);
+    assert!(!forwarded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn console_refuses_a_remote_moved_during_setup() -> Result<(), Error> {
+    let (result, forwarded) = open_console("Administrator", Some(DispatchRace::Move)).await?;
+    common::assert_http_error!(result, StatusCode::FORBIDDEN);
+    assert!(!forwarded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn console_refuses_a_token_rotated_during_setup() -> Result<(), Error> {
+    let race = Some(DispatchRace::RotateToken);
+    let (result, forwarded) = open_console("Administrator", race).await?;
+    common::assert_http_error!(result, StatusCode::CONFLICT);
+    assert!(!forwarded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn console_rechecks_after_the_proxy_call() -> Result<(), Error> {
+    let race = Some(DispatchRace::RevokeAtProxy);
+    let (result, forwarded) = open_console("Administrator", race).await?;
+    common::assert_http_error!(result, StatusCode::FORBIDDEN);
+    assert!(forwarded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn console_reaches_the_remote_with_the_console_privilege() -> Result<(), Error> {
+    let (result, forwarded) = open_console("Administrator", None).await?;
+    assert_reached(result);
+    assert!(forwarded);
+    Ok(())
 }
 
 /// Delete `prop` from the configuration of guest 100 while the remote-level grants go away

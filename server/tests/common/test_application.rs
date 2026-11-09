@@ -253,7 +253,11 @@ impl RemoteConfig for TestApplication {
         &self,
         remote: &pdm_api_types::remotes::Remote,
     ) -> Result<String, anyhow::Error> {
-        Ok(format!("test-token-{}", remote.id))
+        Ok(self
+            .pve_remotes
+            .get(&remote.id)
+            .and_then(|entry| entry.remote.state.get("test-token"))
+            .unwrap_or_else(|| format!("test-token-{}", remote.id)))
     }
 
     fn lock(&self) -> Result<proxmox_product_config::ApiLockGuard, Error> {
@@ -298,10 +302,10 @@ impl ClientFactory for TestApplication {
 
     fn make_pve_client_with_endpoint(
         &self,
-        _remote: &Remote,
+        remote: &Remote,
         _target_endpoint: Option<&str>,
     ) -> Result<Arc<PveClient>, Error> {
-        bail!("not implemented")
+        self.make_pve_client(remote)
     }
 
     fn make_pbs_client(&self, _remote: &Remote) -> Result<Box<PbsClient>, Error> {

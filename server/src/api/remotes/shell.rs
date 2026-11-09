@@ -20,11 +20,86 @@ use proxmox_schema::{IntegerSchema, ObjectSchema, StringSchema, api};
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::{
-    NODE_SCHEMA, PRIV_SYS_CONSOLE,
+    Authid, NODE_SCHEMA, PRIV_SYS_CONSOLE,
     remotes::{REMOTE_ID_SCHEMA, Remote, RemoteType},
 };
 
-use crate::api::remotes::{get_remote, get_remote_for_node};
+use crate::acl::Access;
+use crate::api::remotes::get_remote_for_node;
+use crate::context::{PdmApplication, pdm_application};
+
+pub(crate) enum ConsoleScope {
+    Node(String),
+    Guest(u32),
+}
+
+impl ConsoleScope {
+    fn check(&self, access: &Access, id: &str) -> Result<(), Error> {
+        match self {
+            Self::Node(node) => access.check(&["resource", id, "node", node], PRIV_SYS_CONSOLE),
+            Self::Guest(vmid) => access.check(
+                &["resource", id, "guest", &vmid.to_string()],
+                PRIV_SYS_CONSOLE,
+            ),
+        }
+    }
+
+    pub(crate) fn remote(&self, access: &Access, id: &str) -> Result<Remote, Error> {
+        self.check(access, id)?;
+        let remotes = access.remotes()?;
+        let remote = match self {
+            Self::Node(node) => get_remote_for_node(remotes, id, node)?,
+            Self::Guest(_) => crate::api::pve::get_remote(remotes, id)?,
+        };
+        crate::connection::ensure_remote_enabled(remote)?;
+        Ok(remote.clone())
+    }
+}
+
+pub(crate) struct ConsoleDispatch {
+    pub(crate) remote: Remote,
+    scope: ConsoleScope,
+    caller: Authid,
+    credential: [u8; 32],
+}
+
+impl ConsoleDispatch {
+    pub(crate) fn new(caller: Authid, id: &str, scope: ConsoleScope) -> Result<Self, Error> {
+        let _lock = pdm_config::remotes::lock_config()?;
+        // The endpoint pairs with the credential read under the same lock.
+        let access = Access::loaded(caller.clone(), &pdm_application())?;
+        let remote = scope.remote(&access, id)?;
+        let credential = Self::credential(&remote)?;
+        Ok(Self {
+            remote,
+            scope,
+            caller,
+            credential,
+        })
+    }
+
+    fn credential(remote: &Remote) -> Result<[u8; 32], Error> {
+        Ok(openssl::sha::sha256(
+            pdm_config::remotes::get_secret_token(remote)?.as_bytes(),
+        ))
+    }
+
+    /// Hold only while constructing a client. Even a connect-only retry must not pair an old
+    /// endpoint with a credential read after a concurrent remote update.
+    pub(crate) fn guard(&self) -> Result<proxmox_product_config::ApiLockGuard, Error> {
+        let lock = pdm_config::remotes::lock_config()?;
+        super::recheck_dispatch(&self.remote, &self.caller, Some(&lock), |access| {
+            self.scope.check(access, &self.remote.id)
+        })?;
+        if Self::credential(&self.remote)? != self.credential {
+            return Err(proxmox_router::http_err!(
+                CONFLICT,
+                "remote credential changed during console setup"
+            ));
+        }
+        Ok(lock)
+    }
+}
 
 fn encode_term_ticket_path(remote: &str, node: &str) -> String {
     format!("/shell/{remote}/{node}")
@@ -129,10 +204,9 @@ pub(crate) async fn shell_ticket(
     remote: String,
     node: String,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Value, Error> {
-    let (config, _digest) = pdm_config::remotes::config()?;
-    let entry = get_remote_for_node(&config, &remote, &node)?;
-    crate::connection::ensure_remote_enabled(entry)?;
+    ConsoleScope::Node(node.clone()).remote(&Access::new(rpcenv, &app)?, &remote)?;
 
     create_term_ticket(
         rpcenv,
@@ -272,8 +346,9 @@ where
 /// ```ignore
 /// $get_params: fn(param: &Value) -> Result<P1, Error>;
 /// $make_ticket_path: fn(remote: &str, args1: &P1) -> String;
+/// $scope: fn(args1: P1) -> ConsoleScope;
 /// $get_ticket_and_port: async fn (
-///     remote: &Remote,
+///     dispatch: &ConsoleDispatch,
 ///     args1: &P1,
 ///     ticket_data: $ticket_type,
 /// ) -> Result<RemoteConsoleTarget<P2>, Error>;
@@ -285,6 +360,7 @@ macro_rules! upgrade_to_websocket_impl {
         $get_params:expr,
         $make_ticket_path:expr,
         $ticket_type:ty,
+        $scope:path,
         $get_ticket_and_port:expr,
         $make_vncwebsocket_path:expr,
     ) => {
@@ -323,6 +399,11 @@ macro_rules! upgrade_to_websocket_impl {
                 Some(&format!("{}{}", userid, ticket_path)),
             )?;
 
+            let dispatch = crate::api::remotes::shell::ConsoleDispatch::new(
+                auth_id,
+                &remote,
+                $scope(shell_params.clone()),
+            )?;
             let (mut ws, response) = WebSocket::new(parts.headers.clone())?;
 
             proxmox_rest_server::spawn_internal_task(async move {
@@ -341,20 +422,22 @@ macro_rules! upgrade_to_websocket_impl {
                     crate::api::remotes::shell::ConsoleTicket::is_terminal(&ticket_data);
 
                 let connect_remote = async {
-                    let (remotes, _digest) = pdm_config::remotes::config()?;
-                    let remote = get_remote(&remotes, &remote)?;
+                    let result = $get_ticket_and_port(&dispatch, &shell_params, ticket_data).await;
+                    let guard = dispatch.guard()?;
+                    let remote = &dispatch.remote;
                     let crate::api::remotes::shell::RemoteConsoleTarget {
                         ticket,
                         port,
                         further_args,
                         use_preamble,
                         endpoint: target_endpoint,
-                    } = $get_ticket_and_port(&remote, &shell_params, ticket_data).await?;
+                    } = result?;
 
                     let raw_client = crate::connection::make_raw_client_with_endpoint(
                         remote,
                         target_endpoint.as_deref(),
                     )?;
+                    drop(guard);
 
                     let ws_key = proxmox_sys::linux::random_data(16)?;
                     let ws_key = proxmox_base64::encode(&ws_key);
@@ -464,12 +547,14 @@ upgrade_to_websocket_impl! {
     },
     encode_term_ticket_path,
     Empty,
-    async |remote: &Remote, node: &String, _: Empty| -> Result<RemoteConsoleTarget<()>, Error> {
-        Ok(match remote.ty {
+    ConsoleScope::Node,
+    async |dispatch: &ConsoleDispatch, node: &String, _: Empty| -> Result<RemoteConsoleTarget<()>, Error> {
+        Ok(match dispatch.remote.ty {
             RemoteType::Pve => {
                 let (pve_term_ticket, endpoint) = crate::connection::call_pve_single_endpoint(
-                    remote,
+                    &dispatch.remote,
                     Some(node.as_str()),
+                    || dispatch.guard(),
                     |pve| {
                         let node = node.clone();
                         async move {
@@ -495,7 +580,7 @@ upgrade_to_websocket_impl! {
             }
             RemoteType::Pbs => {
                 let (pbs_term_ticket, endpoint) =
-                    crate::connection::call_pbs_single_endpoint(remote, |pbs| async move {
+                    crate::connection::call_pbs_single_endpoint(&dispatch.remote, || dispatch.guard(), |pbs| async move {
                         pbs.node_shell_termproxy().await
                     })
                     .await?;

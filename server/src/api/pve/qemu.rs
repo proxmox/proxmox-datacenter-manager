@@ -6,7 +6,6 @@ use proxmox_schema::{IntegerSchema, ObjectSchema, StringSchema, api};
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
-use pdm_api_types::remotes::Remote;
 use pdm_api_types::{
     CIDR_FORMAT, ConfigurationState, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE,
     PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE,
@@ -19,15 +18,16 @@ use pve_api_types::{
 use serde_json::Value;
 
 use crate::api::nodes::vncwebsocket::required_integer_param;
-use crate::api::pve::get_remote;
-use crate::api::remotes::shell::{RemoteConsoleTarget, TermTicketType};
+use crate::api::remotes::shell::{
+    ConsoleDispatch, ConsoleScope, RemoteConsoleTarget, TermTicketType,
+};
 use crate::api::resources::refresh_cached_resources;
 use crate::context::PdmApplication;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
     GuestRef, QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagChange, authorize_config_update,
-    find_node_for_vm, guest_target, new_migration_upid, new_remote_upid, prepare_migration,
+    guest_console_node, guest_target, new_migration_upid, new_remote_upid, prepare_migration,
     query_all_nodes, validate_guest_config_update,
 };
 
@@ -1022,9 +1022,9 @@ fn qemu_shell_ticket(
     remote: String,
     vmid: u32,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Value, Error> {
-    let (remotes, _) = pdm_config::remotes::config()?;
-    crate::connection::ensure_remote_enabled(get_remote(&remotes, &remote)?)?;
+    ConsoleScope::Guest(vmid).remote(&crate::acl::Access::new(rpcenv, &app)?, &remote)?;
 
     crate::api::remotes::shell::create_term_ticket(
         rpcenv,
@@ -1076,22 +1076,20 @@ crate::api::remotes::shell::upgrade_to_websocket_impl! {
     },
     |remote, &vmid| encode_term_ticket_path(remote, vmid),
     TermTicketType,
+    ConsoleScope::Guest,
     async |
-        remote: &Remote,
+        dispatch: &ConsoleDispatch,
         vmid: &u32,
         kind: TermTicketType,
     | -> Result<RemoteConsoleTarget<String>, Error> {
-        if remote.ty != pdm_api_types::remotes::RemoteType::Pve {
-            bail!("expected a PVE remote type for console ticket");
-        }
         let vmid = *vmid;
-        let pve = crate::connection::make_pve_client(remote)?;
-        let node = find_node_for_vm(None, vmid, pve.as_ref()).await?;
+        let node = guest_console_node(dispatch, vmid).await?;
         match kind {
             TermTicketType::QemuTerm => {
                 let (ticket, endpoint) = crate::connection::call_pve_single_endpoint(
-                    remote,
+                    &dispatch.remote,
                     Some(node.as_str()),
+                    || dispatch.guard(),
                     |pve| {
                         let node = node.clone();
                         async move {
@@ -1178,27 +1176,33 @@ async fn qemu_vnc_ticket(
     websocket: bool,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Value, Error> {
-    let (remotes, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&remotes, &remote)?;
+    let caller = crate::acl::auth_id(rpcenv)?;
+    if caller.is_token() {
+        bail!("API tokens cannot access this API endpoint");
+    }
+    let dispatch = ConsoleDispatch::new(caller, &remote, ConsoleScope::Guest(vmid))?;
+    let node = guest_console_node(&dispatch, vmid).await?;
 
-    let pve = crate::connection::make_pve_client(remote)?;
-
-    let node = find_node_for_vm(None, vmid, pve.as_ref()).await?;
-
-    let (ticket, endpoint) =
-        crate::connection::call_pve_single_endpoint(remote, Some(node.as_str()), |pve| {
+    let result = crate::connection::call_pve_single_endpoint(
+        &dispatch.remote,
+        Some(node.as_str()),
+        || dispatch.guard(),
+        |pve| {
             let node = node.clone();
             let param = pve_api_types::QemuVncProxy {
                 generate_password: None,
                 websocket: websocket.then_some(true),
             };
             async move { pve.qemu_vncproxy(&node, vmid, param).await }
-        })
-        .await?;
+        },
+    )
+    .await;
+    drop(dispatch.guard()?);
+    let (ticket, endpoint) = result?;
 
     let mut output = crate::api::remotes::shell::create_term_ticket(
         rpcenv,
-        move || encode_term_ticket_path(&remote.id, vmid),
+        move || encode_term_ticket_path(&remote, vmid),
         move || TermTicketType::QemuVnc {
             ticket: ticket.ticket,
             port: ticket.port,

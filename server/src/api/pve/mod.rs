@@ -502,6 +502,19 @@ fn build_migration_endpoint(remote: &Remote, node: &NodeUrl) -> Result<String, E
     Ok(endpoint)
 }
 
+async fn guest_console_node(
+    dispatch: &crate::api::remotes::shell::ConsoleDispatch,
+    vmid: u32,
+) -> Result<String, Error> {
+    let pve = {
+        let _guard = dispatch.guard()?;
+        connect(&dispatch.remote)?
+    };
+    let result = find_node_for_vm(None, vmid, &*pve).await;
+    drop(dispatch.guard()?);
+    result
+}
+
 async fn guest_target(
     rpcenv: &mut dyn RpcEnvironment,
     remote: &str,
