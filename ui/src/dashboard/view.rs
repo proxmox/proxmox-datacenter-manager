@@ -1010,7 +1010,7 @@ const DEFAULT_DASHBOARD: &str = "
               \"show-wizard\": true
             },
             {
-              \"flex\": 3.0,
+              \"flex\": 4.0,
               \"widget-type\": \"nodes\",
               \"remote-type\": \"pve\"
             },
@@ -1021,16 +1021,18 @@ const DEFAULT_DASHBOARD: &str = "
             },
             {
               \"flex\": 3.0,
+              \"widget-type\": \"guests\",
+              \"guest-type\": \"lxc\"
+            }
+          ],
+          [
+            {
+              \"flex\": 3.0,
               \"widget-type\": \"nodes\",
               \"remote-type\": \"pbs\"
             },
             {
-              \"flex\": 3.0,
-              \"widget-type\": \"guests\",
-              \"guest-type\": \"lxc\"
-            },
-            {
-              \"flex\": 3.0,
+              \"flex\": 4.0,
               \"widget-type\": \"pbs-datastores\"
             },
             {
@@ -1156,10 +1158,11 @@ mod tests {
     use anyhow::Error;
 
     use pdm_api_types::resource::ResourcesStatus;
+    use pdm_api_types::views::ViewTemplate;
 
     use super::{
-        DefaultDashboard, EditingMessage, LayoutEditState, RemoteAccess, default_dashboard,
-        is_forbidden,
+        DEFAULT_DASHBOARD, DefaultDashboard, EditingMessage, LayoutEditState, RemoteAccess,
+        default_dashboard, is_forbidden,
     };
     use crate::LoadResult;
 
@@ -1197,6 +1200,12 @@ mod tests {
             assert_eq!(state(access, Some(Err(Error::msg("failed")))), Widgets);
         }
         assert_eq!(state(No, Some(Ok(status(1, 0)))), Empty);
+    }
+
+    #[test]
+    fn default_layout_is_valid() {
+        let template: ViewTemplate = serde_json::from_str(DEFAULT_DASHBOARD).unwrap();
+        assert!(!template.layout.has_unknown_widgets());
     }
 
     #[test]
