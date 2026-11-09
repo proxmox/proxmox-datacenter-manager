@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::str::FromStr;
 
 use proxmox_yew_comp::{Status, StatusRow};
 use yew::Properties;
@@ -14,6 +15,7 @@ use pwt::{
 use pwt_macros::widget;
 
 use pdm_api_types::resource::PveResource;
+use pdm_api_types::subscription::{RemoteSubscriptionState, SubscriptionLevel};
 
 use crate::renderer::{render_usage, separator, status_row_right_icon};
 
@@ -55,7 +57,9 @@ struct RemoteStatus {
     max_storage: u64,
     nodes: i32,
     cpu_usage: Option<f64>,
-    level: &'static str,
+    subscription: RemoteSubscriptionState,
+    /// The level of the nodes, if the subscription is active.
+    level: SubscriptionLevel,
 }
 
 impl RemoteStatus {
@@ -74,7 +78,8 @@ impl RemoteStatus {
         let mut max_storage = 0;
         let mut nodes = 0;
         let mut cpu_usage = 0.0;
-        let mut level = None;
+        // the lowest and the highest subscription level of the nodes
+        let mut levels: Option<(SubscriptionLevel, SubscriptionLevel)> = None;
         let mut seen_shared_storages: HashSet<String> = HashSet::new();
 
         for res in resources {
@@ -116,27 +121,31 @@ impl RemoteStatus {
                     max_memory += node.maxmem;
                     cpu_usage += node.cpu * node.maxcpu;
 
-                    match (node.level.as_str(), level) {
-                        (x, Some(y)) if x == y => {}
-                        (x, Some(y)) if x != y => {
-                            level = Some(""); // TODO: add separate state for all subscribed but mixed.
-                        }
-                        ("c" | "b" | "s" | "p", None) => level = Some(node.level.as_str()),
-                        _ => level = Some(""),
-                    }
+                    let level = SubscriptionLevel::from_str(&node.level)
+                        .unwrap_or(SubscriptionLevel::Unknown);
+                    levels = Some(match levels {
+                        Some((lowest, highest)) => (lowest.min(level), highest.max(level)),
+                        None => (level, level),
+                    });
                 }
                 // templates cannot run, so they are counted apart from the guests
                 PveResource::Qemu(_) | PveResource::Lxc(_) => templates += 1,
                 PveResource::Storage(_) | PveResource::Network(_) => {}
             }
         }
-        // render, but this would be all better with some actual types...
-        let level = match level {
-            Some("c") => "Community",
-            Some("b") => "Basic",
-            Some("s") => "Standard",
-            Some("p") => "Premium",
-            _ => "",
+        // the states of the dashboard; a node without subscription makes the lowest level None
+        let (subscription, level) = match levels {
+            Some((SubscriptionLevel::None, _)) => {
+                (RemoteSubscriptionState::None, SubscriptionLevel::None)
+            }
+            Some((lowest, highest)) if lowest != highest && lowest > SubscriptionLevel::Unknown => {
+                (RemoteSubscriptionState::Mixed, lowest)
+            }
+            Some((level, _)) if level > SubscriptionLevel::Unknown => {
+                (RemoteSubscriptionState::Active, level)
+            }
+            // no node, or none with a known level
+            _ => (RemoteSubscriptionState::Unknown, SubscriptionLevel::Unknown),
         };
 
         // weighted by cores, like the PVE datacenter summary and the PDM dashboard
@@ -157,6 +166,7 @@ impl RemoteStatus {
             max_storage,
             nodes,
             cpu_usage,
+            subscription,
             level,
         }
     }
@@ -186,15 +196,17 @@ impl yew::Component for RemotePanelComp {
             Some(err) => Column::new().padding(4).with_child(error_message(err)),
             None => Column::new()
                 .gap(2)
-                .with_child(status_row_right_icon(
-                    tr!("Subscription Level"),
-                    if status.level.is_empty() {
-                        Status::Error
-                    } else {
-                        Status::Success
-                    },
-                    status.level.to_string(),
-                ))
+                .with_child({
+                    let (icon, text) = match status.subscription {
+                        RemoteSubscriptionState::Active => {
+                            (Status::Success, status.level.to_string())
+                        }
+                        RemoteSubscriptionState::Mixed => (Status::Warning, tr!("Mixed")),
+                        RemoteSubscriptionState::None => (Status::Error, tr!("None")),
+                        RemoteSubscriptionState::Unknown => (Status::Unknown, tr!("Unknown")),
+                    };
+                    status_row_right_icon(tr!("Subscription Level"), icon, text)
+                })
                 .with_child(status_row_right_icon(
                     tr! {"Nodes"},
                     "fa-building",
@@ -369,6 +381,39 @@ mod tests {
         let resources = [node("large", 0.25, 60.0), node("small", 1.0, 4.0)];
         let status = RemoteStatus::from_resources(&resources);
         assert_eq!(status.cpu_usage, Some(0.296875));
+    }
+
+    #[test]
+    fn subscription_of_the_nodes() {
+        let subscription = |levels: &[&str]| {
+            let resources: Vec<_> = levels
+                .iter()
+                .enumerate()
+                .map(|(index, level)| {
+                    let mut resource = node(&format!("node{index}"), 0.0, 1.0);
+                    if let PveResource::Node(node) = &mut resource {
+                        node.level = level.to_string();
+                    }
+                    resource
+                })
+                .collect();
+            let status = RemoteStatus::from_resources(&resources);
+            (status.subscription, status.level)
+        };
+        use RemoteSubscriptionState::*;
+
+        assert!(matches!(subscription(&[]), (Unknown, _)));
+        assert!(matches!(
+            subscription(&["c", "c"]),
+            (Active, SubscriptionLevel::Community)
+        ));
+        assert!(matches!(
+            subscription(&["p", "c"]),
+            (Mixed, SubscriptionLevel::Community)
+        ));
+        assert!(matches!(subscription(&["p", ""]), (None, _)));
+        assert!(matches!(subscription(&["", "p"]), (None, _)));
+        assert!(matches!(subscription(&["p", "x"]), (Unknown, _)));
     }
 
     #[test]
