@@ -68,6 +68,16 @@ common::test_pve_client!(DispatchClient {
         Err(ClientError::Client("fake operation".into()))
     }
 
+    async fn qemu_update_config(&self, _: &str, _: u32, _: pve_api_types::UpdateQemuConfig) -> Result<(), ClientError> {
+        self.state().set("forwarded", &true);
+        Err(ClientError::Client("fake operation".into()))
+    }
+
+    async fn lxc_update_config(&self, _: &str, _: u32, _: pve_api_types::UpdateLxcConfig) -> Result<(), ClientError> {
+        self.state().set("forwarded", &true);
+        Err(ClientError::Client("fake operation".into()))
+    }
+
     async fn remote_migrate_qemu(&self, _: &str, _: u32, params: pve_api_types::RemoteMigrateQemu) -> Result<PveUpid, ClientError> {
         assert_eq!(params.target_vmid, Some(200));
         assert_eq!(params.delete, Some(true));
@@ -234,6 +244,34 @@ async fn guest_calls_with_a_node_check_once_without_discovery() -> Result<(), Er
         },
     )
     .await
+}
+
+/// Delete `prop` from the configuration of guest 100 while the remote-level grants go away
+/// during discovery and the guest grant stays.
+async fn edit_config(guest: &str, prop: &str) -> Result<(Result<Value, Error>, bool), Error> {
+    let test = setup(FOLDER_ADMIN, Some(DispatchRace::KeepSourceGuest))?;
+    let path = ["remotes", "site", guest, "100", "config"];
+    let params = json!({"remote": "site", "vmid": 100, "delete": [prop]});
+    let result = call_as(&test, "manager@pdm", Method::PUT, &path, params).await;
+    Ok((result, outcome(&test).1))
+}
+
+#[tokio::test]
+async fn config_edits_recheck_remote_privileges_after_discovery() -> Result<(), Error> {
+    for (guest, prop) in [("qemu", "startup"), ("qemu", "tags"), ("lxc", "tags")] {
+        let (result, forwarded) = edit_config(guest, prop).await?;
+        common::assert_http_error!(result, StatusCode::FORBIDDEN);
+        assert!(!forwarded, "{guest} {prop}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn container_startup_needs_only_the_guest_privilege() -> Result<(), Error> {
+    let (result, forwarded) = edit_config("lxc", "startup").await?;
+    assert_reached(result);
+    assert!(forwarded);
+    Ok(())
 }
 
 /// Migrate guest 100 of `site` to guest 200 of `dest` for both guest types, each on a fresh

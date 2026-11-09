@@ -20,7 +20,7 @@ use pdm_api_types::remote_updates::RemoteUpdateSummary;
 use pdm_api_types::remotes::{
     NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteListEntry, RemoteType, TlsProbeOutcome,
 };
-use pdm_api_types::resource::PveResource;
+use pdm_api_types::resource::{GuestType, PveResource};
 use pdm_api_types::{
     Authid, CERT_FINGERPRINT_SHA256_SCHEMA, HOST_OPTIONAL_PORT_FORMAT, PRIV_RESOURCE_AUDIT,
     PRIV_RESOURCE_DELETE, PRIV_RESOURCE_MODIFY, PRIV_SYS_MODIFY, RemoteUpid,
@@ -836,24 +836,22 @@ struct TagAccess {
 }
 
 impl TagAccess {
-    async fn read(pve: &PveClient, remote: &str, access: &Access) -> Option<Self> {
+    async fn read(pve: &PveClient) -> Option<(Self, Vec<ClusterResource>)> {
         let options = pve.cluster_options().await.ok()?;
         // Without Sys.Audit, PVE omits both options even if they are set.
         if options.registered_tags.is_none() && options.user_tag_access.is_none() {
             let privs = pve.get_permissions(Some("/".into()), None).await.ok()?;
             privs.get("/")?.get("Sys.Audit")?;
         }
-        let mut policy = Self::from_options(options);
-        if policy.mode == UserAllow::Existing {
-            let guests = pve
-                .cluster_resources(Some(ClusterResourceKind::Vm))
+        let policy = Self::from_options(options);
+        let guests = if policy.mode == UserAllow::Existing {
+            pve.cluster_resources(Some(ClusterResourceKind::Vm))
                 .await
-                .ok()?;
-            policy.add_guest_tags(guests, |vmid| {
-                access.may_audit(&["resource", remote, "guest", &vmid.to_string()])
-            });
-        }
-        Some(policy)
+                .ok()?
+        } else {
+            Vec::new()
+        };
+        Some((policy, guests))
     }
 
     fn from_options(options: ClusterOptions) -> Self {
@@ -895,6 +893,10 @@ impl TagAccess {
         }
     }
 
+    fn needs_guest_config(&self) -> bool {
+        self.mode != UserAllow::Free || !self.registered.is_empty()
+    }
+
     fn restricted<'a>(&self, tags: &'a [String]) -> Vec<&'a str> {
         let mut selected: Vec<_> = tags
             .iter()
@@ -920,29 +922,28 @@ impl TagAccess {
     }
 }
 
-async fn check_tag_update<F>(
+fn check_tag_update(
     remote: &str,
     policy: Option<TagAccess>,
-    tags: Option<&[String]>,
-    revert: Option<&[String]>,
-    digest: &mut Option<String>,
-    read_config: impl Fn(bool) -> F,
-) -> Result<(), Error>
-where
-    F: Future<Output = Result<(Option<String>, String), Error>> + Send,
-{
+    change: TagChange<'_>,
+    configs: impl FnOnce() -> Result<[(Option<String>, String); 2], Error>,
+) -> Result<(), Error> {
+    let TagChange {
+        tags,
+        revert,
+        digest,
+    } = change;
     let Some(policy) = policy else {
         http_bail!(
             FORBIDDEN,
             "changing guest tags requires System.Modify on /resource/{remote} when the cluster's tag access rules cannot be read"
         );
     };
-    if policy.mode == UserAllow::Free && policy.registered.is_empty() {
+    if !policy.needs_guest_config() {
         return Ok(());
     }
 
-    let (active, active_digest) = read_config(true).await?;
-    let (pending, pending_digest) = read_config(false).await?;
+    let [(active, active_digest), (pending, pending_digest)] = configs()?;
     if active_digest != pending_digest || digest.as_ref().is_some_and(|d| d != &active_digest) {
         http_bail!(CONFLICT, "guest configuration changed while editing tags");
     }
@@ -963,6 +964,93 @@ where
     // Do not let the update remove a tag added after the check, even without a caller's digest.
     *digest = Some(active_digest);
     Ok(())
+}
+
+/// The tag-related parts of a guest configuration update.
+struct TagChange<'a> {
+    tags: Option<&'a [String]>,
+    revert: Option<&'a [String]>,
+    /// Pinned to the checked configuration when the cluster's tag rules apply.
+    digest: &'a mut Option<String>,
+}
+
+/// Authorize a guest configuration update, including the cluster's tag rules for a caller without
+/// System.Modify on the remote.
+async fn authorize_config_update(
+    access: &Access,
+    guest: &GuestRef<'_>,
+    kind: GuestType,
+    changes: GuestConfigUpdateChanges,
+    tag_change: TagChange<'_>,
+) -> Result<(Remote, Arc<PveClient>, String), Error> {
+    let check = |access: &Access| {
+        guest.check(access, PRIV_RESOURCE_MODIFY)?;
+        let privs = access.privs(&["resource", guest.remote]);
+        if kind == GuestType::Qemu {
+            check_qemu_startup_change_privs(changes.startup, guest.remote, privs)?;
+        }
+        check_tag_change_privs(changes.tags, guest.remote, privs)
+    };
+    let (mut dispatch, node) = GuestDispatch::locate(access, guest, check).await?;
+    if dispatch.checked {
+        enforce_cluster_tag_rules(&mut dispatch, &node, guest.vmid, kind, tag_change).await?;
+    }
+    Ok((dispatch.remote, dispatch.client, node))
+}
+
+/// Apply the cluster's tag rules to a tag change, and pin the update to the guest configuration
+/// they were checked against.
+async fn enforce_cluster_tag_rules<A>(
+    dispatch: &mut GuestDispatch<A, bool>,
+    node: &str,
+    vmid: u32,
+    kind: GuestType,
+    change: TagChange<'_>,
+) -> Result<(), Error>
+where
+    A: Fn(&Access) -> Result<bool, Error>,
+{
+    let client = &dispatch.client;
+    let rules = TagAccess::read(&**client).await;
+    let read = async |current| -> Result<_, Error> {
+        match kind {
+            GuestType::Qemu => {
+                let c = client
+                    .qemu_get_config(node, vmid, Some(current), None)
+                    .await?;
+                Ok((c.tags, c.digest))
+            }
+            GuestType::Lxc => {
+                let c = client
+                    .lxc_get_config(node, vmid, Some(current), None)
+                    .await?;
+                Ok((c.tags, c.digest))
+            }
+        }
+    };
+    let configs = if rules
+        .as_ref()
+        .is_some_and(|(policy, _)| policy.needs_guest_config())
+    {
+        Some(async { Ok([read(true).await?, read(false).await?]) }.await)
+    } else {
+        None
+    };
+    dispatch.recheck(None)?;
+    if !dispatch.checked {
+        return Ok(());
+    }
+    let remote = &dispatch.remote.id;
+    let policy = rules.map(|(mut policy, guests)| {
+        policy.add_guest_tags(guests, |id| {
+            let path = ["resource", remote, "guest", &id.to_string()];
+            dispatch.access.may_audit(&path)
+        });
+        policy
+    });
+    check_tag_update(remote, policy, change, || {
+        configs.expect("restricted policy needs guest configurations")
+    })
 }
 
 /// Refuse an update of a QEMU VM that changes, deletes, or reverts its startup order unless the
@@ -1315,9 +1403,9 @@ mod tests {
         assert!(!check_tag_change_privs(true, "remote", both).unwrap());
     }
 
-    #[tokio::test]
-    async fn restricted_tag_changes_need_sys_modify() {
-        use super::{TagAccess, check_tag_update};
+    #[test]
+    fn restricted_tag_changes_need_sys_modify() {
+        use super::{TagAccess, TagChange, check_tag_update};
 
         // A missing tag list deletes all tags unless the request reverts them.
         for (mode, active, pending, tags, revert, sensitive, allowed) in [
@@ -1381,20 +1469,14 @@ mod tests {
             let tags = tags.map(pdm_api_types::pve::split_pve_tags);
             let revert = revert.then(|| vec!["tags".to_string()]);
             let mut digest = None;
-            let result = check_tag_update(
-                "remote",
-                Some(policy),
-                tags.as_deref(),
-                revert.as_deref(),
-                &mut digest,
-                |current| async move {
-                    Ok((
-                        Some(if current { active } else { pending }.to_string()),
-                        "digest".into(),
-                    ))
-                },
-            )
-            .await;
+            let change = TagChange {
+                tags: tags.as_deref(),
+                revert: revert.as_deref(),
+                digest: &mut digest,
+            };
+            let result = check_tag_update("remote", Some(policy), change, || {
+                Ok([active, pending].map(|tags| (Some(tags.to_string()), "digest".into())))
+            });
             assert_eq!(
                 result.is_ok(),
                 allowed,
@@ -1403,11 +1485,12 @@ mod tests {
             assert_eq!(digest.as_deref(), allowed.then_some("digest"));
         }
 
-        let err = check_tag_update("remote", None, None, None, &mut None, |_| async {
-            unreachable!()
-        })
-        .await
-        .unwrap_err();
+        let change = TagChange {
+            tags: None,
+            revert: None,
+            digest: &mut None,
+        };
+        let err = check_tag_update("remote", None, change, || unreachable!()).unwrap_err();
         assert!(
             err.to_string()
                 .contains("System.Modify on /resource/remote")

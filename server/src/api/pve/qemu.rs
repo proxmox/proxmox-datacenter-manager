@@ -1,6 +1,4 @@
 use anyhow::{Error, bail};
-use futures::TryFutureExt;
-
 use proxmox_router::{
     ApiMethod, Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method,
 };
@@ -28,10 +26,9 @@ use crate::context::PdmApplication;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
-    GuestRef, QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagAccess,
-    check_qemu_startup_change_privs, check_tag_change_privs, check_tag_update, find_node_for_vm,
-    guest_target, new_migration_upid, new_remote_upid, prepare_migration, query_all_nodes,
-    validate_guest_config_update,
+    GuestRef, QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, TagChange, authorize_config_update,
+    find_node_for_vm, guest_target, new_migration_upid, new_remote_upid, prepare_migration,
+    query_all_nodes, validate_guest_config_update,
 };
 
 pub const ROUTER: Router = Router::new()
@@ -213,43 +210,32 @@ pub async fn qemu_update_config(
     vmid: u32,
     mut update: UpdateQemuConfig,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<(), Error> {
     let value = serde_json::to_value(&update)?;
     let changes =
         validate_guest_config_update(&value, QEMU_UPDATE_PROPERTIES, QEMU_UPDATE_DELETABLE)?;
 
-    let access = crate::acl::Access::new(rpcenv, &crate::context::pdm_application())?;
-    access.check(
-        &["resource", &remote, "guest", &vmid.to_string()],
-        PRIV_RESOURCE_MODIFY,
-    )?;
-    let remote_privs = access.privs(&["resource", &remote]);
-    let apply_cluster_tag_rules = check_tag_change_privs(changes.tags, &remote, remote_privs)?;
-    check_qemu_startup_change_privs(changes.startup, &remote, remote_privs)?;
-
-    let remote = get_remote(access.remotes()?, &remote)?;
-    let pve = super::connect(remote)?;
-
-    let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-
-    if apply_cluster_tag_rules {
-        check_tag_update(
-            &remote.id,
-            TagAccess::read(pve.as_ref(), &remote.id, &access).await,
-            update.tags.as_deref(),
-            update.revert.as_deref(),
-            &mut update.digest,
-            |current| {
-                pve.qemu_get_config(&node, vmid, Some(current), None)
-                    .map_ok(|c| (c.tags, c.digest))
-                    .err_into()
-            },
-        )
-        .await?;
-    }
+    let tag_change = TagChange {
+        tags: update.tags.as_deref(),
+        revert: update.revert.as_deref(),
+        digest: &mut update.digest,
+    };
+    let (remote, pve, node) = authorize_config_update(
+        &crate::acl::Access::new(rpcenv, &app)?,
+        &GuestRef {
+            remote: &remote,
+            node,
+            vmid,
+        },
+        pdm_api_types::resource::GuestType::Qemu,
+        changes,
+        tag_change,
+    )
+    .await?;
     pve.qemu_update_config(&node, vmid, update).await?;
 
-    refresh_cached_resources(remote);
+    refresh_cached_resources(&remote);
     Ok(())
 }
 
