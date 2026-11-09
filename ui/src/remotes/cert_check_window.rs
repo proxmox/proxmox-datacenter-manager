@@ -77,6 +77,12 @@ impl NodeStatus {
             NodeStatus::Failed(err) => tr!("Could not check certificate: {0}", err.clone()),
         }
     }
+
+    /// Whether the user still has to decide on the node, by accepting its changed certificate or
+    /// clearing a pin that the system trust store makes unnecessary. A staged change decides.
+    fn needs_review(&self, staged: bool) -> bool {
+        !staged && matches!(self, NodeStatus::Changed(_) | NodeStatus::SystemTrusted)
+    }
 }
 
 /// Tree row: a node, or a node's expandable certificate detail. The `staged` slot on `Node`
@@ -271,16 +277,11 @@ impl PdmRemoteCertCheck {
             if let Some(root) = read.lookup_node(&Key::from("__root__")) {
                 for node in ctx.props().remote.nodes.iter() {
                     let host = node.hostname.clone();
-                    if self.staged.contains_key(&host) {
-                        continue;
-                    }
+                    let staged = self.staged.contains_key(&host);
                     let needs = root.children().any(|c| {
                         matches!(c.record(),
-                        CertTreeEntry::Node {
-                            hostname: h,
-                            status: NodeStatus::Changed(_) | NodeStatus::SystemTrusted,
-                            ..
-                        } if h == &host)
+                        CertTreeEntry::Node { hostname: h, status, .. }
+                            if h == &host && status.needs_review(staged))
                     });
                     if needs {
                         next = Some(host);
@@ -490,7 +491,8 @@ impl Component for PdmRemoteCertCheck {
         let props = ctx.props();
 
         // Walk live so the header tracks incremental probes; outstanding = Changed or
-        // SystemTrusted-with-pin (every row that still offers an action). Track issuers from
+        // SystemTrusted-with-pin without a staged change (every row that still waits for a
+        // decision, which "Apply Pending" counts once staged). Track issuers from
         // every row that has a CertificateInfo, to surface a fleet-wide "same issuer" hint once
         // probes have completed and the issuers agree across at least two nodes.
         let mut total = 0usize;
@@ -499,14 +501,13 @@ impl Component for PdmRemoteCertCheck {
         let mut issuers: Vec<String> = Vec::new();
         if let Some(root) = self.store.read().root() {
             root.visit(&mut |node| {
-                if let CertTreeEntry::Node { status, .. } = node.record() {
+                if let CertTreeEntry::Node { status, staged, .. } = node.record() {
                     total += 1;
+                    if status.needs_review(staged.is_some()) {
+                        outstanding += 1;
+                    }
                     match status {
-                        NodeStatus::Changed(info) => {
-                            outstanding += 1;
-                            issuers.push(info.issuer.clone());
-                        }
-                        NodeStatus::SystemTrusted => outstanding += 1,
+                        NodeStatus::Changed(info) => issuers.push(info.issuer.clone()),
                         NodeStatus::Loading => loading = true,
                         _ => {}
                     }
@@ -807,4 +808,36 @@ fn normalize_fp(fp: &str) -> String {
         .filter(|c| *c != ':')
         .flat_map(|c| c.to_lowercase())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_staged_change_decides_the_review() {
+        let changed = NodeStatus::Changed(CertificateInfo {
+            filename: String::new(),
+            subject: "CN=node".to_string(),
+            san: Vec::new(),
+            issuer: "CN=test".to_string(),
+            notbefore: None,
+            notafter: None,
+            pem: None,
+            public_key_type: "RSA".to_string(),
+            public_key_bits: Some(2048),
+            fingerprint: Some("aa:bb".to_string()),
+        });
+        for status in [changed, NodeStatus::SystemTrusted] {
+            assert!(status.needs_review(false));
+            assert!(!status.needs_review(true));
+        }
+        for status in [
+            NodeStatus::Loading,
+            NodeStatus::Matches,
+            NodeStatus::Failed("refused".to_string()),
+        ] {
+            assert!(!status.needs_review(false));
+        }
+    }
 }
