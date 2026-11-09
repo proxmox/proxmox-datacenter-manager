@@ -87,11 +87,13 @@ impl RemoteStatus {
                         max_storage += store.maxdisk;
                     }
                 }
+                // only running guests count as such, as on the datacenter summary of Proxmox VE and
+                // the dashboard: neither a paused guest nor one of a node without current data
                 PveResource::Qemu(qemu) if !qemu.template => {
                     guests += 1;
                     guest_cores += qemu.maxcpu;
                     guest_memory += qemu.maxmem;
-                    if qemu.status != "stopped" {
+                    if qemu.status == "running" {
                         guests_running += 1;
                         guest_cores_running += qemu.maxcpu;
                         guest_memory_running += qemu.maxmem;
@@ -101,7 +103,7 @@ impl RemoteStatus {
                     guests += 1;
                     guest_cores += lxc.maxcpu;
                     guest_memory += lxc.maxmem;
-                    if lxc.status != "stopped" {
+                    if lxc.status == "running" {
                         guests_running += 1;
                         guest_cores_running += lxc.maxcpu;
                         guest_memory_running += lxc.maxmem;
@@ -381,5 +383,19 @@ mod tests {
         assert_eq!(status.templates, 1);
         assert_eq!(status.guest_cores, 4.0);
         assert_eq!(status.guest_memory, 2048);
+    }
+
+    #[test]
+    fn only_running_guests_count_as_running() {
+        let resources = [
+            qemu(100, "running", false),
+            qemu(101, "paused", false),
+            qemu(102, "unknown", false),
+            qemu(103, "stopped", false),
+        ];
+        let status = RemoteStatus::from_resources(&resources);
+        assert_eq!((status.guests, status.guests_running), (4, 1));
+        assert_eq!(status.guest_cores_running, 2.0);
+        assert_eq!(status.guest_memory_running, 1024);
     }
 }
