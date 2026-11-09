@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use anyhow::{Error, format_err};
+use anyhow::{Error, bail, format_err};
 
 use proxmox_client::Client;
 use proxmox_router::cli::{
@@ -12,23 +12,28 @@ use proxmox_router::cli::{
 };
 use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 use proxmox_schema::{
-    ApiStringFormat, ApiType, ArraySchema, EnumEntry, ReturnType, Schema, StringSchema, api,
+    ApiStringFormat, ApiType, ArraySchema, BooleanSchema, EnumEntry, ReturnType, Schema,
+    StringSchema, api,
 };
 
 use pdm_api_types::pve::{PVE_CONFIG_DIGEST_SCHEMA, PVE_TAG_SCHEMA};
 use pdm_api_types::remotes::REMOTE_ID_SCHEMA;
+use pdm_api_types::resource::{AsResourceView, PveResource};
 use pdm_api_types::{
-    CIDR_FORMAT, DNS_NAME_FORMAT, NODE_SCHEMA, NodePowerCommand, RemoteUpid, SNAPSHOT_NAME_SCHEMA,
-    VMID_SCHEMA,
+    BULK_ACTION_GUESTS_SCHEMA, BULK_ACTION_MAX_WORKERS_SCHEMA,
+    BULK_MIGRATE_WITH_LOCAL_DISKS_SCHEMA, BULK_SHUTDOWN_FORCE_STOP_SCHEMA,
+    BULK_SHUTDOWN_TIMEOUT_SCHEMA, CIDR_FORMAT, DNS_NAME_FORMAT, NODE_SCHEMA, NodePowerCommand,
+    RemoteUpid, SNAPSHOT_NAME_SCHEMA, VMID_SCHEMA,
 };
 use pdm_client::PdmClient;
 use pdm_client::types::{QemuConfigMemory, UpdateLxcConfig, UpdateQemuConfig};
-use pve_api_types::StartQemuMigrationType;
+use pve_api_types::{ClusterResourceKind, StartQemuMigrationType};
 
 use crate::{client, env, tasks};
 
 pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
+        .insert("bulk", bulk_cli())
         .insert("lxc", lxc_cli())
         .insert("node", node_cli())
         .insert("qemu", qemu_cli())
@@ -37,6 +42,27 @@ pub fn cli() -> CommandLineInterface {
             CliCommand::new(&API_METHOD_CLUSTER_RESOURCES).arg_param(&["remote", "kind"]),
         )
         .insert("task", task_cli())
+        .into()
+}
+
+fn bulk_cli() -> CommandLineInterface {
+    CliCommandMap::new()
+        .insert(
+            "hibernate",
+            CliCommand::new(&API_METHOD_BULK_HIBERNATE).arg_param(&["remote", "vms"]),
+        )
+        .insert(
+            "migrate",
+            CliCommand::new(&API_METHOD_BULK_MIGRATE).arg_param(&["remote", "vms"]),
+        )
+        .insert(
+            "shutdown",
+            CliCommand::new(&API_METHOD_BULK_SHUTDOWN).arg_param(&["remote", "vms"]),
+        )
+        .insert(
+            "start",
+            CliCommand::new(&API_METHOD_BULK_START).arg_param(&["remote", "vms"]),
+        )
         .into()
 }
 
@@ -257,6 +283,52 @@ async fn wait_for_task(client: &PdmClient<Client>, upid: RemoteUpid) -> Result<(
     tasks::print_upid(&upid);
     let status = client.pve_wait_for_task(&upid).await?;
     tasks::report_result(&status, status.exitstatus.as_deref().unwrap_or_default())
+}
+
+#[derive(Debug)]
+enum BulkTaskOutcome {
+    Finished(Box<pve_api_types::TaskStatus>),
+    StartedWithoutAudit,
+}
+
+fn classify_bulk_wait_result(
+    result: Result<pve_api_types::TaskStatus, proxmox_client::Error>,
+) -> Result<BulkTaskOutcome, Error> {
+    match result {
+        Ok(status) => Ok(BulkTaskOutcome::Finished(Box::new(status))),
+        Err(proxmox_client::Error::Api(http::StatusCode::FORBIDDEN, _)) => {
+            Ok(BulkTaskOutcome::StartedWithoutAudit)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Wait for a bulk task on a PVE remote. Following its status requires `Resource.Audit` on the
+/// remote, so a 403 on the wait still counts as a started task.
+async fn wait_for_bulk_task(client: &PdmClient<Client>, upid: RemoteUpid) -> Result<(), Error> {
+    tasks::print_upid(&upid);
+    match classify_bulk_wait_result(client.pve_wait_for_task(&upid).await)? {
+        BulkTaskOutcome::Finished(status) => {
+            tasks::report_result(&status, status.exitstatus.as_deref().unwrap_or_default())
+        }
+        BulkTaskOutcome::StartedWithoutAudit => {
+            let msg = format!(
+                "Task started: {upid}\nFollowing its status requires Resource.Audit on remote '{}'.",
+                upid.remote(),
+            );
+            let output_format = env().format_args.output_format;
+            if output_format == OutputFormat::Text {
+                println!("{msg}");
+            } else {
+                format_and_print_result(
+                    &serde_json::json!({ "upid": upid.to_string() }),
+                    &output_format.to_string(),
+                );
+                eprintln!("{msg}");
+            }
+            Ok(())
+        }
+    }
 }
 
 #[api(
@@ -2045,4 +2117,532 @@ async fn lxc_update_snapshot_config(
         )
         .await?;
     Ok(())
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            vms: {
+                schema: BULK_ACTION_GUESTS_SCHEMA,
+                optional: true,
+            },
+            tag: {
+                schema: BULK_ACTION_TAG_SCHEMA,
+                optional: true,
+            },
+            "max-workers": {
+                schema: BULK_ACTION_MAX_WORKERS_SCHEMA,
+                optional: true,
+            },
+        },
+    },
+)]
+/// Start guests with the cluster-wide bulk start of Proxmox VE (requires pve-manager 9.0.13 or
+/// newer), also those not set to start at boot. Explicit guest IDs are passed directly to the API;
+/// `--tag` omits templates. Proxmox VE skips other running guests, except paused virtual machines
+/// which are resumed, while a running container fails its step in the task.
+async fn bulk_start(
+    remote: String,
+    vms: Option<Vec<u32>>,
+    tag: Option<String>,
+    max_workers: Option<u8>,
+) -> Result<(), Error> {
+    let client = client()?;
+    let vmids = bulk_action_guests(&client, &remote, vms, tag, BulkCommand::Start, false).await?;
+    let upid = client.pve_bulk_start(&remote, &vmids, max_workers).await?;
+    wait_for_bulk_task(&client, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            vms: {
+                schema: BULK_ACTION_GUESTS_SCHEMA,
+                optional: true,
+            },
+            tag: {
+                schema: BULK_ACTION_TAG_SCHEMA,
+                optional: true,
+            },
+            "force-stop": {
+                schema: BULK_SHUTDOWN_FORCE_STOP_SCHEMA,
+                optional: true,
+            },
+            timeout: {
+                schema: BULK_SHUTDOWN_TIMEOUT_SCHEMA,
+                optional: true,
+            },
+            "max-workers": {
+                schema: BULK_ACTION_MAX_WORKERS_SCHEMA,
+                optional: true,
+            },
+        },
+    },
+)]
+/// Shut down guests with the cluster-wide bulk shutdown of Proxmox VE (requires pve-manager 9.0.13
+/// or newer). Explicit guest IDs are passed directly to the API; `--tag` omits templates. Proxmox
+/// VE skips templates and stopped guests; guests still running after the timeout (and paused
+/// virtual machines) are stopped unless `--force-stop false` is passed.
+async fn bulk_shutdown(
+    remote: String,
+    vms: Option<Vec<u32>>,
+    tag: Option<String>,
+    force_stop: Option<bool>,
+    timeout: Option<u16>,
+    max_workers: Option<u8>,
+) -> Result<(), Error> {
+    let client = client()?;
+    let force_stop = force_stop.unwrap_or(true);
+    let vmids = bulk_action_guests(
+        &client,
+        &remote,
+        vms,
+        tag,
+        BulkCommand::Shutdown,
+        force_stop,
+    )
+    .await?;
+    let upid = client
+        .pve_bulk_shutdown(&remote, &vmids, Some(force_stop), timeout, max_workers)
+        .await?;
+    wait_for_bulk_task(&client, upid).await
+}
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            vms: {
+                schema: BULK_ACTION_GUESTS_SCHEMA,
+                optional: true,
+            },
+            tag: {
+                schema: BULK_ACTION_TAG_SCHEMA,
+                optional: true,
+            },
+            "max-workers": {
+                schema: BULK_ACTION_MAX_WORKERS_SCHEMA,
+                optional: true,
+            },
+        },
+    },
+)]
+/// Hibernate virtual machines with the cluster-wide bulk suspend of Proxmox VE (requires
+/// pve-manager 9.0.13 or newer), which saves their memory to disk and stops them. Explicit guest
+/// IDs are passed directly to the API; `--tag` omits templates and containers. Proxmox VE skips
+/// containers, templates, and non-running guests, and refuses HA-managed guests.
+async fn bulk_hibernate(
+    remote: String,
+    vms: Option<Vec<u32>>,
+    tag: Option<String>,
+    max_workers: Option<u8>,
+) -> Result<(), Error> {
+    let client = client()?;
+    let vmids =
+        bulk_action_guests(&client, &remote, vms, tag, BulkCommand::Hibernate, false).await?;
+    let upid = client
+        .pve_bulk_hibernate(&remote, &vmids, max_workers)
+        .await?;
+    wait_for_bulk_task(&client, upid).await
+}
+
+const CLI_BULK_MIGRATE_ONLINE_SCHEMA: Schema = BooleanSchema::new(
+    "Enable live migration for running virtual machines and restart migration for running \
+     containers.",
+)
+.default(true)
+.schema();
+
+#[api(
+    input: {
+        properties: {
+            remote: { schema: REMOTE_ID_SCHEMA },
+            vms: {
+                schema: BULK_ACTION_GUESTS_SCHEMA,
+                optional: true,
+            },
+            tag: {
+                schema: BULK_ACTION_TAG_SCHEMA,
+                optional: true,
+            },
+            target: { schema: NODE_SCHEMA },
+            online: {
+                schema: CLI_BULK_MIGRATE_ONLINE_SCHEMA,
+                optional: true,
+            },
+            "with-local-disks": {
+                schema: BULK_MIGRATE_WITH_LOCAL_DISKS_SCHEMA,
+                optional: true,
+            },
+            "max-workers": {
+                schema: BULK_ACTION_MAX_WORKERS_SCHEMA,
+                optional: true,
+            },
+        },
+    },
+)]
+/// Migrate guests of a remote to a target node in the same cluster with the cluster-wide bulk
+/// migrate of Proxmox VE (requires pve-manager 9.0.13 or newer). Templates are included as in
+/// Proxmox VE, and guests already on the target node are skipped. By default (`--online true`),
+/// running virtual machines are migrated live and running containers use restart migration.
+async fn bulk_migrate(
+    remote: String,
+    vms: Option<Vec<u32>>,
+    tag: Option<String>,
+    target: String,
+    online: Option<bool>,
+    with_local_disks: Option<bool>,
+    max_workers: Option<u8>,
+) -> Result<(), Error> {
+    let client = client()?;
+    let vmids = bulk_action_guests(
+        &client,
+        &remote,
+        vms,
+        tag,
+        BulkCommand::Migrate(&target),
+        false,
+    )
+    .await?;
+    let upid = client
+        .pve_bulk_migrate(
+            &remote,
+            &vmids,
+            &target,
+            Some(online.unwrap_or(true)),
+            with_local_disks,
+            max_workers,
+        )
+        .await?;
+    wait_for_bulk_task(&client, upid).await
+}
+
+const BULK_ACTION_TAG_SCHEMA: Schema = StringSchema::new(
+    "Act on the guests of the remote with this tag instead of on a list of guests (power actions \
+     omit templates). Requires Resource.Audit on the remote and asks for confirmation on a \
+     terminal.",
+)
+.schema();
+
+#[derive(Clone, Copy)]
+enum BulkCommand<'a> {
+    Start,
+    Shutdown,
+    Hibernate,
+    Migrate(&'a str),
+}
+
+impl BulkCommand<'_> {
+    fn include_templates(self) -> bool {
+        matches!(self, BulkCommand::Migrate(_))
+    }
+
+    fn include_containers(self) -> bool {
+        !matches!(self, BulkCommand::Hibernate)
+    }
+
+    fn header(self, remote: &str) -> String {
+        match self {
+            BulkCommand::Start => format!("Guests of remote '{remote}' to start:"),
+            BulkCommand::Shutdown => format!("Guests of remote '{remote}' to shut down:"),
+            BulkCommand::Hibernate => {
+                format!("Virtual machines of remote '{remote}' to hibernate:")
+            }
+            BulkCommand::Migrate(target) => {
+                format!("Guests of remote '{remote}' to migrate to '{target}':")
+            }
+        }
+    }
+}
+
+fn is_template(guest: &PveResource) -> bool {
+    match guest {
+        PveResource::Qemu(qemu) => qemu.template,
+        PveResource::Lxc(lxc) => lxc.template,
+        _ => false,
+    }
+}
+
+struct TaggedSelection {
+    guests: Vec<PveResource>,
+    skipped_containers: usize,
+}
+
+/// Returns the guests in `resources` with `tag` (matching exactly, ignoring case), sorted by
+/// VMID, omitting templates unless `include_templates` is set and omitting containers unless
+/// `include_containers` is set.
+fn select_tagged_guests(
+    remote: &str,
+    resources: Vec<PveResource>,
+    tag: &str,
+    include_templates: bool,
+    include_containers: bool,
+) -> Result<TaggedSelection, Error> {
+    let mut matched: Vec<PveResource> = resources
+        .into_iter()
+        .filter(|guest| {
+            let view = guest.as_resource_view();
+            (include_templates || !is_template(guest))
+                && view.vmid().is_some()
+                && view.tags().iter().any(|t| t.eq_ignore_ascii_case(tag))
+        })
+        .collect();
+    matched.sort_by_key(vmid_of);
+    matched.dedup_by_key(|guest| vmid_of(guest));
+
+    let mut skipped_containers = 0;
+    let guests: Vec<PveResource> = if include_containers {
+        matched
+    } else {
+        let mut vms = Vec::with_capacity(matched.len());
+        for guest in matched {
+            if matches!(guest, PveResource::Lxc(_)) {
+                skipped_containers += 1;
+            } else {
+                vms.push(guest);
+            }
+        }
+        vms
+    };
+
+    if guests.is_empty() {
+        if skipped_containers > 0 {
+            bail!(
+                "only containers of remote '{remote}' have the tag '{tag}', and hibernation \
+                 applies to virtual machines only"
+            );
+        }
+        bail!("no guest of remote '{remote}' has the tag '{tag}'");
+    }
+    Ok(TaggedSelection {
+        guests,
+        skipped_containers,
+    })
+}
+
+fn vmid_of(guest: &PveResource) -> u32 {
+    guest.as_resource_view().vmid().unwrap_or_default()
+}
+
+fn describe_guest(guest: &PveResource) -> String {
+    let view = guest.as_resource_view();
+    let vmid = view.vmid().unwrap_or_default();
+    let node = view.node().unwrap_or_default();
+    format!("{} ({vmid}) on node '{node}'", view.name())
+}
+
+/// Passes explicit VMIDs through without listing cluster resources, or resolves `--tag` against
+/// the remote's resources, prints the matching guests, and confirms when run on a terminal.
+async fn bulk_action_guests(
+    client: &PdmClient<Client>,
+    remote: &str,
+    vms: Option<Vec<u32>>,
+    tag: Option<String>,
+    command: BulkCommand<'_>,
+    force_stop: bool,
+) -> Result<Vec<u32>, Error> {
+    let tag = match (vms, tag) {
+        (Some(vms), None) => return Ok(vms),
+        (None, Some(tag)) => tag,
+        _ => bail!("pass either guest IDs or a tag"),
+    };
+    let resources = client
+        .pve_cluster_resources(remote, Some(ClusterResourceKind::Vm))
+        .await?;
+    let selection = select_tagged_guests(
+        remote,
+        resources,
+        &tag,
+        command.include_templates(),
+        command.include_containers(),
+    )?;
+
+    let mut text = format!("{}\n", command.header(remote));
+    for guest in &selection.guests {
+        text.push_str(&format!("  {}\n", describe_guest(guest)));
+    }
+    if selection.skipped_containers > 0 {
+        let noun = if selection.skipped_containers == 1 {
+            "container"
+        } else {
+            "containers"
+        };
+        text.push_str(&format!(
+            "Note: omitted {} {noun} (hibernation applies to virtual machines only).\n",
+            selection.skipped_containers,
+        ));
+    }
+    if env().format_args.output_format == OutputFormat::Text {
+        print!("{text}");
+    } else {
+        eprint!("{text}");
+    }
+
+    let prompt = match command {
+        BulkCommand::Shutdown if force_stop => {
+            "Guests still running after the timeout are stopped. Are you sure you want to \
+             continue?"
+        }
+        _ => "Are you sure you want to continue?",
+    };
+    crate::confirm_action(prompt)?;
+
+    Ok(selection.guests.iter().map(vmid_of).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::resource::{PveLxcResource, PveQemuResource};
+
+    use super::*;
+
+    fn qemu(vmid: u32, tags: &[&str], template: bool) -> PveResource {
+        PveResource::Qemu(PveQemuResource {
+            cpu: 0.0,
+            maxcpu: 1.0,
+            disk: 0,
+            maxdisk: 0,
+            ha_state: None,
+            id: format!("remote/r/guest/{vmid}"),
+            lock: None,
+            maxmem: 0,
+            mem: 0,
+            name: format!("vm{vmid}"),
+            node: "node".into(),
+            pool: String::new(),
+            status: "running".into(),
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            template,
+            uptime: 0,
+            vmid,
+        })
+    }
+
+    fn lxc(vmid: u32, tags: &[&str], template: bool) -> PveResource {
+        PveResource::Lxc(PveLxcResource {
+            cpu: 0.0,
+            maxcpu: 1.0,
+            disk: 0,
+            maxdisk: 0,
+            ha_state: None,
+            id: format!("remote/r/guest/{vmid}"),
+            lock: None,
+            maxmem: 0,
+            mem: 0,
+            name: format!("ct{vmid}"),
+            node: "node".into(),
+            pool: String::new(),
+            status: "running".into(),
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            template,
+            uptime: 0,
+            vmid,
+        })
+    }
+
+    #[test]
+    fn bulk_guest_selection() {
+        let resources = || {
+            vec![
+                qemu(103, &["prod"], false),
+                qemu(100, &["Prod"], false),
+                lxc(101, &["prod"], false),
+                lxc(105, &["ct-only"], false),
+                qemu(102, &["production"], false),
+                qemu(104, &["prod", "tpl-only"], true),
+            ]
+        };
+
+        let tagged = select_tagged_guests("r", resources(), "prod", false, true).unwrap();
+        assert_eq!(tagged.skipped_containers, 0);
+        assert_eq!(
+            tagged.guests.iter().map(vmid_of).collect::<Vec<_>>(),
+            [100, 101, 103]
+        );
+
+        // hibernate omits containers and counts them
+        let hib = select_tagged_guests("r", resources(), "prod", false, false).unwrap();
+        assert_eq!(hib.skipped_containers, 1);
+        assert_eq!(
+            hib.guests.iter().map(vmid_of).collect::<Vec<_>>(),
+            [100, 103]
+        );
+
+        let ct_only_err = match select_tagged_guests("r", resources(), "ct-only", false, false) {
+            Ok(_) => panic!("expected container-only tag to fail for hibernate"),
+            Err(err) => err,
+        };
+        assert_eq!(
+            ct_only_err.to_string(),
+            "only containers of remote 'r' have the tag 'ct-only', and hibernation applies to \
+             virtual machines only"
+        );
+
+        // migration keeps templates like Proxmox VE does
+        let tagged_with_tpl = select_tagged_guests("r", resources(), "prod", true, true).unwrap();
+        assert_eq!(
+            tagged_with_tpl
+                .guests
+                .iter()
+                .map(vmid_of)
+                .collect::<Vec<_>>(),
+            [100, 101, 103, 104]
+        );
+
+        let tpl_tag = select_tagged_guests("r", resources(), "tpl-only", true, true).unwrap();
+        assert_eq!(
+            tpl_tag.guests.iter().map(vmid_of).collect::<Vec<_>>(),
+            [104]
+        );
+
+        let err = match select_tagged_guests("r", resources(), "tpl-only", false, false) {
+            Ok(_) => panic!("expected template-only tag to fail when templates excluded"),
+            Err(err) => err,
+        };
+        assert_eq!(
+            err.to_string(),
+            "no guest of remote 'r' has the tag 'tpl-only'"
+        );
+    }
+
+    #[test]
+    fn bulk_wait_treats_forbidden_as_started() {
+        assert!(matches!(
+            classify_bulk_wait_result(Err(proxmox_client::Error::Api(
+                http::StatusCode::FORBIDDEN,
+                "missing Resource.Audit".into(),
+            )))
+            .unwrap(),
+            BulkTaskOutcome::StartedWithoutAudit
+        ));
+
+        let finished: pve_api_types::TaskStatus = serde_json::from_value(serde_json::json!({
+            "exitstatus": "OK",
+            "id": "",
+            "node": "n1",
+            "pid": 1,
+            "pstart": 1,
+            "starttime": 1,
+            "status": "stopped",
+            "type": "bulkstart",
+            "upid": "UPID:n1:00000001:00000001:00000001:bulkstart::root@pam:",
+            "user": "root@pam"
+        }))
+        .unwrap();
+        assert!(matches!(
+            classify_bulk_wait_result(Ok(finished)).unwrap(),
+            BulkTaskOutcome::Finished(_)
+        ));
+
+        assert!(
+            classify_bulk_wait_result(Err(proxmox_client::Error::Api(
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                "boom".into(),
+            )))
+            .is_err()
+        );
+        assert!(classify_bulk_wait_result(Err(proxmox_client::Error::Unauthorized)).is_err());
+    }
 }
