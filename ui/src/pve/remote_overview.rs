@@ -177,9 +177,9 @@ impl yew::Component for RemotePanelComp {
 
     type Properties = RemotePanel;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
+    fn create(ctx: &yew::Context<Self>) -> Self {
         Self {
-            status: Default::default(),
+            status: RemoteStatus::from_resources(&ctx.props().resources),
         }
     }
 
