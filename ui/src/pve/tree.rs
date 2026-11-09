@@ -254,8 +254,6 @@ impl LoadableComponent for PveTreeComp {
             link.callback(|selection: Selection| Msg::KeySelected(selection.selected_key())),
         );
 
-        link.repeated_load(3000);
-
         let (_nav_ctx, _nav_handle) = ctx
             .link()
             .context::<NavigationContext>(Callback::from({
