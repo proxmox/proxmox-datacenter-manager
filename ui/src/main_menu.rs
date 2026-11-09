@@ -196,7 +196,7 @@ impl Component for PdmMainMenu {
                 &mut content,
                 view.clone(),
                 &format!("view-{view}"),
-                Some("fa fa-plus-square-o"),
+                Some("fa fa-tachometer"),
                 move |_| View::new(Some(view.clone().into())).into(),
             );
         }
@@ -207,7 +207,7 @@ impl Component for PdmMainMenu {
                 &mut content,
                 view.clone(),
                 &format!("view-{view}"),
-                Some("fa fa-plus-square-o"),
+                Some("fa fa-tachometer"),
                 move |_| View::new(Some(view.clone().into())).into(),
             );
         }
