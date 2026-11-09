@@ -7,13 +7,14 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use anyhow::Error;
+use anyhow::{Error, bail};
 use serde_json::{Value, json};
 use yew::html::IntoEventCallback;
 use yew::virtual_dom::{Key, VComp, VNode};
 use yew::{Callback, Component, Context, Properties};
 
 use proxmox_acme_api::CertificateInfo;
+use proxmox_client::ApiResponseData;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::{AclContext, KVGridRow, Status};
@@ -152,8 +153,12 @@ enum Msg {
 struct PdmRemoteCertCheck {
     store: TreeStore<CertTreeEntry>,
     columns: Rc<Vec<DataTableHeader<CertTreeEntry>>>,
-    // Committed pins (server view). Props are not refreshed while the dialog is open, so probes
-    // and `spawn_apply` must compare/rebuild against this, not `ctx.props().remote`.
+    // Configuration snapshots from when the dialog opened, so an updated parent RemoteList
+    // while the dialog is open cannot mix new nodes or pins into pending decisions.
+    nodes: Vec<PropertyString<NodeUrl>>,
+    // Committed pins (server view) the decisions are based on. The parent can pass a newer
+    // remote while the dialog is open, so probes and `spawn_apply` must compare/rebuild against
+    // this, not the pins of `ctx.props().remote`.
     pins: BTreeMap<String, Option<String>>,
     staged: BTreeMap<String, Staged>,
     /// Last host this dialog auto-expanded, so refresh_tree_meta only collapses its own pick.
@@ -177,8 +182,7 @@ impl PdmRemoteCertCheck {
     }
 
     fn spawn_probes(&self, ctx: &Context<Self>) {
-        let remote = ctx.props().remote.clone();
-        for node in &remote.nodes {
+        for node in &self.nodes {
             self.spawn_probe(ctx, node.hostname.clone());
         }
     }
@@ -197,31 +201,40 @@ impl PdmRemoteCertCheck {
 
     /// Submit every staged change as one update_remote call: rebuild the whole `nodes` vector
     /// applying each node's effective pin (staged value if staged, else the committed `pins`).
+    ///
+    /// The changes were decided on the configuration the dialog was opened with, so they are
+    /// stored only if the remote still has these nodes and pins, and with the digest of the
+    /// configuration read for that check, which refuses a change made in between.
     fn spawn_apply(&self, ctx: &Context<Self>) {
         let remote_id = ctx.props().remote.id.clone();
-        let staged = self.staged.clone();
-        let pins = self.pins.clone();
-        let nodes: Vec<PropertyString<NodeUrl>> = ctx
-            .props()
-            .remote
-            .nodes
-            .iter()
-            .map(|ps| {
-                let mut url: NodeUrl = (**ps).clone();
-                url.fingerprint = match staged.get(&url.hostname) {
-                    Some(Staged::Accept(fp)) => Some(fp.clone()),
-                    Some(Staged::Clear) => None,
-                    None => pins.get(&url.hostname).cloned().flatten(),
-                };
-                PropertyString::new(url)
-            })
-            .collect();
+        let remote_ty = ctx.props().remote.ty;
+        let known = nodes_to_store(&self.nodes, &self.pins, &BTreeMap::new());
+        let changed = nodes_to_store(&self.nodes, &self.pins, &self.staged);
 
         self._async_pool
             .send_future(ctx.link().clone(), async move {
                 let res = async {
+                    let remotes: ApiResponseData<Vec<Remote>> =
+                        proxmox_yew_comp::http_get_full("/remotes/remote", None).await?;
+                    let current = remotes
+                        .data
+                        .iter()
+                        .find(|remote| remote.id == remote_id && remote.ty == remote_ty)
+                        .map(|remote| remote.nodes.iter().map(|node| (**node).clone()));
+                    if !current.is_some_and(|current| current.eq(known.iter().cloned())) {
+                        bail!(tr!(
+                            "the configuration of the remote was changed in the meantime, close \
+                             the dialog and check again"
+                        ));
+                    }
+
                     let url = format!("/remotes/remote/{}", percent_encode_component(&remote_id));
-                    let body = json!({ "nodes": serde_json::to_value(nodes)? });
+                    let nodes: Vec<PropertyString<NodeUrl>> =
+                        changed.into_iter().map(PropertyString::new).collect();
+                    let mut body = json!({ "nodes": serde_json::to_value(nodes)? });
+                    if let Some(digest) = remotes.attribs.get("digest") {
+                        body["digest"] = digest.clone();
+                    }
                     proxmox_yew_comp::http_put::<Value>(&url, Some(body)).await?;
                     Ok::<(), Error>(())
                 }
@@ -269,13 +282,13 @@ impl PdmRemoteCertCheck {
     /// Sync `self.staged` into every row's slot and expand the next outstanding host (first node in
     /// props order that is Changed or SystemTrusted-with-pin and not staged), advancing on each
     /// accept/revert. Only touches our own previous pick, so manual expansions stick.
-    fn refresh_tree_meta(&mut self, ctx: &Context<Self>) {
+    fn refresh_tree_meta(&mut self) {
         // Props order keeps "next" deterministic across the parallel probe completion order.
         let mut next: Option<String> = None;
         {
             let read = self.store.read();
             if let Some(root) = read.lookup_node(&Key::from("__root__")) {
-                for node in ctx.props().remote.nodes.iter() {
+                for node in self.nodes.iter() {
                     let host = node.hostname.clone();
                     let staged = self.staged.contains_key(&host);
                     let needs = root.children().any(|c| {
@@ -330,7 +343,7 @@ impl Component for PdmRemoteCertCheck {
     type Properties = RemoteCertCheck;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let nodes = &ctx.props().remote.nodes;
+        let nodes = ctx.props().remote.nodes.clone();
         let pins = nodes
             .iter()
             .map(|n| (n.hostname.clone(), n.fingerprint.clone()))
@@ -364,6 +377,7 @@ impl Component for PdmRemoteCertCheck {
                 may_modify,
             ),
             store,
+            nodes,
             pins,
             staged: BTreeMap::new(),
             last_auto_expanded: None,
@@ -416,26 +430,26 @@ impl Component for PdmRemoteCertCheck {
                     }
                 };
                 self.apply_status(&hostname, new);
-                self.refresh_tree_meta(ctx);
+                self.refresh_tree_meta();
             }
             Msg::ProbeResult(hostname, Err(err)) => {
                 self.apply_status(&hostname, NodeStatus::Failed(crate::error_text(&err)));
-                self.refresh_tree_meta(ctx);
+                self.refresh_tree_meta();
             }
             Msg::StageAccept(hostname, fp) => {
                 self.apply_error = None;
                 self.staged.insert(hostname, Staged::Accept(fp));
-                self.refresh_tree_meta(ctx);
+                self.refresh_tree_meta();
             }
             Msg::StageClear(hostname) => {
                 self.apply_error = None;
                 self.staged.insert(hostname, Staged::Clear);
-                self.refresh_tree_meta(ctx);
+                self.refresh_tree_meta();
             }
             Msg::Revert(hostname) => {
                 self.apply_error = None;
                 self.staged.remove(&hostname);
-                self.refresh_tree_meta(ctx);
+                self.refresh_tree_meta();
             }
             Msg::Apply => {
                 if self.staged.is_empty() || self.applying {
@@ -458,7 +472,7 @@ impl Component for PdmRemoteCertCheck {
                     self.apply_status(&host, NodeStatus::Loading);
                     self.spawn_probe(ctx, host);
                 }
-                self.refresh_tree_meta(ctx);
+                self.refresh_tree_meta();
             }
             Msg::ApplyResult(Err(err)) => {
                 self.applying = false;
@@ -469,18 +483,12 @@ impl Component for PdmRemoteCertCheck {
                 // a staged fingerprint is the one of the certificate probed before, which the
                 // recheck can replace
                 self.staged.clear();
-                let hosts: Vec<String> = ctx
-                    .props()
-                    .remote
-                    .nodes
-                    .iter()
-                    .map(|n| n.hostname.clone())
-                    .collect();
+                let hosts: Vec<String> = self.nodes.iter().map(|n| n.hostname.clone()).collect();
                 for hostname in hosts {
                     self.apply_status(&hostname, NodeStatus::Loading);
                     self.spawn_probe(ctx, hostname);
                 }
-                self.refresh_tree_meta(ctx);
+                self.refresh_tree_meta();
             }
         }
         // True: the summary header and the Apply button read self.staged / self.applying.
@@ -802,6 +810,26 @@ fn columns(
     Rc::new(vec![node_col.into(), status_col.into(), action_col.into()])
 }
 
+/// The nodes of the remote with their committed pins, changed by the staged changes.
+fn nodes_to_store(
+    nodes: &[PropertyString<NodeUrl>],
+    pins: &BTreeMap<String, Option<String>>,
+    staged: &BTreeMap<String, Staged>,
+) -> Vec<NodeUrl> {
+    nodes
+        .iter()
+        .map(|node| {
+            let mut url: NodeUrl = (**node).clone();
+            url.fingerprint = match staged.get(&url.hostname) {
+                Some(Staged::Accept(fp)) => Some(fp.clone()),
+                Some(Staged::Clear) => None,
+                None => pins.get(&url.hostname).cloned().flatten(),
+            };
+            url
+        })
+        .collect()
+}
+
 /// Case- and separator-insensitive fingerprint comparison.
 fn normalize_fp(fp: &str) -> String {
     fp.chars()
@@ -813,6 +841,45 @@ fn normalize_fp(fp: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_staged_nodes_change_their_pin() {
+        let node = |hostname: &str, fingerprint: Option<&str>| NodeUrl {
+            hostname: hostname.to_string(),
+            fingerprint: fingerprint.map(str::to_string),
+        };
+        let nodes: Vec<_> = [
+            node("a", Some("old-a")),
+            node("b", Some("old-b")),
+            node("c", None),
+        ]
+        .into_iter()
+        .map(PropertyString::new)
+        .collect();
+        let pins = BTreeMap::from([
+            ("a".to_string(), Some("old-a".to_string())),
+            ("b".to_string(), Some("old-b".to_string())),
+            ("c".to_string(), None),
+        ]);
+
+        assert_eq!(
+            nodes_to_store(&nodes, &pins, &BTreeMap::new()),
+            [
+                node("a", Some("old-a")),
+                node("b", Some("old-b")),
+                node("c", None)
+            ]
+        );
+
+        let staged = BTreeMap::from([
+            ("a".to_string(), Staged::Accept("new-a".to_string())),
+            ("b".to_string(), Staged::Clear),
+        ]);
+        assert_eq!(
+            nodes_to_store(&nodes, &pins, &staged),
+            [node("a", Some("new-a")), node("b", None), node("c", None)]
+        );
+    }
 
     #[test]
     fn a_staged_change_decides_the_review() {
