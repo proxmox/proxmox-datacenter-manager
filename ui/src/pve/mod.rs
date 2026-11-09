@@ -280,7 +280,8 @@ impl LoadableComponent for PveRemoteComp {
                 .class("pwt-flex-direction-row")
                 .with_child(
                     Panel::new()
-                        .min_width(500)
+                        // with the navigation, both panels fit into a window of 1280 px
+                        .min_width(400)
                         .style("flex", "1 1 0")
                         .class(FlexFit)
                         .border(true)
@@ -336,7 +337,7 @@ impl LoadableComponent for PveRemoteComp {
                     Panel::new()
                         .class(FlexFit)
                         .border(true)
-                        .min_width(500)
+                        .min_width(400)
                         .with_child(content)
                         .style("flex", "1 1 0"),
                 );

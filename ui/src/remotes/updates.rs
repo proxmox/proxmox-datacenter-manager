@@ -481,7 +481,8 @@ impl UpdateTreeComponent {
             .into();
 
         Panel::new()
-            .min_width(500)
+            // with the navigation, both panels fit into a window of 1280 px
+            .min_width(400)
             .title(title)
             .with_tool(Tooltip::new(refresh_all_button).tip(tr!(
                 "Refresh the status of the repository and pending updates for all remotes"
@@ -506,7 +507,7 @@ impl UpdateTreeComponent {
         let mut panel = Panel::new()
             .class(FlexFit)
             .border(true)
-            .min_width(500)
+            .min_width(400)
             .style("flex", "1 1 0");
 
         // look the entry up on every render, the periodic reload replaces the records
