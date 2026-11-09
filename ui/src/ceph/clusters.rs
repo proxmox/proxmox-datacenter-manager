@@ -221,7 +221,7 @@ impl LoadableComponent for PdmCephClusterListPanel {
         let store = self.store.clone();
         Box::pin(async move {
             // Resolve the data before taking the store's write borrow to keep RefCell's contract
-            let data = load_clusters().await?;
+            let data = load_clusters().await.map_err(crate::shown_error)?;
             store.write().set_data(data);
             Ok(())
         })

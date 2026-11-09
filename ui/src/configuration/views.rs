@@ -57,7 +57,9 @@ async fn create_view(
 
     let config: ViewConfig = serde_json::from_value(data)?;
 
-    http_post(base_url.as_str(), Some(serde_json::to_value(config)?)).await
+    http_post(base_url.as_str(), Some(serde_json::to_value(config)?))
+        .await
+        .map_err(crate::shown_error)
 }
 
 async fn update_view(base_url: AttrValue, form_ctx: FormContext) -> Result<(), Error> {
@@ -66,7 +68,9 @@ async fn update_view(base_url: AttrValue, form_ctx: FormContext) -> Result<(), E
     let params = delete_empty_values(&data, &["include", "exclude", "include-all"], true);
     let id = percent_encode_component(&id);
 
-    http_put(&format!("{base_url}/{id}"), Some(params)).await
+    http_put(&format!("{base_url}/{id}"), Some(params))
+        .await
+        .map_err(crate::shown_error)
 }
 
 #[derive(PartialEq, Clone, Properties)]
@@ -192,10 +196,17 @@ impl ViewGridComp {
                 let base_url = props.base_url.clone();
                 move |form| update_view(base_url.clone(), form)
             })
-            .loader(format!(
-                "{}/{}",
-                props.base_url,
-                percent_encode_component(&selection)
+            .loader((
+                |url: AttrValue| async move {
+                    proxmox_yew_comp::http_get_full(&*url, None)
+                        .await
+                        .map_err(crate::shown_error)
+                },
+                format!(
+                    "{}/{}",
+                    props.base_url,
+                    percent_encode_component(&selection)
+                ),
             ))
             .submit_digest(true)
             .on_done(ctx.link().callback(|_| Msg::Reload))
@@ -245,7 +256,11 @@ impl LoadableComponent for ViewGridComp {
                             Err(err) => {
                                 link.show_error(
                                     tr!("Error"),
-                                    tr!("Could not delete '{0}': '{1}'", id, err),
+                                    tr!(
+                                        "Could not delete '{0}': '{1}'",
+                                        id,
+                                        crate::error_text(&err)
+                                    ),
                                     true,
                                 );
                             }
@@ -321,7 +336,9 @@ impl LoadableComponent for ViewGridComp {
         let base_url = ctx.props().base_url.clone();
         let link = ctx.link().clone();
         Box::pin(async move {
-            let data: Vec<ViewConfig> = http_get(base_url.as_str(), None).await?;
+            let data: Vec<ViewConfig> = http_get(base_url.as_str(), None)
+                .await
+                .map_err(crate::shown_error)?;
             link.send_message(Msg::LoadFinished(data));
             Ok(())
         })

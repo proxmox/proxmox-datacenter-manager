@@ -143,7 +143,8 @@ impl LoadableComponent for ZoneStatusComponent {
             } else {
                 pdm_client()
                     .pve_list_nodes(&props.remote)
-                    .await?
+                    .await
+                    .map_err(crate::shown_error)?
                     .into_iter()
                     .map(|node_index| AttrValue::from(node_index.node))
                     .collect()
@@ -201,7 +202,7 @@ impl LoadableComponent for ZoneStatusComponent {
                     }
                     Err(error) => {
                         self.store.write().clear();
-                        self.error_msg = Some(format!("{error:?}"));
+                        self.error_msg = Some(crate::error_text(&error));
                     }
                 }
             }

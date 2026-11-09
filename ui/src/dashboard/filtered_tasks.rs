@@ -179,7 +179,7 @@ impl Component for PdmFilteredTasks {
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
         if let Some(err) = &self.last_error {
-            return AlertDialog::new(err.to_string())
+            return AlertDialog::new(crate::error_text(err))
                 .on_close(ctx.props().on_close.clone())
                 .into();
         }

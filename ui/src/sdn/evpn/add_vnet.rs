@@ -112,7 +112,10 @@ impl Component for AddVnetWindowComp {
                         let params: CreateVnetParams =
                             serde_json::from_value(form_ctx.get_submit_data()).unwrap();
 
-                        let upid = client.pve_sdn_create_vnet(params).await?;
+                        let upid = client
+                            .pve_sdn_create_vnet(params)
+                            .await
+                            .map_err(crate::shown_error)?;
 
                         if let Some(cb) = on_success {
                             cb.emit(upid)
@@ -234,7 +237,7 @@ impl ManagedField for ZoneTableComponent {
             Ok(zones) => {
                 store.set_data(zones);
             }
-            Err(error) => error_msg = Some(error.to_string()),
+            Err(error) => error_msg = Some(crate::error_text(&error)),
         };
 
         Self {

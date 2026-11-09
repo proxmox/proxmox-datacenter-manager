@@ -104,8 +104,8 @@ impl LoadableComponent for PdmCephManagersPanel {
         let mds_store = self.mds_store.clone();
         Box::pin(async move {
             // Resolve both before taking any store borrow.
-            let mgrs = load_mgrs(&cluster).await?;
-            let mds = load_mds(&cluster).await?;
+            let mgrs = load_mgrs(&cluster).await.map_err(crate::shown_error)?;
+            let mds = load_mds(&cluster).await.map_err(crate::shown_error)?;
             mgr_store.write().set_data(mgrs);
             mds_store.write().set_data(mds);
             Ok(())

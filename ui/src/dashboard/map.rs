@@ -182,7 +182,7 @@ impl yew::Component for DashboardMapComp {
 
         let geojson = match &loader.data {
             Some(Ok(geojson)) => Rc::clone(geojson),
-            Some(Err(err)) => return error_message(&err.to_string()).into(),
+            Some(Err(err)) => return error_message(&crate::error_text(err)).into(),
             _ => return loading_column().into(),
         };
 
@@ -401,13 +401,13 @@ pub fn create_map_panel(
                 .read()
                 .error
                 .as_ref()
-                .map(|err| error_message(&format!("status - {err}"))),
+                .map(|err| error_message(&format!("status - {}", crate::error_text(err)))),
         )
         .with_optional_child(
             locations
                 .read()
                 .error
                 .as_ref()
-                .map(|err| error_message(&format!("locations - {err}"))),
+                .map(|err| error_message(&format!("locations - {}", crate::error_text(err)))),
         )
 }

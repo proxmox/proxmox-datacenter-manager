@@ -565,13 +565,19 @@ impl Component for PdmWizardPageNodes {
                 Some(Err(err)) => {
                     // The shared deadline also expires endpoints still waiting in the queue, so do
                     // not claim that each one was waited on for the whole limit.
-                    let detail = if is_gateway_timeout_client(err) {
-                        tr!("timed out")
-                    } else {
-                        err.to_string()
-                    };
                     let hostname = &check.node.hostname;
-                    errors.push(error_message(&format!("{hostname} - {detail}")).into());
+                    let text = if is_gateway_timeout_client(err) {
+                        format!("{hostname} - {}", tr!("timed out"))
+                    } else {
+                        let detail = crate::error_text(err);
+                        // a failed connection names the endpoint itself
+                        if detail.contains(hostname.as_str()) {
+                            detail
+                        } else {
+                            format!("{hostname} - {detail}")
+                        }
+                    };
+                    errors.push(error_message(&text).into());
                 }
             }
         }

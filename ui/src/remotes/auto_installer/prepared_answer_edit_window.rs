@@ -90,7 +90,8 @@ impl LoadableComponent for EditAnswerWindowComponent {
         Box::pin(async move {
             let data = pdm_client()
                 .get_autoinst_tokens()
-                .await?
+                .await
+                .map_err(crate::shown_error)?
                 .into_iter()
                 .collect();
 
@@ -131,7 +132,7 @@ impl LoadableComponent for EditAnswerWindowComponent {
                             }
                             Err(err) => link.show_error(
                                 tr!("Failed to update installation configuration"),
-                                err,
+                                crate::error_text(&err),
                                 true,
                             ),
                         }

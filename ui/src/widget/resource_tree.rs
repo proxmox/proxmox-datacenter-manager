@@ -352,13 +352,13 @@ impl Component for PdmResourceTree {
                                 .with_child(tr!("No data")),
                         ),
                     )
-                    .with_optional_child(self.last_error.as_deref().map(|err| {
+                    .with_optional_child(self.last_error.as_ref().map(|err| {
                         Row::new()
                             .border_top(true)
                             .padding(4)
                             .gap(2)
                             .with_child(Fa::from(Status::Error).large())
-                            .with_child(err.to_string())
+                            .with_child(crate::error_text(err))
                     })),
             )
             .into()

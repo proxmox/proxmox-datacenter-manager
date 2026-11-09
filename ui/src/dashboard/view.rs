@@ -947,13 +947,13 @@ impl Component for ViewComp {
             self.template
                 .error
                 .as_ref()
-                .map(|err| error_message(&err.to_string())),
+                .map(|err| error_message(&crate::error_text(err))),
         );
         view.add_optional_child(
             self.update_result
                 .error
                 .as_ref()
-                .map(|err| error_message(&err.to_string())),
+                .map(|err| error_message(&crate::error_text(err))),
         );
         view.add_optional_child(self.show_config_window.then_some({
             let refresh_config_id = match &props.view {

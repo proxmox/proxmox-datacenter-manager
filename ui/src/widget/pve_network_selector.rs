@@ -73,7 +73,8 @@ impl PveNetworkSelectorComp {
     ) -> Result<Vec<NetworkInterface>, Error> {
         let mut interfaces = crate::pdm_client()
             .pve_list_networks(&remote, &node, ty)
-            .await?;
+            .await
+            .map_err(crate::shown_error)?;
         interfaces.sort_by(|a, b| a.iface.cmp(&b.iface));
         Ok(interfaces)
     }

@@ -234,7 +234,14 @@ impl Component for PdmMainMenu {
                 "notes",
                 Some("fa fa-sticky-note-o"),
                 move |_| {
-                    let mut notes = NotesView::new("/config/notes");
+                    let mut notes = NotesView::new((
+                        |url: AttrValue| async move {
+                            proxmox_yew_comp::http_get_full(&*url, None)
+                                .await
+                                .map_err(crate::shown_error)
+                        },
+                        "/config/notes",
+                    ));
 
                     if allow_editing {
                         notes.set_on_submit(|notes| async move {
@@ -243,6 +250,7 @@ impl Component for PdmMainMenu {
                                 Some(serde_json::to_value(&notes)?),
                             )
                             .await
+                            .map_err(crate::shown_error)
                         });
                     }
 

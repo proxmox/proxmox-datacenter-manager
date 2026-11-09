@@ -173,7 +173,8 @@ impl LoadableComponent for EvpnPanelComponent {
 
         Box::pin(async move {
             let (controllers, zones, vnets) =
-                try_join!(load_controllers(), load_zones(), load_vnets())?;
+                try_join!(load_controllers(), load_zones(), load_vnets())
+                    .map_err(crate::shown_error)?;
 
             link.send_message(Self::Message::LoadFinished {
                 controllers: Rc::new(controllers),

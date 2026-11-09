@@ -369,7 +369,7 @@ impl LoadableComponent for GuestPanelComp {
                     };
                     match res {
                         Ok(upid) => link.send_message(Msg::ShowTask(upid)),
-                        Err(err) => link.show_error(tr!("Error"), err.to_string(), true),
+                        Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
                     }
                 });
             }
@@ -587,7 +587,10 @@ impl LoadableComponent for GuestPanelComp {
             // resource-types would let us narrow to guests server-side (the
             // search is left empty, so failed remotes are still returned).
             // `None` lets the server apply its default cache max-age.
-            let remotes = crate::pdm_client().resources(None, None).await?;
+            let remotes = crate::pdm_client()
+                .resources(None, None)
+                .await
+                .map_err(crate::shown_error)?;
             link.send_message(Msg::LoadFinished(remotes));
             Ok(())
         })

@@ -317,7 +317,7 @@ impl LoadableComponent for PdmCephOsdsPanel {
         Box::pin(async move {
             // Resolve before taking either store's write borrow (a guard held across an await
             // panics with "RefCell already borrowed").
-            let raw = load_tree(&cluster).await?;
+            let raw = load_tree(&cluster).await.map_err(crate::shown_error)?;
             let tree = build_tree(&raw);
             let flat = flatten_osds(&raw);
             store.write().update_root_tree(tree);

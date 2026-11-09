@@ -382,9 +382,11 @@ fn main() {
 
     proxmox_yew_comp::http_setup(&proxmox_yew_comp::ExistingProduct::PDM);
 
-    pwt::props::set_http_get_method(
-        |url| async move { proxmox_yew_comp::http_get(&url, None).await },
-    );
+    pwt::props::set_http_get_method(|url| async move {
+        proxmox_yew_comp::http_get(&url, None)
+            .await
+            .map_err(pdm_ui::shown_error)
+    });
 
     pwt::state::set_available_themes(&["Desktop", "Crisp"]);
 

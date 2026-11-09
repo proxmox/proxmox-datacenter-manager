@@ -117,7 +117,7 @@ impl LoadableComponent for PbsRemoteComp {
                 self.last_error = None;
                 self.datastores = Rc::new(vec);
             }
-            Msg::ResourcesList(Err(err)) => self.last_error = Some(err.to_string()),
+            Msg::ResourcesList(Err(err)) => self.last_error = Some(crate::error_text(&err)),
         }
         true
     }

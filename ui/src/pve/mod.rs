@@ -221,7 +221,7 @@ impl LoadableComponent for PveRemoteComp {
                         self.last_error = None;
                         self.resources = Rc::new(res);
                     }
-                    Err(err) => self.last_error = Some(err.to_string()),
+                    Err(err) => self.last_error = Some(crate::error_text(&err)),
                 };
                 self.updates.update(updates);
             }

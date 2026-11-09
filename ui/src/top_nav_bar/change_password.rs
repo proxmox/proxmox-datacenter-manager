@@ -80,7 +80,8 @@ async fn change_password(userid: String, form_ctx: FormContext) -> Result<(), Er
 
     crate::pdm_client()
         .change_password(&userid, password, confirmation_password)
-        .await?;
+        .await
+        .map_err(crate::shown_error)?;
 
     Ok(())
 }

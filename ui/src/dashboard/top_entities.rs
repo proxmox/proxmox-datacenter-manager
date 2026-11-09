@@ -386,6 +386,6 @@ pub fn create_top_entities_panel(
             top_entities
                 .error
                 .as_ref()
-                .map(|err| error_message(&err.to_string())),
+                .map(|err| error_message(&crate::error_text(err))),
         )
 }

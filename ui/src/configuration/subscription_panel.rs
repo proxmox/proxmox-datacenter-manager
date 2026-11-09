@@ -80,7 +80,9 @@ impl LoadableComponent for ProxmoxSubscriptionPanel {
                 self.checking = false;
                 match result {
                     Ok(()) => ctx.link().send_reload(),
-                    Err(err) => ctx.link().show_error(tr!("Error"), err.to_string(), true),
+                    Err(err) => ctx
+                        .link()
+                        .show_error(tr!("Error"), crate::error_text(&err), true),
                 }
             }
         }
@@ -93,7 +95,9 @@ impl LoadableComponent for ProxmoxSubscriptionPanel {
     ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>>>> {
         let link = _ctx.link().clone();
         Box::pin(async move {
-            let info = http_get(SUBSCRIPTION_URL, None).await?;
+            let info = http_get(SUBSCRIPTION_URL, None)
+                .await
+                .map_err(crate::shown_error)?;
             link.send_message(Msg::LoadFinished(info));
             Ok(())
         })

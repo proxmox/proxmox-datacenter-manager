@@ -426,7 +426,11 @@ impl LoadableComponent for UpdateTreeComponent {
                             link.show_task_progress(upid.to_string());
                         }
                         Err(err) => {
-                            link.show_error(tr!("Could not refresh update status."), err, false);
+                            link.show_error(
+                                tr!("Could not refresh update status."),
+                                crate::error_text(&err),
+                                false,
+                            );
                         }
                     }
                 });

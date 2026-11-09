@@ -378,7 +378,7 @@ impl Component for PdmRemoteCertCheck {
                 self.refresh_tree_meta(ctx);
             }
             Msg::ProbeResult(hostname, Err(err)) => {
-                self.apply_status(&hostname, NodeStatus::Failed(err.to_string()));
+                self.apply_status(&hostname, NodeStatus::Failed(crate::error_text(&err)));
                 self.refresh_tree_meta(ctx);
             }
             Msg::StageAccept(hostname, fp) => {
@@ -421,7 +421,7 @@ impl Component for PdmRemoteCertCheck {
             }
             Msg::ApplyResult(Err(err)) => {
                 self.applying = false;
-                self.apply_error = Some(err.to_string());
+                self.apply_error = Some(crate::error_text(&err));
             }
             Msg::RecheckAll => {
                 self.apply_error = None;

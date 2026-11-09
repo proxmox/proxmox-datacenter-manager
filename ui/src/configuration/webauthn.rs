@@ -43,7 +43,9 @@ pub fn webauthn_panel() -> Html {
 /// the object grid does not pass on the digest by itself.
 fn load_tfa_config() -> ApiLoadCallback<Value> {
     ApiLoadCallback::new(|| async {
-        let mut config: ApiResponseData<Value> = http_get_full(WEBAUTHN_CONFIG_URL, None).await?;
+        let mut config: ApiResponseData<Value> = http_get_full(WEBAUTHN_CONFIG_URL, None)
+            .await
+            .map_err(crate::shown_error)?;
         if let Some(digest) = config.attribs.get("digest") {
             config.data["digest"] = digest.clone();
         }
@@ -54,7 +56,9 @@ fn load_tfa_config() -> ApiLoadCallback<Value> {
 
 async fn store_tfa_config(form: FormContext) -> Result<(), Error> {
     let data = form.get_submit_data();
-    proxmox_yew_comp::http_put(WEBAUTHN_CONFIG_URL, Some(data)).await
+    proxmox_yew_comp::http_put(WEBAUTHN_CONFIG_URL, Some(data))
+        .await
+        .map_err(crate::shown_error)
 }
 
 /// The rows of the grid, with an editor only if the user may change the config.

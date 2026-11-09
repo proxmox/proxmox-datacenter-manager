@@ -141,7 +141,7 @@ pub fn failure_notice(
     on_retry: Option<Callback<()>>,
 ) -> Row {
     if !is_gateway_timeout(error) {
-        return error_message(&error.to_string());
+        return error_message(&crate::error_text(error));
     }
 
     let secs = REMOTE_ONBOARDING_TIMEOUT_SECS;

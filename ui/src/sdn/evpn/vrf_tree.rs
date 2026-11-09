@@ -371,7 +371,7 @@ impl Component for VrfTreeComponent {
                 store.set_sorter(default_sorter);
             }
             Err(error) => {
-                error_msg = Some(error.to_string());
+                error_msg = Some(crate::error_text(&error));
             }
         }
 
@@ -420,7 +420,7 @@ impl Component for VrfTreeComponent {
                     self.error_msg = None;
                 }
                 Err(error) => {
-                    self.error_msg = Some(error.to_string());
+                    self.error_msg = Some(crate::error_text(&error));
                 }
             }
 

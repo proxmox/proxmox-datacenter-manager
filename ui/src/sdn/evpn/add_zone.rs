@@ -114,7 +114,10 @@ impl Component for AddZoneWindowComp {
                         let params: CreateZoneParams =
                             serde_json::from_value(form_ctx.get_submit_data()).unwrap();
 
-                        let upid = client.pve_sdn_create_zone(params).await?;
+                        let upid = client
+                            .pve_sdn_create_zone(params)
+                            .await
+                            .map_err(crate::shown_error)?;
 
                         if let Some(cb) = on_success {
                             cb.emit(upid)
@@ -244,7 +247,7 @@ impl ManagedField for ControllerTableComponent {
             Ok(controllers) => {
                 store.set_data(controllers);
             }
-            Err(error) => error_msg = Some(error.to_string()),
+            Err(error) => error_msg = Some(crate::error_text(&error)),
         };
 
         Self {

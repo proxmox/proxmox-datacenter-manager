@@ -144,7 +144,8 @@ impl PdmMigrateWindow {
             crate::pve::GuestType::Qemu => {
                 let status = crate::pdm_client()
                     .pve_qemu_status(&remote, None, guest_info.vmid)
-                    .await?;
+                    .await
+                    .map_err(crate::shown_error)?;
 
                 match status.status {
                     pdm_client::types::IsRunning::Running => tr!("Online"),
@@ -157,7 +158,8 @@ impl PdmMigrateWindow {
             crate::pve::GuestType::Lxc => {
                 let status = crate::pdm_client()
                     .pve_lxc_status(&remote, None, guest_info.vmid)
-                    .await?;
+                    .await
+                    .map_err(crate::shown_error)?;
                 match status.status {
                     pdm_client::types::IsRunning::Running => tr!("Restart"),
                     pdm_client::types::IsRunning::Stopped => tr!("Offline"),
@@ -233,7 +235,8 @@ impl PdmMigrateWindow {
                             target_endpoint,
                             migrate_opts,
                         )
-                        .await?
+                        .await
+                        .map_err(crate::shown_error)?
                 }
                 crate::pve::GuestType::Lxc => {
                     let mut migrate_opts = RemoteMigrateLxc::new()
@@ -278,7 +281,8 @@ impl PdmMigrateWindow {
                             target_endpoint,
                             migrate_opts,
                         )
-                        .await?
+                        .await
+                        .map_err(crate::shown_error)?
                 }
             }
         } else {
@@ -297,19 +301,19 @@ impl PdmMigrateWindow {
                             value["node"].as_str().unwrap().to_string(),
                             migrate_opts,
                         )
-                        .await?
+                        .await
+                        .map_err(crate::shown_error)?
                 }
-                crate::pve::GuestType::Lxc => {
-                    crate::pdm_client()
-                        .pve_lxc_migrate(
-                            &remote,
-                            None,
-                            guest_info.vmid,
-                            value["node"].as_str().unwrap().to_string(),
-                            MigrateLxc::new().restart(true, None),
-                        )
-                        .await?
-                }
+                crate::pve::GuestType::Lxc => crate::pdm_client()
+                    .pve_lxc_migrate(
+                        &remote,
+                        None,
+                        guest_info.vmid,
+                        value["node"].as_str().unwrap().to_string(),
+                        MigrateLxc::new().restart(true, None),
+                    )
+                    .await
+                    .map_err(crate::shown_error)?,
             }
         };
 
@@ -651,10 +655,12 @@ impl Component for PdmMigrateWindow {
                 true
             }
             Msg::PreconditionResult(res) => {
-                self.preconditions =
-                    Some(res.map_err(|err| {
-                        tr!("Could not check the migration preconditions: {0}", err)
-                    }));
+                self.preconditions = Some(res.map_err(|err| {
+                    tr!(
+                        "Could not check the migration preconditions: {0}",
+                        crate::error_text(&err)
+                    )
+                }));
                 true
             }
             Msg::EndpointChange(endpoint) => {
@@ -685,7 +691,7 @@ impl Component for PdmMigrateWindow {
                     Ok(None) => Err(tr!("Could not determine the node of the target endpoint.")),
                     Err(err) => Err(tr!(
                         "Could not determine the node of the target endpoint: {0}",
-                        err
+                        crate::error_text(&err)
                     )),
                 });
                 true

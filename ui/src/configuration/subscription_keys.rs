@@ -244,7 +244,11 @@ impl LoadableComponent for SubscriptionKeyGridComp {
                         Ok(()) => link.send_message(Msg::Reload),
                         Err(err) => link.show_error(
                             tr!("Error"),
-                            tr!("Could not remove {id}: {err}", id = id, err = err),
+                            tr!(
+                                "Could not remove {id}: {err}",
+                                id = id,
+                                err = crate::error_text(&err)
+                            ),
                             true,
                         ),
                     }
@@ -534,7 +538,9 @@ async fn submit_add_keys(form_ctx: FormContext, digest: Option<String>) -> Resul
     if let Some(d) = digest {
         body["digest"] = d.into();
     }
-    http_post::<AddKeysResult>(BASE_URL, Some(body)).await?;
+    http_post::<AddKeysResult>(BASE_URL, Some(body))
+        .await
+        .map_err(crate::shown_error)?;
     Ok(())
 }
 
@@ -666,5 +672,7 @@ async fn submit_assign(
         }
     }
     let url = format!("{BASE_URL}/{}/assignment", percent_encode_component(&key));
-    http_post(&url, Some(data)).await
+    http_post(&url, Some(data))
+        .await
+        .map_err(crate::shown_error)
 }

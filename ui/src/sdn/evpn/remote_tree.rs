@@ -460,7 +460,7 @@ impl Component for RemoteTreeComponent {
                 store.set_sorter(default_sorter);
             }
             Err(error) => {
-                error_msg = Some(error.to_string());
+                error_msg = Some(crate::error_text(&error));
             }
         }
 
@@ -513,7 +513,7 @@ impl Component for RemoteTreeComponent {
                     self.error_msg = None;
                 }
                 Err(error) => {
-                    self.error_msg = Some(error.to_string());
+                    self.error_msg = Some(crate::error_text(&error));
                 }
             }
 

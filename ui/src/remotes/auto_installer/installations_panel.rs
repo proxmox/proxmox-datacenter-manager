@@ -98,7 +98,10 @@ impl LoadableComponent for InstallationsPanelComponent {
     ) -> Pin<Box<dyn Future<Output = Result<()>>>> {
         let store = self.store.clone();
         Box::pin(async move {
-            let data = pdm_client().get_autoinst_installations().await?;
+            let data = pdm_client()
+                .get_autoinst_installations()
+                .await
+                .map_err(crate::shown_error)?;
             store.write().set_data(data);
             Ok(())
         })
@@ -116,7 +119,11 @@ impl LoadableComponent for InstallationsPanelComponent {
                     let link = ctx.link().clone();
                     self.spawn(async move {
                         if let Err(err) = delete_entry(key).await {
-                            link.show_error(tr!("Unable to delete entry"), err, true);
+                            link.show_error(
+                                tr!("Unable to delete entry"),
+                                crate::error_text(&err),
+                                true,
+                            );
                         }
                         link.send_reload();
                     })

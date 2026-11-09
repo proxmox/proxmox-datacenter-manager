@@ -308,13 +308,13 @@ impl yew::Component for QemuOverviewPanelComp {
                 self.status
                     .error
                     .as_ref()
-                    .map(|err| error_message(&err.to_string())),
+                    .map(|err| error_message(&crate::error_text(err))),
             )
             .with_child(separator().padding_x(4))
             .with_optional_child(
                 self.last_rrd_error
                     .as_ref()
-                    .map(|err| error_message(&err.to_string())),
+                    .map(|err| error_message(&crate::error_text(err))),
             )
             .with_child(
                 Row::new()

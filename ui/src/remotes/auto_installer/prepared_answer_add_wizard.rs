@@ -139,7 +139,8 @@ impl LoadableComponent for AddAnswerWizardComponent {
         Box::pin(async move {
             let data = pdm_client()
                 .get_autoinst_tokens()
-                .await?
+                .await
+                .map_err(crate::shown_error)?
                 .into_iter()
                 .collect();
 
@@ -169,7 +170,7 @@ impl LoadableComponent for AddAnswerWizardComponent {
                             }
                             Err(err) => link.show_error(
                                 tr!("Failed to create installation configuration"),
-                                err,
+                                crate::error_text(&err),
                                 true,
                             ),
                         }

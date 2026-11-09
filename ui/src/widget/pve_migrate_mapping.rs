@@ -270,7 +270,7 @@ impl ManagedField for PveMigrateMapComp {
                     }
                     self.store.set_data(data);
                 }
-                Err(err) => self.last_err = Some(err.to_string()),
+                Err(err) => self.last_err = Some(crate::error_text(&err)),
             },
             Msg::DataChanged(entry) => {
                 {

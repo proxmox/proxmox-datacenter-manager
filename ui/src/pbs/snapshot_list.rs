@@ -329,7 +329,7 @@ impl Component for SnapshotListComp {
                     .class(css::FlexFit)
                     .selection(self.selection.clone()),
             )
-            .with_optional_child(err.map(|err| error_message(&err.to_string())))
+            .with_optional_child(err.map(|err| error_message(&crate::error_text(err))))
             .into()
     }
 }

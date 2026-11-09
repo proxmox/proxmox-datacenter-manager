@@ -124,7 +124,14 @@ impl PdmNodeStatus {
         proxmox_yew_comp::DataViewWindow::new(tr!("System Report"))
             .width(800)
             .height(640)
-            .loader("/nodes/localhost/report")
+            .loader((
+                |url: AttrValue| async move {
+                    proxmox_yew_comp::http_get(&*url, None)
+                        .await
+                        .map_err(crate::shown_error)
+                },
+                "/nodes/localhost/report",
+            ))
             .renderer(|report: &String| {
                 let report = report.to_owned();
                 Column::new()
@@ -182,7 +189,14 @@ impl PdmNodeStatus {
         proxmox_yew_comp::DataViewWindow::new(tr!("Package Versions"))
             .width(600)
             .height(600)
-            .loader("/nodes/localhost/apt/versions")
+            .loader((
+                |url: AttrValue| async move {
+                    proxmox_yew_comp::http_get(&*url, None)
+                        .await
+                        .map_err(crate::shown_error)
+                },
+                "/nodes/localhost/apt/versions",
+            ))
             .renderer(|versions: &serde_json::Value| {
                 use std::fmt::Write;
 
@@ -486,7 +500,7 @@ impl Component for PdmNodeStatus {
                             .with_optional_child(
                                 self.error
                                     .as_ref()
-                                    .map(|err| pwt::widget::error_message(&err.to_string())),
+                                    .map(|err| pwt::widget::error_message(&crate::error_text(err))),
                             )
                             .with_child(
                                 Row::new()

@@ -130,7 +130,14 @@ impl Component for PbsNamespaceSelector {
             .with_input_props(&props.input_props)
             .placeholder(tr!("Root"))
             .default(props.default.clone())
-            .loader(&*props.url)
+            .loader((
+                |url: AttrValue| async move {
+                    proxmox_yew_comp::http_get(&*url, None)
+                        .await
+                        .map_err(crate::shown_error)
+                },
+                props.url.clone(),
+            ))
             .validate(self.validate.clone())
             .on_change(props.on_change.clone())
             .into()

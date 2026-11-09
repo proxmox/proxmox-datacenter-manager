@@ -73,7 +73,7 @@ impl LoadableComponent for PdmCephFsPanel {
         let cluster = ctx.props().cluster.clone();
         let store = self.store.clone();
         Box::pin(async move {
-            let data = load_fs(&cluster).await?;
+            let data = load_fs(&cluster).await.map_err(crate::shown_error)?;
             store.write().set_data(data);
             Ok(())
         })

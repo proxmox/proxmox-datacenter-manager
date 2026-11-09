@@ -829,7 +829,9 @@ impl LoadableComponent for SubscriptionRegistryComp {
                             link.change_view(Some(ViewState::AutoAssignEmpty));
                         }
                         Ok(proposal) => link.send_message(Msg::ShowProposal(proposal)),
-                        Err(err) => link.show_error(tr!("Auto-Assign"), err.to_string(), true),
+                        Err(err) => {
+                            link.show_error(tr!("Auto-Assign"), crate::error_text(&err), true)
+                        }
                     }
                 });
             }
@@ -869,7 +871,9 @@ impl LoadableComponent for SubscriptionRegistryComp {
                             link.change_view(None);
                             link.send_reload();
                         }
-                        Err(err) => link.show_error(tr!("Auto-Assign"), err.to_string(), true),
+                        Err(err) => {
+                            link.show_error(tr!("Auto-Assign"), crate::error_text(&err), true)
+                        }
                     }
                 });
             }
@@ -887,7 +891,9 @@ impl LoadableComponent for SubscriptionRegistryComp {
                             link.change_view(None);
                             link.show_task_progress(upid);
                         }
-                        Err(err) => link.show_error(tr!("Apply Pending"), err.to_string(), true),
+                        Err(err) => {
+                            link.show_error(tr!("Apply Pending"), crate::error_text(&err), true)
+                        }
                     }
                     link.send_reload();
                 });
@@ -904,7 +910,9 @@ impl LoadableComponent for SubscriptionRegistryComp {
                             link.change_view(None);
                             link.send_reload();
                         }
-                        Err(err) => link.show_error(tr!("Discard Pending"), err.to_string(), true),
+                        Err(err) => {
+                            link.show_error(tr!("Discard Pending"), crate::error_text(&err), true)
+                        }
                     }
                 });
             }
@@ -922,7 +930,10 @@ impl LoadableComponent for SubscriptionRegistryComp {
                                 percent_encode_component(&key),
                             );
                             let query = digest.map(|d| serde_json::json!({ "digest": d }));
-                            http_delete(&url, query).await.err().map(|e| e.to_string())
+                            http_delete(&url, query)
+                                .await
+                                .err()
+                                .map(|e| crate::error_text(&e))
                         }
                         RevertTarget::CancelClear { remote, node } => {
                             let digest = digest.map(pdm_client::ConfigDigest::from);
@@ -930,7 +941,7 @@ impl LoadableComponent for SubscriptionRegistryComp {
                                 .subscription_revert_pending_clear(&remote, &node, digest)
                                 .await
                                 .err()
-                                .map(|e| e.to_string())
+                                .map(|e| crate::error_text(&e))
                         }
                     };
                     if let Some(msg) = err_msg {
@@ -983,7 +994,7 @@ impl LoadableComponent for SubscriptionRegistryComp {
                 let link = ctx.link().clone();
                 ctx.link().spawn(async move {
                     if let Err(err) = crate::pdm_client().subscription_check(&remote, &node).await {
-                        link.show_error(tr!("Check Subscription"), err.to_string(), true);
+                        link.show_error(tr!("Check Subscription"), crate::error_text(&err), true);
                     }
                     link.send_reload();
                 });
@@ -1029,14 +1040,14 @@ impl LoadableComponent for SubscriptionRegistryComp {
             let nodes_fut = http_get::<Vec<RemoteNodeStatus>>(NODE_STATUS_URL, None);
             let keys_fut = http_get_full::<Vec<SubscriptionKeyEntry>>(KEYS_URL, None);
             let (nodes, keys) = futures::future::join(nodes_fut, keys_fut).await;
-            let keys = keys?;
+            let keys = keys.map_err(crate::shown_error)?;
             let digest = keys
                 .attribs
                 .get("digest")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             link.send_message(Msg::LoadFinished {
-                nodes: nodes?,
+                nodes: nodes.map_err(crate::shown_error)?,
                 keys: keys.data,
                 digest,
             });
@@ -1203,9 +1214,11 @@ impl LoadableComponent for SubscriptionRegistryComp {
                                         link.change_view(None);
                                         link.send_reload();
                                     }
-                                    Err(err) => {
-                                        link.show_error(tr!("Adopt Key"), err.to_string(), true)
-                                    }
+                                    Err(err) => link.show_error(
+                                        tr!("Adopt Key"),
+                                        crate::error_text(&err),
+                                        true,
+                                    ),
                                 }
                             });
                         })
@@ -1264,9 +1277,11 @@ impl LoadableComponent for SubscriptionRegistryComp {
                                         link.change_view(None);
                                         link.send_reload();
                                     }
-                                    Err(err) => {
-                                        link.show_error(tr!("Clear Key"), err.to_string(), true)
-                                    }
+                                    Err(err) => link.show_error(
+                                        tr!("Clear Key"),
+                                        crate::error_text(&err),
+                                        true,
+                                    ),
                                 }
                             });
                         })
@@ -1859,7 +1874,7 @@ impl SubscriptionRegistryComp {
                                     link.send_reload();
                                 }
                                 Err(err) => {
-                                    link.show_error(tr!("Adopt All"), err.to_string(), true)
+                                    link.show_error(tr!("Adopt All"), crate::error_text(&err), true)
                                 }
                             }
                         });

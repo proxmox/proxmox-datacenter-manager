@@ -75,7 +75,9 @@ pub async fn create_remote(mut data: Value, remote_type: RemoteType) -> Result<(
         params["create-token"] = token.into();
     }
 
-    proxmox_yew_comp::http_post("/remotes/remote", Some(params)).await
+    proxmox_yew_comp::http_post("/remotes/remote", Some(params))
+        .await
+        .map_err(crate::shown_error)
 }
 
 /*
@@ -168,7 +170,11 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     let link = ctx.link().clone();
                     self.spawn(async move {
                         if let Err(err) = delete_item(key, v).await {
-                            link.show_error(tr!("Unable to delete item"), err, true);
+                            link.show_error(
+                                tr!("Unable to delete item"),
+                                crate::error_text(&err),
+                                true,
+                            );
                         }
                         link.send_reload();
                     })

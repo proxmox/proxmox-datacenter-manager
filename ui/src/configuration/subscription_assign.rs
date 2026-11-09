@@ -230,7 +230,7 @@ impl yew::Component for AssignKeyToNodeComp {
             }
             AssignMsg::SubmitDone(Err(err)) => {
                 self.submitting = false;
-                self.last_error = Some(err.to_string());
+                self.last_error = Some(crate::error_text(&err));
                 true
             }
         }

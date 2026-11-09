@@ -103,7 +103,9 @@ impl LoadableComponent for PdmCephDashboardPanel {
         let force_fresh = self.force_fresh.take();
         Box::pin(async move {
             // Resolve before taking the borrow; never hold it across the await.
-            let data = load_summary(&cluster, force_fresh).await?;
+            let data = load_summary(&cluster, force_fresh)
+                .await
+                .map_err(crate::shown_error)?;
             *status.borrow_mut() = Some(data);
             Ok(())
         })

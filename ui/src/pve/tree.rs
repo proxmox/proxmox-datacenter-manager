@@ -348,7 +348,7 @@ impl LoadableComponent for PveTreeComp {
 
                     match res {
                         Ok(upid) => link.show_task_progress(upid.to_string()),
-                        Err(err) => link.show_error(tr!("Error"), err.to_string(), true),
+                        Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
                     }
                 });
             }

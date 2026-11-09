@@ -337,7 +337,8 @@ impl LoadableComponent for ZoneTreeComponent {
                     None,
                     Some(&search.to_string()),
                 )
-                .await?;
+                .await
+                .map_err(crate::shown_error)?;
 
             link.send_message(Self::Message::LoadFinished(remote_resources));
 

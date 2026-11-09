@@ -183,6 +183,6 @@ pub fn create_sdn_panel(status: SharedState<LoadResult<ResourcesStatus, Error>>)
             status
                 .error
                 .as_ref()
-                .map(|err| error_message(&err.to_string())),
+                .map(|err| error_message(&crate::error_text(err))),
         )
 }

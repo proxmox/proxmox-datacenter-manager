@@ -42,7 +42,9 @@ impl EditRemote {
 pub struct PdmEditRemote {}
 
 async fn load_remote(url: AttrValue) -> Result<ApiResponseData<Value>, Error> {
-    proxmox_yew_comp::http_get_full(&*url, None).await
+    proxmox_yew_comp::http_get_full(&*url, None)
+        .await
+        .map_err(crate::shown_error)
 }
 
 impl Component for PdmEditRemote {
@@ -80,7 +82,9 @@ impl Component for PdmEditRemote {
 
                         let data = delete_empty_values(&data, &["web-url"], true);
 
-                        proxmox_yew_comp::http_put(&url, Some(data)).await
+                        proxmox_yew_comp::http_put(&url, Some(data))
+                            .await
+                            .map_err(crate::shown_error)
                     }
                 }
             })

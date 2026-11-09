@@ -180,6 +180,6 @@ pub fn create_pbs_datastores_panel(
             status
                 .error
                 .as_ref()
-                .map(|err| error_message(&err.to_string())),
+                .map(|err| error_message(&crate::error_text(err))),
         )
 }

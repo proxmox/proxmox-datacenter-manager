@@ -328,7 +328,7 @@ pub fn create_task_summary_panel(
                 .padding(2)
                 .with_optional_child(data.map(|data| TaskSummary::new(data, since, remotes)))
                 .with_optional_child((loading).then_some(loading_column()))
-                .with_optional_child(error.map(|err| error_message(&err.to_string()))),
+                .with_optional_child(error.map(|err| error_message(&crate::error_text(err)))),
         )
 }
 

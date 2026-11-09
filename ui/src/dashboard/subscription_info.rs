@@ -144,7 +144,7 @@ pub fn create_subscriptions_dialog(
         .read()
         .error
         .as_ref()
-        .map(|err| error_message(&err.to_string()));
+        .map(|err| error_message(&crate::error_text(err)));
     let subs = subs.read().data.clone();
     let subs = subs.unwrap_or_default();
     Dialog::new(tr!("Your Subscriptions"))
@@ -178,7 +178,7 @@ pub fn create_subscription_panel(
         .with_optional_child(
             subs.error
                 .as_ref()
-                .map(|err| error_message(&err.to_string())),
+                .map(|err| error_message(&crate::error_text(err))),
         );
 
     if subs.data.is_some() {

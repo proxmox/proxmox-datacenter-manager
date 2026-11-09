@@ -735,7 +735,7 @@ async fn load_firewall_status(
             .await
             .map_err(|e| FirewallError::StatusLoadFailed {
                 scope: scope.clone(),
-                message: e.to_string(),
+                message: crate::error_text(&e),
             }),
         Scope::Remote { name } => {
             let remote_status = crate::pdm_client()
@@ -743,7 +743,7 @@ async fn load_firewall_status(
                 .await
                 .map_err(|e| FirewallError::StatusLoadFailed {
                     scope: scope.clone(),
-                    message: e.to_string(),
+                    message: crate::error_text(&e),
                 })?;
             Ok(vec![remote_status])
         }
@@ -753,7 +753,7 @@ async fn load_firewall_status(
                 .await
                 .map_err(|e| FirewallError::StatusLoadFailed {
                     scope: scope.clone(),
-                    message: e.to_string(),
+                    message: crate::error_text(&e),
                 })?;
 
             let remote_status = pdm_api_types::firewall::RemoteFirewallStatus {
@@ -770,7 +770,7 @@ async fn load_remotes() -> Result<Vec<String>, FirewallError> {
     let remotes = crate::pdm_client()
         .list_remotes()
         .await
-        .map_err(|e| FirewallError::RemoteListLoadFailed(e.to_string()))?;
+        .map_err(|e| FirewallError::RemoteListLoadFailed(crate::error_text(&e)))?;
 
     Ok(remotes
         .into_iter()
@@ -785,7 +785,7 @@ async fn load_nodes_for_remote(remote: String) -> Result<(String, Vec<String>), 
         .await
         .map_err(|e| FirewallError::NodesLoadFailed {
             remote: remote.clone(),
-            message: e.to_string(),
+            message: crate::error_text(&e),
         })?;
 
     let mut nodes: Vec<String> = resources

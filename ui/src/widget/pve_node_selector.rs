@@ -148,7 +148,7 @@ impl Component for PveNodeSelectorComp {
                         ctx.props().source_node.as_deref(),
                     );
                 }
-                Err(err) => self.last_err = Some(err.to_string().into()),
+                Err(err) => self.last_err = Some(crate::error_text(&err).into()),
             },
         }
 

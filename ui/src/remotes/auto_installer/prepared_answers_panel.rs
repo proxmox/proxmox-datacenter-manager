@@ -138,7 +138,10 @@ impl LoadableComponent for PreparedAnswersPanelComponent {
     ) -> Pin<Box<dyn Future<Output = Result<()>>>> {
         let store = self.store.clone();
         Box::pin(async move {
-            let data = pdm_client().get_autoinst_prepared_answers().await?;
+            let data = pdm_client()
+                .get_autoinst_prepared_answers()
+                .await
+                .map_err(crate::shown_error)?;
             store.write().set_data(data);
             Ok(())
         })
@@ -158,7 +161,11 @@ impl LoadableComponent for PreparedAnswersPanelComponent {
                             ))
                             .await
                         {
-                            link.show_error(tr!("Unable to delete entry"), err, true);
+                            link.show_error(
+                                tr!("Unable to delete entry"),
+                                crate::error_text(&err),
+                                true,
+                            );
                         }
                         link.send_reload();
                     })

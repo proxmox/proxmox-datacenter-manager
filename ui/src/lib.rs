@@ -69,6 +69,47 @@ pub fn pdm_client() -> pdm_client::PdmClient<std::rc::Rc<proxmox_yew_comp::HttpC
     pdm_client::PdmClient(proxmox_yew_comp::CLIENT.with(|c| std::rc::Rc::clone(&c.borrow())))
 }
 
+/// An error that the UI shows to a person.
+pub(crate) trait ShownError {
+    /// The error and its causes, the outermost first.
+    fn causes(&self) -> impl Iterator<Item = &(dyn std::error::Error + 'static)>;
+}
+
+impl ShownError for anyhow::Error {
+    fn causes(&self) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
+        self.chain()
+    }
+}
+
+impl ShownError for proxmox_client::Error {
+    fn causes(&self) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
+        std::iter::once(self as &(dyn std::error::Error + 'static))
+    }
+}
+
+/// The text of an error to show, with its causes: for an error of the API its message, without
+/// what the client puts around it.
+pub(crate) fn error_text(err: &impl ShownError) -> String {
+    let mut texts: Vec<String> = Vec::new();
+    for cause in err.causes() {
+        let text = match cause.downcast_ref() {
+            Some(proxmox_client::Error::Api(_, message)) => message.trim_end().to_string(),
+            _ => cause.to_string(),
+        };
+        // some errors repeat the text of their cause
+        if !texts.last().is_some_and(|last| last.ends_with(&text)) {
+            texts.push(text);
+        }
+    }
+    texts.join(": ")
+}
+
+/// The error for proxmox-yew-comp and the loaders of pwt to show for a failed load or submit, as
+/// they show the text of an error as it is: the text of [`error_text`].
+pub fn shown_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
+    anyhow::Error::msg(error_text(&err.into()))
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RemoteList(pub Vec<pdm_client::types::Remote>);
 
@@ -328,7 +369,48 @@ pub fn get_nodename() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::compare_package_versions;
+    use http::StatusCode;
+
+    use super::{compare_package_versions, error_text};
+
+    #[test]
+    fn error_text_leaves_out_the_status_of_api_errors() {
+        let api_error = || {
+            anyhow::Error::new(proxmox_client::Error::Api(
+                StatusCode::BAD_REQUEST,
+                "'pbs.example.com:8007' refused the connection\n".to_string(),
+            ))
+        };
+        assert_eq!(
+            error_text(&api_error()),
+            "'pbs.example.com:8007' refused the connection"
+        );
+        assert_eq!(
+            error_text(&api_error().context("could not load the datastores")),
+            "could not load the datastores: 'pbs.example.com:8007' refused the connection"
+        );
+        assert_eq!(
+            error_text(&anyhow::Error::new(proxmox_client::Error::Unauthorized)),
+            "unauthorized"
+        );
+        assert_eq!(error_text(&anyhow::format_err!("no data")), "no data");
+        // its cause is already in its text
+        assert_eq!(
+            error_text(&anyhow::Error::new(proxmox_client::Error::Connect(
+                "network is down".into()
+            ))),
+            "connection failed: network is down"
+        );
+
+        let client_error = proxmox_client::Error::Api(
+            StatusCode::FORBIDDEN,
+            "permission check failed - missing Resource.Modify on /resource/pve".to_string(),
+        );
+        assert_eq!(
+            error_text(&client_error),
+            "permission check failed - missing Resource.Modify on /resource/pve"
+        );
+    }
 
     #[test]
     fn package_version_order() {

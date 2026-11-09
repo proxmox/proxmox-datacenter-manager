@@ -119,7 +119,10 @@ impl LoadableComponent for AuthTokenPanelComponent {
     ) -> Pin<Box<dyn Future<Output = Result<()>>>> {
         let store = self.store.clone();
         Box::pin(async move {
-            let data = pdm_client().get_autoinst_tokens().await?;
+            let data = pdm_client()
+                .get_autoinst_tokens()
+                .await
+                .map_err(crate::shown_error)?;
             store.write().set_data(data);
             Ok(())
         })
@@ -137,7 +140,11 @@ impl LoadableComponent for AuthTokenPanelComponent {
                             .delete_autoinst_token(&percent_encode_component(&key.to_string()))
                             .await
                         {
-                            link.show_error(tr!("Unable to delete entry"), err, true);
+                            link.show_error(
+                                tr!("Unable to delete entry"),
+                                crate::error_text(&err),
+                                true,
+                            );
                         }
                         link.send_reload();
                     })
@@ -159,9 +166,11 @@ impl LoadableComponent for AuthTokenPanelComponent {
                                 tr!("Received no new secret"),
                                 true,
                             ),
-                            Err(err) => {
-                                link.show_error(tr!("Failed to regenerate secret"), err, true)
-                            }
+                            Err(err) => link.show_error(
+                                tr!("Failed to regenerate secret"),
+                                crate::error_text(&err),
+                                true,
+                            ),
                         }
                         link.send_reload();
                     })
@@ -273,7 +282,7 @@ impl AuthTokenPanelComponent {
                                 link.change_view(Some(ViewState::DisplaySecret { token, secret }));
                                 Ok(())
                             }
-                            Err(err) => Err(err),
+                            Err(err) => Err(crate::shown_error(err)),
                         }
                     }
                 }
@@ -470,7 +479,8 @@ async fn create_token(form_ctx: FormContext) -> Result<AnswerTokenCreateResult> 
 
     Ok(pdm_client()
         .add_autoinst_token(&id, Some(comment), Some(enable), Some(expire))
-        .await?)
+        .await
+        .map_err(crate::shown_error)?)
 }
 
 async fn update_token(form_ctx: FormContext, id: &str) -> Result<()> {
@@ -482,7 +492,8 @@ async fn update_token(form_ctx: FormContext, id: &str) -> Result<()> {
 
     pdm_client()
         .update_autoinst_token(&percent_encode_component(id), &updater, &[], false)
-        .await?;
+        .await
+        .map_err(crate::shown_error)?;
     Ok(())
 }
 

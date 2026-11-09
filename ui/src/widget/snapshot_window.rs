@@ -298,19 +298,19 @@ impl PdmSnapshotWindow {
                         description.as_deref(),
                         vmstate,
                     )
-                    .await?
+                    .await
+                    .map_err(crate::shown_error)?
             }
-            GuestType::Lxc => {
-                client
-                    .pve_lxc_snapshot_create(
-                        &remote,
-                        node,
-                        guest_info.vmid,
-                        &snapname,
-                        description.as_deref(),
-                    )
-                    .await?
-            }
+            GuestType::Lxc => client
+                .pve_lxc_snapshot_create(
+                    &remote,
+                    node,
+                    guest_info.vmid,
+                    &snapname,
+                    description.as_deref(),
+                )
+                .await
+                .map_err(crate::shown_error)?,
         };
         Ok(upid)
     }
@@ -417,7 +417,8 @@ impl LoadableComponent for PdmSnapshotWindow {
             let items: Vec<SnapshotItem> = match guest_info.guest_type {
                 GuestType::Qemu => client
                     .pve_qemu_list_snapshots(&remote, node, guest_info.vmid)
-                    .await?
+                    .await
+                    .map_err(crate::shown_error)?
                     .into_iter()
                     .map(|s| SnapshotItem {
                         name: s.name,
@@ -429,7 +430,8 @@ impl LoadableComponent for PdmSnapshotWindow {
                     .collect(),
                 GuestType::Lxc => client
                     .pve_lxc_list_snapshots(&remote, node, guest_info.vmid)
-                    .await?
+                    .await
+                    .map_err(crate::shown_error)?
                     .into_iter()
                     .map(|s| SnapshotItem {
                         name: s.name,
@@ -465,7 +467,7 @@ impl LoadableComponent for PdmSnapshotWindow {
                 ctx.link().spawn(async move {
                     match Self::run_action(remote, guest_info, snapname, rollback, start).await {
                         Ok(upid) => link.send_message(Msg::ShowTask(upid)),
-                        Err(err) => link.show_error(tr!("Error"), err, true),
+                        Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
                     }
                 });
             }
@@ -481,7 +483,7 @@ impl LoadableComponent for PdmSnapshotWindow {
                             link.send_reload();
                             link.change_view(None);
                         }
-                        Err(err) => link.show_error(tr!("Error"), err, true),
+                        Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
                     }
                 });
             }

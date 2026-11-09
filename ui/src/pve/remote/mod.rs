@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use proxmox_client::ApiResponseData;
 use proxmox_yew_comp::NotesView;
+use serde_json::Value;
 use yew::virtual_dom::{VComp, VNode};
 
 use pwt::css::{AlignItems, ColorScheme};
@@ -71,11 +73,20 @@ impl yew::Component for PveRemotePanelComp {
                 {
                     let remote = props.remote.clone();
                     move |_| {
-                        NotesView::edit_property(
+                        NotesView::new((
+                            |url: AttrValue| async move {
+                                let options: ApiResponseData<Value> =
+                                    proxmox_yew_comp::http_get_full(&*url, None)
+                                        .await
+                                        .map_err(crate::shown_error)?;
+                                let notes = options.data["description"].as_str().unwrap_or("");
+                                Ok(ApiResponseData {
+                                    data: notes.to_string(),
+                                    attribs: options.attribs,
+                                })
+                            },
                             format!("/pve/remotes/{remote}/options"),
-                            "description",
-                        )
-                        .on_submit(None)
+                        ))
                         .into()
                     }
                 },

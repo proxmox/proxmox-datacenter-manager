@@ -101,7 +101,8 @@ impl PveStorageSelectorComp {
                 filter,
                 true,
             )
-            .await?;
+            .await
+            .map_err(crate::shown_error)?;
 
         storages.sort_by(|a, b| a.storage.cmp(&b.storage));
         Ok(storages)

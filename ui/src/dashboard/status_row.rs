@@ -287,7 +287,7 @@ fn create_subscription_notice(
             return None;
         }
     } else if let Some(err) = &subscriptions.error {
-        tooltip = Some(err.to_string())
+        tooltip = Some(crate::error_text(err))
     }
     // only get here if there are remotes and PDM-subscription failed.
     let text = tr!(
