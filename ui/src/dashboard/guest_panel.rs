@@ -222,7 +222,7 @@ pub fn create_guest_panel(
 ) -> Panel {
     let (icon, title) = match guest_type {
         Some(GuestType::Qemu) => ("desktop", tr!("Virtual Machines")),
-        Some(GuestType::Lxc) => ("cubes", tr!("Linux Container")),
+        Some(GuestType::Lxc) => ("cubes", tr!("Linux Containers")),
         None => ("desktop", tr!("Guests")),
     };
     let status = status.read();

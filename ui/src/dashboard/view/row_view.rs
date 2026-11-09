@@ -631,7 +631,7 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
                         )),
                     )
                     .with_item(
-                        MenuItem::new(tr!("Linux Container")).on_select(create_callback(
+                        MenuItem::new(tr!("Linux Containers")).on_select(create_callback(
                             WidgetType::Guests {
                                 guest_type: Some(GuestType::Lxc),
                             },
