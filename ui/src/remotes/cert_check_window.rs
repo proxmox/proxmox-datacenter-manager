@@ -608,6 +608,11 @@ impl Component for PdmRemoteCertCheck {
             .max_height("80vh")
             .resizable(true)
             .on_close(props.on_close.clone())
+            // keep it open while applying, so that it can show the result
+            .before_close({
+                let applying = self.applying;
+                Callback::from(move |()| !applying)
+            })
             .with_child(body)
             .into()
     }
