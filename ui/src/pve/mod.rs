@@ -369,8 +369,10 @@ impl LoadableComponent for PveRemoteComp {
         let remote = ctx.props().remote.clone();
         Box::pin(async move {
             let client = crate::pdm_client();
-            let resources = client.pve_cluster_resources(&remote, None).await;
-            let updates = client.pve_cluster_updates(&remote).await;
+            let (resources, updates) = futures::join!(
+                client.pve_cluster_resources(&remote, None),
+                client.pve_cluster_updates(&remote),
+            );
             link.send_message(Msg::LoadFinished(resources, updates));
             Ok(())
         })
