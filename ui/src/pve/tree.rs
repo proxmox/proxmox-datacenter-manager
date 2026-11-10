@@ -142,6 +142,8 @@ pub struct PveTreeComp {
     columns: Rc<Vec<DataTableHeader<PveTreeNode>>>,
     store: TreeStore<PveTreeNode>,
     loaded: bool,
+    /// Whether a load of the remote finished, before which the root says that it is queried.
+    queried: bool,
     /// Whether the remote lists at least two nodes (enables bulk migration).
     has_multiple_nodes: bool,
     filter: String,
@@ -326,11 +328,12 @@ impl LoadableComponent for PveTreeComp {
                 link.clone(),
                 store.clone(),
                 ctx.props().remote.clone(),
-                ctx.props().loading,
+                true,
                 has_multiple_nodes,
                 acl_context.clone(),
             ),
             loaded: false,
+            queried: false,
             has_multiple_nodes,
             store,
             filter: String::new(),
@@ -425,7 +428,7 @@ impl LoadableComponent for PveTreeComp {
                     ctx.link().clone(),
                     self.store.clone(),
                     remote.clone(),
-                    ctx.props().loading,
+                    !self.queried,
                     self.has_multiple_nodes,
                     self.acl_context.clone(),
                 );
@@ -495,25 +498,35 @@ impl LoadableComponent for PveTreeComp {
     fn changed(
         &mut self,
         ctx: &LoadableComponentContext<Self>,
-        _old_props: &Self::Properties,
+        old_props: &Self::Properties,
     ) -> bool {
         let props = ctx.props();
 
         self.state.set_task_base_url(get_base_url(&props.remote));
 
-        if props.resources != _old_props.resources {
+        if props.resources != old_props.resources {
             self.load_tree(ctx);
         }
 
-        self.has_multiple_nodes = count_multiple_nodes(&props.resources);
-        self.columns = columns(
-            ctx.link().clone(),
-            self.store.clone(),
-            props.remote.clone(),
-            props.loading,
-            self.has_multiple_nodes,
-            self.acl_context.clone(),
-        );
+        // the columns only change with the remote and once the first load finished, whatever it
+        // brought; rebuilding them on every load would re-render all rows
+        let finished_load = !self.queried && old_props.loading && !props.loading;
+        let has_multiple_nodes = count_multiple_nodes(&props.resources);
+        if finished_load
+            || has_multiple_nodes != self.has_multiple_nodes
+            || props.remote != old_props.remote
+        {
+            self.queried |= finished_load;
+            self.has_multiple_nodes = has_multiple_nodes;
+            self.columns = columns(
+                ctx.link().clone(),
+                self.store.clone(),
+                props.remote.clone(),
+                !self.queried,
+                self.has_multiple_nodes,
+                self.acl_context.clone(),
+            );
+        }
 
         true
     }
@@ -717,14 +730,10 @@ fn columns(
     link: LoadableComponentScope<PveTreeComp>,
     store: TreeStore<PveTreeNode>,
     remote: String,
-    loading: bool,
+    querying: bool,
     has_multiple_nodes: bool,
     acl: AclContext,
 ) -> Rc<Vec<DataTableHeader<PveTreeNode>>> {
-    let loading = match store.read().root() {
-        Some(root) => loading && root.children_count() == 0,
-        None => loading,
-    };
     let migrate_disabled =
         (!has_multiple_nodes).then(|| tr!("Migration requires at least two nodes"));
     let action_store = store.clone();
@@ -735,7 +744,7 @@ fn columns(
             .render(move |entry: &PveTreeNode| {
                 let mut extra = None;
                 let (icon, text) = match entry {
-                    PveTreeNode::Root if loading => (
+                    PveTreeNode::Root if querying => (
                         Container::from_tag("i").class("pwt-loading-icon"),
                         tr!("Querying Remote..."),
                     ),
@@ -878,7 +887,7 @@ fn columns(
                         .tip(tr!("Open in PVE UI")),
                     )
                     .with_optional_child(match entry {
-                        PveTreeNode::Root if !loading => {
+                        PveTreeNode::Root if !querying => {
                             let guests = {
                                 let tree = action_store.read();
                                 tree.root()
