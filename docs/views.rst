@@ -62,6 +62,12 @@ move widgets by dragging them, and change their relative width with the "Flex" c
 icon of a widget sets its title, for example to tell apart two widgets of the same type. Click the
 check mark to save the layout, or the cross to discard the changes.
 
+The "Bulk Actions" menu in the same bar lets you start, shut down, hibernate, or migrate the
+Proxmox VE guests shown by the view (see :ref:`guests`). It acts only on guests for which you hold
+the required privilege (`Resource.Manage`, or `Resource.Migrate` for migration). Individual actions
+are disabled if you do not hold the required privilege on any eligible guest in the view, and the
+menu itself is disabled while guests load or when no guest can be acted on.
+
 
 Widgets
 ^^^^^^^

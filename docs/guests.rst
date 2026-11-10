@@ -9,8 +9,8 @@ about. It collects the guests of all configured Proxmox VE remotes into one
 list, so the whole fleet can be searched, sorted, and acted on without first
 navigating to the owning remote.
 
-It covers the most common day-to-day tasks, including the per-guest power
-actions and snapshot management.
+It covers the most common day-to-day tasks, including the power actions for
+single guests and for many guests at once, and snapshot management.
 
 .. image:: images/screenshots/guests-list.png
   :target: _images/guests-list.png
@@ -58,6 +58,124 @@ Multiple terms are separated by spaces and must all match, so
 ``tag:prod status:running`` matches only running guests that carry the ``prod``
 tag. Unlike in the search in the header, the terms need no ``+`` prefix for
 this. Matching is case-insensitive.
+
+Bulk Actions
+------------
+
+You can start, shut down, hibernate, or migrate many guests at once across a
+Proxmox VE remote using Proxmox VE's cluster-wide bulk actions (requires
+``pve-manager 9.0.13`` or newer on the remote; ``Parallel Jobs`` requires
+``9.1.2`` or newer). Each remote handles its selected guests in a single
+task, so startup order and shutdown delays apply across all nodes of the
+remote.
+
+Open the "Bulk Actions" menu from any of four places and choose **Bulk
+Start**, **Bulk Shutdown**, **Bulk Hibernate**, or **Bulk Migrate** (an action
+is disabled if you do not hold the required privilege on any eligible guest in
+scope):
+
+* In the **Guests** page toolbar (both List and Tree view): acts on the fleet
+  across all Proxmox VE remotes. **Bulk Migrate** requires selecting a remote
+  first when multiple remotes exist.
+* On the **Datacenter** root row in a remote's resource tree: acts across all
+  nodes of that remote. **Bulk Migrate** is disabled when the remote has fewer
+  than two nodes.
+* On a **node** row in a remote's resource tree: acts on the guests of that
+  node and excludes the node itself from **Target Node** for migration. The
+  menu is disabled when the remote reports the node offline.
+* In the toolbar at the top of a **view**: acts on the Proxmox VE guests shown
+  by that view, limited to guests for which you hold the required privilege
+  (``Resource.Manage``, or ``Resource.Migrate`` for migration). The menu is
+  disabled when the view has no guests you may act on.
+
+The dialog opens with no guests selected so you can narrow and check the
+intended targets inside it:
+
+#. Set the options for the action:
+
+   * **All actions**: **Parallel Jobs** (``1`` to ``64``).
+   * **Bulk Shutdown**: **Force Stop** (checked by default) and **Timeout (s)**.
+   * **Bulk Migrate**: **Remote** (when multiple remotes exist), **Target Node**
+     (showing node CPU and memory usage), and **Allow local disk migration**
+     (checked by default).
+
+#. Use the collapsible **Filters** panel to narrow the list by guest name,
+   status, type, remote, node, pool, HA status, **Include Tags** (match any
+   listed tag), or **Exclude Tags** (match none of them); separate tags with
+   semicolons, commas, or spaces.
+
+   * Start defaults to ``Stopped``, Shutdown to ``Running``, and Hibernate to
+     ``Running`` virtual machines.
+   * Migrate starts without a target node and leaves all statuses and types
+     unfiltered; guests already on the chosen target node are hidden with a
+     notice above the list.
+   * **Clear Filters** resets the filter fields without clearing the chosen
+     target remote or node.
+
+#. Check the guests to act on. The header checkbox selects all currently visible
+   rows, and changing filters removes newly hidden guests from the selection.
+#. Click **Start**, **Shutdown**, **Hibernate**, or **Migrate**. Shutdown,
+   Hibernate, and Migrate ask for confirmation before submitting: Shutdown notes
+   whether guests still running after the timeout are stopped or stay running,
+   and Migrate notes when running containers are selected.
+
+After submitting a single-remote action, the dialog closes and opens the task
+progress viewer directly when you hold ``Resource.Audit`` on the remote;
+otherwise, and when submitting for multiple remotes, it lists the task started
+on each remote (with a "Show Log" button) or any error if a request failed (for
+example on a remote with ``pve-manager`` older than ``9.0.13``). The lists
+follow state changes after up to about half a minute, as Proxmox VE reports
+guest states every ten seconds and Proxmox Datacenter Manager caches them for
+thirty.
+
+On the remote, the cluster-wide bulk actions do the following:
+
+* **Bulk Start**: start the guests, also those not set to start at boot, in the
+  order and with the delays of their startup settings. Paused virtual machines
+  are resumed, while virtual machines running in any other state are skipped;
+  for an already running container the task reports an error while still
+  handling the remaining guests.
+* **Bulk Shutdown**: shut down the guests in the reverse order of their startup
+  settings. **Force Stop** is checked by default, matching Proxmox VE. When
+  enabled, guests that do not shut down within the timeout are stopped forcibly,
+  and paused virtual machines are stopped immediately. When disabled, timed-out
+  guests stay running and paused virtual machines are skipped. The timeout
+  applies to guests without a shutdown timeout in their startup settings and
+  defaults to 180 seconds. Guests managed by HA are shut down through HA, which
+  ignores **Force Stop**: it stops virtual machines that do not shut down in
+  time, but not containers.
+* **Bulk Hibernate**: save the memory of running virtual machines to disk and
+  stop them, like Hibernate does for a single guest. Containers, templates, and
+  non-running guests are excluded, and Proxmox VE refuses to hibernate virtual
+  machines managed by HA.
+* **Bulk Migrate**: live-migrate running virtual machines (or restart-migrate
+  running containers) and move stopped guests and templates to the chosen
+  target node, respecting **Allow local disk migration** for local storage.
+
+"Parallel Jobs" sets how many guests the remote handles at the same time; if
+empty, the remote uses its own default.
+
+On the command line, use ``proxmox-datacenter-manager-client pve bulk`` with
+``start``, ``shutdown``, ``hibernate``, or ``migrate``:
+
+* **Selecting guests**: Pass guest IDs directly (for example
+  ``pve bulk shutdown <remote> 100 101``), or pass ``--tag <tag>`` for an exact,
+  case-insensitive tag match. Explicit IDs go straight to the remote API without
+  requiring ``Resource.Audit`` on the remote, leaving template and state
+  filtering to Proxmox VE. With ``--tag``, templates are omitted for start,
+  shutdown, and hibernation, containers are omitted for hibernation, matching
+  guests are printed, and confirmation is requested on a terminal.
+* **Defaults**: ``shutdown`` defaults ``--force-stop`` to ``true`` (pass
+  ``--force-stop false`` to leave timed-out guests running). ``migrate --target
+  <node>`` defaults ``--online`` to ``true``, matching the web interface, while
+  ``--with-local-disks`` follows Proxmox VE's default.
+* **Output**: Each command starts the cluster-wide remote task and waits for it
+  to finish, or prints the task UPID and exits if you lack ``Resource.Audit`` on
+  the remote.
+
+The bulk action API passes the guests to the remote as the caller chooses them,
+without skipping any. A caller of the API must therefore omit guests it does not
+want acted on, such as running containers or paused virtual machines.
 
 Guest Actions
 -------------
@@ -222,6 +340,20 @@ unless noted otherwise:
 
 The guest list disable actions for which you lack the required
 privilege on the guest.
+
+A bulk start, shutdown, or hibernation requires ``Resource.Manage`` on every
+selected guest, and a bulk migration requires ``Resource.Migrate``. If the
+privilege is missing on any guest in the request, the whole request is refused,
+so the bulk action dialog lists only eligible guests you have permission for
+(omitting templates except for migration). Showing a remote task's log in the
+dialog requires ``Resource.Audit`` on the remote, as the task covers all guests
+of the remote.
+
+On the remote, the API token of Proxmox Datacenter Manager needs
+``VM.PowerMgmt`` on the guests of a bulk power action, ``VM.Migrate`` on the
+guests of a bulk migration, and ``VM.Audit`` so the remote lists them. A
+hibernation also needs ``VM.Config.Disk`` on the virtual machines and
+``Datastore.AllocateSpace`` on the storage for their memory state.
 
 The "Tasks" tab of a guest needs the ``Resource.Audit`` privilege on its
 remote, that is on ``/resource/{remote}``, like the task list of the remote.

@@ -197,8 +197,8 @@ Guests
 ^^^^^^
 
 This menu provides a single cross-remote list of all QEMU and LXC guests, with
-text filtering, sorting, the common per-guest actions, and snapshot management.
-See the :ref:`guests` section for details.
+text filtering, sorting, per-guest and bulk actions, and snapshot
+management. See the :ref:`guests` section for details.
 
 Remotes
 ^^^^^^^
