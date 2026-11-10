@@ -8,31 +8,38 @@ use yew::{
 };
 
 use proxmox_yew_comp::{
-    AclContext, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
-    LoadableComponentScope, LoadableComponentScopeExt, LoadableComponentState,
+    AclContext, BulkGuestAction, LoadableComponent, LoadableComponentContext,
+    LoadableComponentMaster, LoadableComponentScope, LoadableComponentScopeExt,
+    LoadableComponentState, bulk_guest_action_menu,
 };
 use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent};
 use pwt::props::{ContainerBuilder, CssBorderBuilder, ExtractPrimaryKey, WidgetBuilder};
-use pwt::state::{KeyedSlabTree, NavigationContext, NavigationContextExt, Selection, TreeStore};
+use pwt::state::{
+    KeyedSlabTree, KeyedSlabTreeNodeRef, NavigationContext, NavigationContextExt, Selection,
+    TreeStore,
+};
 use pwt::widget::{
     ActionIcon, Column, Container, Fa, Row, Toolbar, Tooltip, Trigger,
     data_table::{DataTable, DataTableColumn, DataTableHeader},
     form::Field,
+    menu::MenuButton,
 };
 use pwt::{prelude::*, widget::Button};
 
 use pdm_api_types::{
     PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid,
-    resource::{AsResourceView, PveNodeResource, PveResource, ResourceView},
+    resource::{AsResourceView, PveNodeResource, PveResource, Resource, ResourceView},
 };
 use pdm_search::SearchTerm;
 
 use crate::{
     get_deep_url,
+    guests::GuestEntry,
     renderer::{
-        render_resource_extra_info, render_resource_name, render_status_icon, render_tree_column,
+        lines, render_resource_extra_info, render_resource_name, render_status_icon,
+        render_tree_column,
     },
-    widget::MigrateWindow,
+    widget::{BulkActionWindow, MigrateWindow, bulk_action_disabled_reason},
 };
 
 use super::{
@@ -115,6 +122,9 @@ pub enum ViewState {
     /// Open the migration dialog for the given guest, carrying its current node so the
     /// target-node selector can grey out (and reject) that entry, then its name for the title.
     MigrateWindow(GuestInfo, String, String),
+    /// Run a bulk action on the guests in scope (whole remote when the node is `None`, or one
+    /// node).
+    Bulk(BulkGuestAction, Rc<Vec<GuestEntry>>, Option<String>),
 }
 
 pub enum Msg {
@@ -123,6 +133,8 @@ pub enum Msg {
     KeySelected(Option<Key>),
     RouteChanged(String),
     UpdateAcl(AclContext),
+    /// Choose a bulk action for the whole remote (`None`) or the guests of a node (`Some`).
+    Bulk(BulkGuestAction, Option<String>),
 }
 
 pub struct PveTreeComp {
@@ -130,12 +142,22 @@ pub struct PveTreeComp {
     columns: Rc<Vec<DataTableHeader<PveTreeNode>>>,
     store: TreeStore<PveTreeNode>,
     loaded: bool,
+    /// Whether the remote lists at least two nodes (enables bulk migration).
+    has_multiple_nodes: bool,
     filter: String,
     _nav_handle: ContextHandle<NavigationContext>,
     view_selection: Selection,
     pending_key: Option<Key>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
+}
+
+fn count_multiple_nodes(resources: &[PveResource]) -> bool {
+    resources
+        .iter()
+        .filter(|resource| matches!(resource, PveResource::Node(node) if !node.node.is_empty()))
+        .count()
+        >= 2
 }
 
 fn route_key(remote: &str, path: &str) -> Key {
@@ -296,6 +318,8 @@ impl LoadableComponent for PveTreeComp {
             .context(ctx.link().callback(Msg::UpdateAcl))
             .expect("acl context not present");
 
+        let has_multiple_nodes = count_multiple_nodes(&ctx.props().resources);
+
         Self {
             state,
             columns: columns(
@@ -303,9 +327,11 @@ impl LoadableComponent for PveTreeComp {
                 store.clone(),
                 ctx.props().remote.clone(),
                 ctx.props().loading,
+                has_multiple_nodes,
                 acl_context.clone(),
             ),
             loaded: false,
+            has_multiple_nodes,
             store,
             filter: String::new(),
             _nav_handle,
@@ -400,8 +426,35 @@ impl LoadableComponent for PveTreeComp {
                     self.store.clone(),
                     remote.clone(),
                     ctx.props().loading,
+                    self.has_multiple_nodes,
                     self.acl_context.clone(),
                 );
+            }
+            Msg::Bulk(action, node) => {
+                let guests = ctx
+                    .props()
+                    .resources
+                    .iter()
+                    .filter_map(|resource| {
+                        let guest = match (resource, node.as_deref()) {
+                            (PveResource::Qemu(qemu), None) => Resource::PveQemu(qemu.clone()),
+                            (PveResource::Lxc(lxc), None) => Resource::PveLxc(lxc.clone()),
+                            (PveResource::Qemu(qemu), Some(target)) if qemu.node == target => {
+                                Resource::PveQemu(qemu.clone())
+                            }
+                            (PveResource::Lxc(lxc), Some(target)) if lxc.node == target => {
+                                Resource::PveLxc(lxc.clone())
+                            }
+                            _ => return None,
+                        };
+                        Some(GuestEntry {
+                            remote: remote.clone(),
+                            resource: guest,
+                        })
+                    })
+                    .collect();
+                ctx.link()
+                    .change_view(Some(ViewState::Bulk(action, Rc::new(guests), node)));
             }
             Msg::Filter(text) => {
                 self.filter = text;
@@ -452,11 +505,13 @@ impl LoadableComponent for PveTreeComp {
             self.load_tree(ctx);
         }
 
+        self.has_multiple_nodes = count_multiple_nodes(&props.resources);
         self.columns = columns(
             ctx.link().clone(),
             self.store.clone(),
             props.remote.clone(),
             props.loading,
+            self.has_multiple_nodes,
             self.acl_context.clone(),
         );
 
@@ -556,6 +611,22 @@ impl LoadableComponent for PveTreeComp {
                     .into(),
                 )
             }
+            ViewState::Bulk(action, guests, node) => Some(
+                BulkActionWindow::new(
+                    *action,
+                    guests.clone(),
+                    ctx.link().change_view_callback(|_| None),
+                )
+                .fixed_remote(AttrValue::from(props.remote.clone()))
+                .show_node(node.is_none())
+                .source_node(node.clone().map(AttrValue::from))
+                .on_sent(props.on_reload_click.clone())
+                .on_task({
+                    let link = ctx.link().clone();
+                    move |upid: RemoteUpid| link.show_task_progress(upid.to_string())
+                })
+                .into(),
+            ),
             ViewState::MigrateWindow(guest_info, source_node, name) => Some(
                 MigrateWindow::new(props.remote.clone(), *guest_info, name.clone())
                     .source_node(AttrValue::from(source_node.clone()))
@@ -593,17 +664,70 @@ fn create_empty_node(node_id: String) -> PveTreeNode {
     }))
 }
 
+fn collect_scope_guests(node: &KeyedSlabTreeNodeRef<PveTreeNode>, remote: &str) -> Vec<GuestEntry> {
+    let mut guests = Vec::new();
+    node.visit_children(&mut |child| {
+        if let PveTreeNode::Resource(res @ (PveResource::Qemu(_) | PveResource::Lxc(_))) =
+            child.record()
+        {
+            let resource = match res {
+                PveResource::Qemu(q) => Resource::PveQemu(q.clone()),
+                PveResource::Lxc(c) => Resource::PveLxc(c.clone()),
+                _ => return,
+            };
+            guests.push(GuestEntry {
+                remote: remote.to_string(),
+                resource,
+            });
+        }
+    });
+    guests
+}
+
+fn bulk_actions_button(
+    link: LoadableComponentScope<PveTreeComp>,
+    node: Option<String>,
+    acl: &AclContext,
+    guests: &[GuestEntry],
+    migrate_extra: Option<&str>,
+    offline: bool,
+) -> Html {
+    let label = tr!("Bulk Actions");
+    let button = MenuButton::new("")
+        .class("pwt-button-text")
+        .icon_class("fa fa-fw fa-ellipsis-v")
+        .aria_label(label.clone())
+        .tabindex(-1)
+        .disabled(offline)
+        .menu(bulk_guest_action_menu(
+            move |action| link.send_message(Msg::Bulk(action, node.clone())),
+            |action| bulk_action_disabled_reason(acl, guests, action, migrate_extra),
+        ));
+    // like for the shutdown menu, a tooltip would cover the opened menu
+    if offline {
+        Tooltip::new(button)
+            .rich_tip(lines([label, tr!("The node is offline")]))
+            .into()
+    } else {
+        button.attribute("title", label).into()
+    }
+}
+
 fn columns(
     link: LoadableComponentScope<PveTreeComp>,
     store: TreeStore<PveTreeNode>,
     remote: String,
     loading: bool,
+    has_multiple_nodes: bool,
     acl: AclContext,
 ) -> Rc<Vec<DataTableHeader<PveTreeNode>>> {
     let loading = match store.read().root() {
         Some(root) => loading && root.children_count() == 0,
         None => loading,
     };
+    let migrate_disabled =
+        (!has_multiple_nodes).then(|| tr!("Migration requires at least two nodes"));
+    let action_store = store.clone();
     Rc::new(vec![
         DataTableColumn::new("Type/ID")
             .flex(1)
@@ -753,6 +877,47 @@ fn columns(
                         )
                         .tip(tr!("Open in PVE UI")),
                     )
+                    .with_optional_child(match entry {
+                        PveTreeNode::Root if !loading => {
+                            let guests = {
+                                let tree = action_store.read();
+                                tree.root()
+                                    .map(|root| collect_scope_guests(&root, &remote))
+                                    .unwrap_or_default()
+                            };
+                            Some(bulk_actions_button(
+                                link.clone(),
+                                None,
+                                &acl,
+                                &guests,
+                                migrate_disabled.as_deref(),
+                                false,
+                            ))
+                        }
+                        // a placeholder for a node that the remote did not list has no name
+                        PveTreeNode::Resource(PveResource::Node(node)) if !node.node.is_empty() => {
+                            // a node without status data yet is reported as unknown
+                            let offline = !matches!(node.status.as_str(), "online" | "unknown");
+                            let guests = if offline {
+                                Vec::new()
+                            } else {
+                                let key = entry.extract_key();
+                                let tree = action_store.read();
+                                tree.lookup_node(&key)
+                                    .map(|node_ref| collect_scope_guests(&node_ref, &remote))
+                                    .unwrap_or_default()
+                            };
+                            Some(bulk_actions_button(
+                                link.clone(),
+                                Some(node.node.clone()),
+                                &acl,
+                                &guests,
+                                migrate_disabled.as_deref(),
+                                offline,
+                            ))
+                        }
+                        _ => None,
+                    })
                     .into()
             })
             .into(),
