@@ -9,24 +9,8 @@ use yew::virtual_dom::Key;
 
 pub fn register_tasks() {
     register_pve_tasks();
-    register_pve_bulk_tasks();
     register_pbs_tasks();
     register_pdm_tasks();
-}
-
-/// The tasks of the cluster-wide bulk actions of Proxmox VE, which `register_pve_tasks` lacks. The
-/// first versions with these actions, pve-manager 9.0.13 to 9.0.16, name the tasks without hyphen.
-fn register_pve_bulk_tasks() {
-    let tasks = [
-        ("migrate", tr!("Bulk migrate VMs and Containers")),
-        ("shutdown", tr!("Bulk shutdown VMs and Containers")),
-        ("start", tr!("Bulk start VMs and Containers")),
-        ("suspend", tr!("Bulk suspend VMs")),
-    ];
-    for (action, description) in tasks {
-        register_task_description(format!("bulk-{action}"), description.clone());
-        register_task_description(format!("bulk{action}"), description);
-    }
 }
 
 fn register_pdm_tasks() {

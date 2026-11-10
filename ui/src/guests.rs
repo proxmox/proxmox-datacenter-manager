@@ -20,8 +20,9 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use proxmox_human_byte::HumanByte;
 use proxmox_yew_comp::utils::format_duration_human;
 use proxmox_yew_comp::{
-    AclContext, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
-    LoadableComponentScope, LoadableComponentScopeExt, LoadableComponentState, rrd_value_renderer,
+    AclContext, BulkGuestAction, LoadableComponent, LoadableComponentContext,
+    LoadableComponentMaster, LoadableComponentScope, LoadableComponentScopeExt,
+    LoadableComponentState, bulk_guest_action_menu, rrd_value_renderer,
 };
 
 use pwt::css::{AlignItems, ColorScheme, FlexFit, JustifyContent};
@@ -33,6 +34,7 @@ use pwt::props::{
 use pwt::state::{KeyedSlabTree, PersistentState, Selection, Store, TreeStore};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
 use pwt::widget::form::Field;
+use pwt::widget::menu::MenuButton;
 use pwt::widget::{
     ActionIcon, Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip, Trigger,
 };
@@ -53,7 +55,7 @@ use crate::pve::{
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
     get_deep_url,
-    widget::{MigrateWindow, SnapshotWindow},
+    widget::{BulkActionWindow, MigrateWindow, SnapshotWindow, bulk_action_disabled_reason},
 };
 
 /// Auto-reload interval for the cross-remote resource list.
@@ -93,9 +95,9 @@ impl From<GuestPanel> for VNode {
 /// One guest row: a guest resource together with the remote it lives on (the
 /// remote is not part of [`Resource`] itself).
 #[derive(Clone, PartialEq)]
-struct GuestEntry {
-    remote: String,
-    resource: Resource,
+pub struct GuestEntry {
+    pub remote: String,
+    pub resource: Resource,
 }
 
 impl GuestEntry {
@@ -230,6 +232,8 @@ pub enum ViewState {
     /// Open the migration dialog for the given (remote, source-node, guest, guest name).
     Migrate(String, String, GuestInfo, String),
     Snapshots(String, GuestInfo, String),
+    /// Run a bulk action on the guests in scope when it was chosen.
+    Bulk(BulkGuestAction, Rc<Vec<GuestEntry>>),
 }
 
 pub enum Msg {
@@ -241,6 +245,7 @@ pub enum Msg {
     /// UPID's own remote so concurrent actions on different remotes can't clobber it.
     ShowTask(RemoteUpid),
     UpdateAcl(AclContext),
+    Bulk(BulkGuestAction),
 }
 
 #[doc(hidden)]
@@ -259,6 +264,8 @@ pub struct GuestPanelComp {
     /// Number of remotes seen in the last load, to tell "no remotes" apart from
     /// "remotes present, but no guests" in the empty state.
     remote_count: usize,
+    /// Whether at least one remote has two or more nodes so intra-cluster migration is possible.
+    has_migratable_remote: bool,
     /// Remotes that could not be queried, surfaced as a non-blocking banner.
     failed_remotes: Vec<String>,
     acl_context: AclContext,
@@ -319,6 +326,7 @@ impl LoadableComponent for GuestPanelComp {
             view_mode: PersistentState::new(StorageLocation::local("VirtualGuestsViewMode")),
             tree_built: false,
             remote_count: 0,
+            has_migratable_remote: false,
             failed_remotes: Vec::new(),
             acl_context,
             _acl_context_handle,
@@ -330,6 +338,7 @@ impl LoadableComponent for GuestPanelComp {
             Msg::LoadFinished(remotes) => {
                 self.remote_count = remotes.len();
                 let mut entries = Vec::new();
+                let mut node_counts: BTreeMap<String, usize> = BTreeMap::new();
                 let mut failed = Vec::new();
                 for remote_resources in remotes {
                     let RemoteResources {
@@ -341,14 +350,21 @@ impl LoadableComponent for GuestPanelComp {
                         failed.push(remote.clone());
                     }
                     for resource in resources {
-                        if matches!(resource, Resource::PveQemu(_) | Resource::PveLxc(_)) {
-                            entries.push(GuestEntry {
-                                remote: remote.clone(),
-                                resource,
-                            });
+                        match resource {
+                            Resource::PveQemu(_) | Resource::PveLxc(_) => {
+                                entries.push(GuestEntry {
+                                    remote: remote.clone(),
+                                    resource,
+                                });
+                            }
+                            Resource::PveNode(node) if !node.node.is_empty() => {
+                                *node_counts.entry(remote.clone()).or_default() += 1;
+                            }
+                            _ => {}
                         }
                     }
                 }
+                self.has_migratable_remote = node_counts.values().any(|&count| count >= 2);
                 self.failed_remotes = failed;
                 // only (re)build the tree when it is the active view; in flat mode
                 // the work would be discarded. The filter is preserved across
@@ -410,6 +426,11 @@ impl LoadableComponent for GuestPanelComp {
                     }
                 });
             }
+            Msg::Bulk(action) => {
+                let guests = Rc::new(self.store.read().data().to_vec());
+                ctx.link()
+                    .change_view(Some(ViewState::Bulk(action, guests)));
+            }
         }
         true
     }
@@ -440,6 +461,32 @@ impl LoadableComponent for GuestPanelComp {
         let mode = *self.view_mode;
         let flat_active = mode == ViewMode::Flat;
         let tree_active = mode == ViewMode::Tree;
+        let empty = total == 0;
+        let migrate_extra = (!self.has_migratable_remote)
+            .then(|| tr!("Migration requires a remote with at least two nodes"));
+        let bulk_menu = {
+            let guests = self.store.read();
+            bulk_guest_action_menu(link.callback(Msg::Bulk), |action| {
+                bulk_action_disabled_reason(
+                    &self.acl_context,
+                    guests.data(),
+                    action,
+                    migrate_extra.as_deref(),
+                )
+            })
+        };
+        let bulk_actions = MenuButton::new(tr!("Bulk Actions"))
+            .icon_class("fa fa-ellipsis-v")
+            .disabled(empty)
+            .menu(bulk_menu);
+        // a tooltip would cover the opened menu, so only the disabled button gets one
+        let bulk_actions: Html = if empty {
+            Tooltip::new(bulk_actions)
+                .tip(tr!("No guests available"))
+                .into()
+        } else {
+            bulk_actions.into()
+        };
         let view_toggle = SegmentedButton::new()
             .aria_label(tr!("View mode"))
             .with_button(
@@ -485,6 +532,7 @@ impl LoadableComponent for GuestPanelComp {
                         .style("min-width", format!("{count_reserve}ch"))
                         .with_child(count_text),
                 )
+                .with_child(bulk_actions)
                 .with_flex_spacer()
                 .with_child(view_toggle)
                 .with_child(Button::refresh(self.loading()).on_activate({
@@ -620,6 +668,20 @@ impl LoadableComponent for GuestPanelComp {
                 SnapshotWindow::dialog(remote.clone(), *guest_info, name.clone())
                     .on_close(ctx.link().change_view_callback(|_| None))
                     .into(),
+            ),
+            ViewState::Bulk(action, guests) => Some(
+                BulkActionWindow::new(
+                    *action,
+                    guests.clone(),
+                    ctx.link().change_view_callback(|_| None),
+                )
+                .show_remote(true)
+                .on_sent({
+                    let link = ctx.link().clone();
+                    move |_| link.send_reload()
+                })
+                .on_task(ctx.link().callback(Msg::ShowTask))
+                .into(),
             ),
         }
     }

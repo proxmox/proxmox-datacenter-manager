@@ -1,3 +1,6 @@
+mod bulk_action_window;
+pub use bulk_action_window::{BulkActionWindow, bulk_action_disabled_reason};
+
 mod migrate_window;
 pub use migrate_window::MigrateWindow;
 

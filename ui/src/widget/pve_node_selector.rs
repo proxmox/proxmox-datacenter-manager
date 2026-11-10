@@ -64,6 +64,12 @@ pub struct PveNodeSelector {
     #[builder(IntoPropValue, into_prop_value)]
     #[prop_or_default]
     pub source_node: Option<AttrValue>,
+
+    /// Whether to automatically select the first loaded node when no default is set. Defaults to
+    /// `source_node.is_none()`.
+    #[builder(IntoPropValue, into_prop_value)]
+    #[prop_or_default]
+    pub autoselect: Option<bool>,
 }
 
 impl PveNodeSelector {
@@ -205,7 +211,7 @@ impl Component for PveNodeSelectorComp {
         })
         .with_std_props(&props.std_props)
         .with_input_props(&props.input_props)
-        .autoselect(source_node.is_none())
+        .autoselect(props.autoselect.unwrap_or(source_node.is_none()))
         .editable(true)
         .on_change(on_change)
         .default(props.default.clone())
