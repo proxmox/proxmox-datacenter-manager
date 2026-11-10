@@ -738,6 +738,7 @@ pub struct PveRemoteComp {
     updates: LoadResult<RemoteUpdateSummary, Error>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
+    _remote_list_handle: Option<ContextHandle<crate::RemoteList>>,
 }
 
 impl PveRemoteComp {
@@ -766,6 +767,7 @@ impl LoadableComponent for PveRemoteComp {
 
     fn create(ctx: &LoadableComponentContext<PveRemoteComp>) -> Self {
         ctx.link().repeated_load(5000);
+        let _remote_list_handle = crate::watch_remotes(ctx.link());
         let (acl_context, _acl_context_handle) = ctx
             .link()
             .context(ctx.link().callback(Msg::UpdateAcl))
@@ -778,6 +780,7 @@ impl LoadableComponent for PveRemoteComp {
             updates: LoadResult::new(),
             acl_context,
             _acl_context_handle,
+            _remote_list_handle,
         }
     }
 

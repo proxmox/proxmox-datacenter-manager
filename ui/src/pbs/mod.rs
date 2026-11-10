@@ -84,6 +84,7 @@ pub struct PbsRemoteComp {
     status_error: Option<String>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
+    _remote_list_handle: Option<ContextHandle<crate::RemoteList>>,
 }
 
 pwt::impl_deref_mut_property!(PbsRemoteComp, state, LoadableComponentState<ViewState>);
@@ -116,6 +117,7 @@ impl LoadableComponent for PbsRemoteComp {
     fn create(ctx: &LoadableComponentContext<Self>) -> Self {
         // datastore configs rarely change, poll them as often as the PBS UI does
         ctx.link().repeated_load(15_000);
+        let _remote_list_handle = crate::watch_remotes(ctx.link());
         let (acl_context, _acl_context_handle) = ctx
             .link()
             .context(ctx.link().callback(Msg::UpdateAcl))
@@ -129,6 +131,7 @@ impl LoadableComponent for PbsRemoteComp {
             status_error: None,
             acl_context,
             _acl_context_handle,
+            _remote_list_handle,
         }
     }
 
