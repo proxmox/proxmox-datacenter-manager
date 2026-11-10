@@ -101,7 +101,8 @@ enabled according to its current state:
 
 While a task such as a backup, migration, or snapshot holds the configuration
 lock of a guest, a badge with the lock shows next to its name. The tooltip of a
-disabled action names a missing privilege if one blocks it.
+disabled action tells why, for example HA, a missing privilege, or the status of
+the guest.
 
 The resource tree of a Proxmox VE remote offers the same power actions and
 Migrate. A selected guest's panel header offers Start or Resume, Shutdown with a menu of

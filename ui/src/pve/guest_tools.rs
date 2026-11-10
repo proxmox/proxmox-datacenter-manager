@@ -113,13 +113,14 @@ fn guest_tools(props: &GuestTools) -> Html {
                     None => menu_controller.open(),
                 }
             });
-        let shutdown_button: Html = match PowerAction::Shutdown.blocked_by(&guest, may_manage) {
-            // a tooltip would cover the opened menu, so only a disabled button gets one
-            Some(reason) if !shutdown_enabled && !menu_enabled => {
-                Tooltip::new(shutdown_button).tip(reason).into()
-            }
-            _ => shutdown_button.into(),
-        };
+        let shutdown_button: Html =
+            match PowerAction::Shutdown.unavailable_reason(&guest, may_manage) {
+                // a tooltip would cover the opened menu, so only a disabled button gets one
+                Some(reason) if !shutdown_enabled && !menu_enabled => {
+                    Tooltip::new(shutdown_button).tip(reason).into()
+                }
+                _ => shutdown_button.into(),
+            };
         html! { <>{start_button}{shutdown_button}</> }
     });
 

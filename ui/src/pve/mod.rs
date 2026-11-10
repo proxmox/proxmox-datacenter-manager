@@ -32,6 +32,7 @@ use pdm_api_types::{
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
+use pdm_ui_shared::guest_actions::NotPossible;
 pub use pdm_ui_shared::guest_actions::{PowerAction, guest_status, is_ha_managed};
 use proxmox_deb_version::Version;
 
@@ -109,8 +110,8 @@ pub fn shutdown_button_action(guest: &ResourceView, may_manage: bool) -> Option<
 /// Web interface helpers for [`PowerAction`].
 pub trait PowerActionExt {
     fn is_enabled(&self, guest: &ResourceView, may_manage: bool) -> bool;
-    fn availability(&self, guest: &ResourceView, may_manage: bool) -> (bool, Option<String>);
     fn blocked_by(&self, guest: &ResourceView, may_manage: bool) -> Option<String>;
+    fn unavailable_reason(&self, guest: &ResourceView, may_manage: bool) -> Option<String>;
     fn label(&self) -> String;
     fn icon_class(&self) -> &'static str;
     fn tip(&self, blocked: Option<String>) -> Vec<String>;
@@ -145,14 +146,7 @@ pub trait PowerActionExt {
 impl PowerActionExt for PowerAction {
     /// Returns whether the user can trigger this action on the guest now.
     fn is_enabled(&self, guest: &ResourceView, may_manage: bool) -> bool {
-        self.availability(guest, may_manage).0
-    }
-
-    /// Returns whether the user can trigger this action on the guest now, and what blocks it apart
-    /// from the run state of the guest, see [`Self::blocked_by`].
-    fn availability(&self, guest: &ResourceView, may_manage: bool) -> (bool, Option<String>) {
-        let blocked = self.blocked_by(guest, may_manage);
-        (blocked.is_none() && self.is_possible(guest), blocked)
+        self.blocked_by(guest, may_manage).is_none() && self.is_possible(guest)
     }
 
     /// Returns what keeps this action from the guest apart from its run state: a missing privilege,
@@ -163,6 +157,28 @@ impl PowerActionExt for PowerAction {
             (*self == PowerAction::Hibernate && is_ha_managed(guest))
                 .then(|| tr!("Not possible for guests managed by HA"))
         })
+    }
+
+    /// Returns why the user cannot trigger this action on the guest now: the guest is a template or
+    /// of a type without the action, a missing privilege or HA blocks it ([`Self::blocked_by`]),
+    /// or the status of the guest does not allow it.
+    fn unavailable_reason(&self, guest: &ResourceView, may_manage: bool) -> Option<String> {
+        let blocked = self.blocked_by(guest, may_manage);
+        let reason = match (self.not_possible(guest), blocked) {
+            (None, None) => return None,
+            (Some(NotPossible::Template), _) => tr!("Not possible for templates"),
+            (Some(NotPossible::Container), _) => tr!("Not possible for containers"),
+            (_, Some(reason)) => reason,
+            (Some(NotPossible::Status(status)), None) => {
+                tr!(
+                    "Not possible in status '{0}'",
+                    utils::guest_status_label(status)
+                )
+            }
+            // `blocked_by` already covers HA on Hibernate
+            (Some(NotPossible::HaManaged), None) => return None,
+        };
+        Some(reason)
     }
 
     fn label(&self) -> String {
@@ -191,16 +207,16 @@ impl PowerActionExt for PowerAction {
     }
 
     /// Returns the lines of the tooltip of this action: what it does, if its label needs that, and
-    /// what blocks it.
-    fn tip(&self, blocked: Option<String>) -> Vec<String> {
+    /// why it is not available.
+    fn tip(&self, reason: Option<String>) -> Vec<String> {
         // Proxmox VE explains the term, which is easily taken for a pause
         let description = (*self == PowerAction::Hibernate).then(|| tr!("Suspend to disk"));
-        description.into_iter().chain(blocked).collect()
+        description.into_iter().chain(reason).collect()
     }
 
-    /// An icon that triggers this action on the guest. It is disabled if the guest state does not
-    /// allow the action or the user may not manage the guest, and its tooltip then names what
-    /// blocks it.
+    /// An icon that triggers this action on the guest. It is disabled if the guest does not allow
+    /// the action or the user may not manage the guest, and its tooltip then tells why, like the
+    /// status of the guest, HA or a missing privilege.
     fn icon(
         &self,
         guest: &ResourceView,
@@ -215,14 +231,14 @@ impl PowerActionExt for PowerAction {
             | PowerAction::Hibernate => ColorScheme::Warning,
             PowerAction::Shutdown | PowerAction::Stop | PowerAction::Reset => ColorScheme::Error,
         };
-        let (enabled, blocked) = self.availability(guest, may_manage);
+        let enabled = self.is_enabled(guest, may_manage);
         action_tooltip(
             ActionIcon::new(self.icon_class())
                 .disabled(!enabled)
                 .class(enabled.then_some(scheme))
                 .on_activate(on_activate),
             self.label(),
-            blocked,
+            self.unavailable_reason(guest, may_manage),
         )
     }
 
@@ -233,12 +249,11 @@ impl PowerActionExt for PowerAction {
         may_manage: bool,
         on_activate: impl IntoEventCallback<MouseEvent>,
     ) -> Html {
-        let (enabled, blocked) = self.availability(guest, may_manage);
         let button = Button::new(self.label())
             .icon_class(self.icon_class())
-            .disabled(!enabled)
+            .disabled(!self.is_enabled(guest, may_manage))
             .on_activate(on_activate);
-        let tip = self.tip(blocked);
+        let tip = self.tip(self.unavailable_reason(guest, may_manage));
         if tip.is_empty() {
             return button.into();
         }
@@ -252,8 +267,7 @@ impl PowerActionExt for PowerAction {
         may_manage: bool,
         on_select: impl IntoEventCallback<MenuEvent>,
     ) -> MenuItem {
-        let (enabled, blocked) = self.availability(guest, may_manage);
-        let tip = self.tip(blocked);
+        let tip = self.tip(self.unavailable_reason(guest, may_manage));
         // A tooltip widget would open inside the menu, squeezed and greyed with a disabled entry,
         // so the browser shows this one.
         let text: Html = match tip.is_empty() {
@@ -262,7 +276,7 @@ impl PowerActionExt for PowerAction {
         };
         MenuItem::new(text)
             .icon_class(self.icon_class())
-            .disabled(!enabled)
+            .disabled(!self.is_enabled(guest, may_manage))
             .on_select(on_select)
     }
 
@@ -400,19 +414,17 @@ pub fn shutdown_menu_icon(
         // the button itself.
         return button.attribute("title", label).into();
     }
-    let tooltip = Tooltip::new(button);
-    match shutdown_menu_blocked_by(guest, may_manage) {
-        Some(reason) => tooltip.rich_tip(lines([label, reason])),
-        None => tooltip.tip(label),
-    }
-    .into()
+    let reason = shutdown_menu_unavailable_reason(guest, may_manage);
+    Tooltip::new(button)
+        .rich_tip(lines(std::iter::once(label).chain(reason)))
+        .into()
 }
 
-/// Returns what blocks the whole [`shutdown_menu`] of a guest apart from its run state. That is what
-/// blocks a stop, which is in the menu of every guest type and, unlike a hibernation of a guest
-/// managed by HA, has no reason of its own.
-fn shutdown_menu_blocked_by(guest: &ResourceView, may_manage: bool) -> Option<String> {
-    PowerAction::Stop.blocked_by(guest, may_manage)
+/// Returns why the whole [`shutdown_menu`] of a guest is not available. That is why a stop is not,
+/// which is in the menu of every guest type and, unlike a hibernation of a guest managed by HA, has
+/// no reason of its own.
+fn shutdown_menu_unavailable_reason(guest: &ResourceView, may_manage: bool) -> Option<String> {
+    PowerAction::Stop.unavailable_reason(guest, may_manage)
 }
 /// A dialog to confirm a power action on a guest. For a stop, it offers to abort active shutdown
 /// tasks of the guest first, like Proxmox VE does, where the guest allows that.
@@ -1062,11 +1074,61 @@ mod tests {
         // the menu of a stopped VM is disabled by its state, not by HA blocking a hibernation
         let stopped = with_ha_state(qemu("stopped", false), "stopped");
         assert_eq!(
-            shutdown_menu_blocked_by(&stopped.as_resource_view(), true),
-            None
+            shutdown_menu_unavailable_reason(&stopped.as_resource_view(), true).as_deref(),
+            Some("Not possible in status 'Stopped'")
         );
         let running = qemu("running", false);
-        assert!(shutdown_menu_blocked_by(&running.as_resource_view(), false).is_some());
+        assert!(shutdown_menu_unavailable_reason(&running.as_resource_view(), false).is_some());
+    }
+
+    #[test]
+    fn unavailable_reasons() {
+        let reason = |action: PowerAction, guest: PveResource, may_manage: bool| {
+            action.unavailable_reason(&guest.as_resource_view(), may_manage)
+        };
+        let running_ha = with_ha_state(qemu("running", false), "started");
+        let cases = [
+            (PowerAction::Shutdown, qemu("running", false), true, None),
+            (PowerAction::Hibernate, qemu("running", false), true, None),
+            (
+                PowerAction::Shutdown,
+                qemu("stopped", false),
+                true,
+                Some("Not possible in status 'Stopped'"),
+            ),
+            (
+                PowerAction::Start,
+                qemu("stopped", true),
+                false,
+                Some("Not possible for templates"),
+            ),
+            (
+                PowerAction::Hibernate,
+                lxc("running"),
+                true,
+                Some("Not possible for containers"),
+            ),
+            (
+                PowerAction::Hibernate,
+                running_ha,
+                true,
+                Some("Not possible for guests managed by HA"),
+            ),
+            (
+                PowerAction::Start,
+                lxc("stopped"),
+                false,
+                Some("Requires the Resource.Manage privilege"),
+            ),
+        ];
+        for (action, guest, may_manage, expected) in cases {
+            let name = format!("{} {guest:?}", action.label());
+            assert_eq!(
+                reason(action, guest, may_manage).as_deref(),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]
