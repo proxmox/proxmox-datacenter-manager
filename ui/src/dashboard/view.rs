@@ -11,7 +11,9 @@ use yew::virtual_dom::{VComp, VNode};
 
 use proxmox_client::ApiResponseData;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{AclContext, Status, http_get, http_get_full, http_put};
+use proxmox_yew_comp::{
+    AclContext, BulkGuestAction, Status, TaskViewer, http_get, http_get_full, http_put,
+};
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::StorageLocation;
@@ -34,23 +36,25 @@ use crate::dashboard::{
     create_resource_tree, create_sdn_panel, create_subscription_panel, create_task_summary_panel,
     create_top_entities_panel, create_updates_panel, load_running_migrations,
 };
+use crate::guests::GuestEntry;
 use crate::pve::blocked_reason;
 use crate::remotes::AddWizard;
 use crate::renderer::empty_state;
-use crate::widget::RedrawController;
+use crate::widget::{BulkActionWindow, RedrawController, bulk_action_disabled_reason};
 use crate::{LoadResult, RemoteList, pdm_client};
 
 use pdm_api_types::ceph::CephClusterListEntry;
 use pdm_api_types::remote_updates::UpdateSummary;
 use pdm_api_types::remotes::RemoteType;
-use pdm_api_types::resource::ResourcesStatus;
+use pdm_api_types::resource::{RemoteResources, Resource, ResourcesStatus};
 use pdm_api_types::subscription::RemoteSubscriptions;
 use pdm_api_types::views::{
     LeaderboardType, RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout, ViewTemplate,
     WidgetType,
 };
 use pdm_api_types::{
-    CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, TaskFilters, TaskStatistics,
+    CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid, TaskFilters,
+    TaskStatistics,
 };
 use pdm_client::types::TopEntities;
 use pdm_search::{Search, SearchTerm};
@@ -135,6 +139,7 @@ pub enum LoadingResult {
     Migrations(Result<Vec<RunningMigration>, Error>),
     Updates(Result<UpdateSummary, Error>),
     CephClusters(Result<Vec<CephClusterListEntry>, Error>),
+    ViewGuests(Result<Rc<Vec<GuestEntry>>, Error>),
     All,
 }
 
@@ -147,6 +152,10 @@ pub enum Msg {
     ConfigWindow(bool), // show
     UpdateConfig(RefreshConfig),
     ShowSubscriptionsDialog(bool),
+    /// Open the bulk action dialog for the guests of a view, or close it with `None`.
+    BulkAction(Option<BulkGuestAction>),
+    /// Open the task progress viewer for a started single-remote bulk task, or close with `None`.
+    ShowTask(Option<RemoteUpid>),
     Edit(EditingMessage),
     LayoutUpdate(ViewLayout),
     LayoutSaved(
@@ -178,6 +187,12 @@ struct ViewComp {
     show_config_window: bool,
     show_create_wizard: Option<RemoteType>,
     subscriptions_dialog: bool,
+    /// Proxmox VE guests shown by the view, used as scope for bulk actions.
+    view_guests: LoadResult<Rc<Vec<GuestEntry>>, Error>,
+    /// Open bulk action dialog with the action and view guests captured when chosen.
+    bulk_dialog: Option<(BulkGuestAction, Rc<Vec<GuestEntry>>)>,
+    /// Open task viewer for a single-remote bulk action started from this view.
+    shown_task: Option<RemoteUpid>,
 
     remote_list: Option<RemoteList>,
     _remote_list_handle: Option<ContextHandle<RemoteList>>,
@@ -491,6 +506,17 @@ impl ViewComp {
                     }
                 };
 
+                let guests_future = async {
+                    if let Some(view) = view.as_deref() {
+                        let res = pdm_client()
+                            .resources(Some(max_age), Some(view))
+                            .await
+                            .map(extract_view_guests)
+                            .map_err(Error::from);
+                        link.send_message(Msg::LoadingResult(LoadingResult::ViewGuests(res)));
+                    }
+                };
+
                 join!(
                     status_future,
                     entities_future,
@@ -498,7 +524,8 @@ impl ViewComp {
                     subs_future,
                     location_future,
                     updates_future,
-                    ceph_future
+                    ceph_future,
+                    guests_future
                 );
                 link.send_message(Msg::LoadingResult(LoadingResult::All));
             }));
@@ -674,6 +701,9 @@ impl Component for ViewComp {
             show_config_window: false,
             show_create_wizard: None,
             subscriptions_dialog: false,
+            view_guests: LoadResult::new(),
+            bulk_dialog: None,
+            shown_task: None,
 
             layout_edit: LayoutEditState::Idle,
             editing_state: SharedState::new(Vec::new()),
@@ -764,6 +794,9 @@ impl Component for ViewComp {
                 LoadingResult::CephClusters(clusters) => {
                     self.render_args.ceph_clusters.write().update(clusters);
                 }
+                LoadingResult::ViewGuests(guests) => {
+                    self.view_guests.update(guests);
+                }
                 LoadingResult::All => {
                     self.loading = false;
                     if self.load_finished_time.is_none() {
@@ -821,6 +854,12 @@ impl Component for ViewComp {
             Msg::ShowSubscriptionsDialog(dialog) => {
                 self.subscriptions_dialog = dialog;
             }
+            Msg::BulkAction(action) => {
+                self.bulk_dialog = action.and_then(|action| {
+                    self.view_guests.data.clone().map(|guests| (action, guests))
+                });
+            }
+            Msg::ShowTask(upid) => self.shown_task = upid,
             Msg::Edit(message) => {
                 let Some(state) = self.layout_edit.on_edit(message) else {
                     return false;
@@ -964,6 +1003,9 @@ impl Component for ViewComp {
         self.render_args.migrations.write().clear();
         self.load_finished_time = None;
         self.status_refused = false;
+        self.view_guests.clear();
+        self.bulk_dialog = None;
+        self.shown_task = None;
         let view = ctx.props().view.clone();
         self.async_pool.send_future(ctx.link().clone(), async move {
             Msg::ViewTemplateLoaded(load_template(view).await)
@@ -1035,28 +1077,54 @@ impl Component for ViewComp {
 
         let may_edit_layout = self.may_edit_layout(ctx);
 
+        let mut status_row = DashboardStatusRow::new(
+            self.load_finished_time,
+            self.refresh_config
+                .refresh_interval
+                .unwrap_or(DEFAULT_REFRESH_INTERVAL_S),
+            ctx.link().callback(Msg::Reload),
+            ctx.link().callback(|_| Msg::ConfigWindow(true)),
+        )
+        .subscription_notice(props.view.is_some())
+        .layout_edit(props.view.is_some().then_some(self.layout_edit))
+        .layout_edit_blocked(blocked_reason(
+            (!may_edit_layout).then_some("Resource.Modify"),
+            None,
+        ))
+        .on_edit(ctx.link().callback(Msg::Edit));
+        if props.view.is_some() {
+            let guests = self
+                .view_guests
+                .data
+                .as_deref()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let manage_disabled = bulk_action_disabled_reason(
+                &self.acl_context,
+                guests,
+                BulkGuestAction::Start,
+                None,
+            );
+            let migrate_disabled = bulk_action_disabled_reason(
+                &self.acl_context,
+                guests,
+                BulkGuestAction::Migrate,
+                None,
+            );
+            let bulk_state = view_bulk_state(&self.view_guests, manage_disabled, migrate_disabled);
+            status_row = status_row
+                .on_bulk_action(ctx.link().callback(|action| Msg::BulkAction(Some(action))))
+                .bulk_actions_disabled(bulk_state.disabled)
+                .bulk_manage_disabled(bulk_state.manage_disabled)
+                .bulk_migrate_disabled(bulk_state.migrate_disabled);
+        }
+
         let mut view = Column::new().class(css::FlexFit).with_child(
             Container::new()
                 .padding(4)
                 .class("pwt-content-spacer-colors")
                 .class("pwt-default-colors")
-                .with_child(
-                    DashboardStatusRow::new(
-                        self.load_finished_time,
-                        self.refresh_config
-                            .refresh_interval
-                            .unwrap_or(DEFAULT_REFRESH_INTERVAL_S),
-                        ctx.link().callback(Msg::Reload),
-                        ctx.link().callback(|_| Msg::ConfigWindow(true)),
-                    )
-                    .subscription_notice(props.view.is_some())
-                    .layout_edit(props.view.is_some().then_some(self.layout_edit))
-                    .layout_edit_blocked(blocked_reason(
-                        (!may_edit_layout).then_some("Resource.Modify"),
-                        None,
-                    ))
-                    .on_edit(ctx.link().callback(Msg::Edit)),
-                ),
+                .with_child(status_row),
         );
         view.add_optional_child(
             self.template
@@ -1131,6 +1199,21 @@ impl Component for ViewComp {
                     ctx.link().callback(|_| Msg::ForceSubscriptionUpdate),
                 )),
         );
+        view.add_optional_child(self.bulk_dialog.as_ref().map(|(action, guests)| {
+            BulkActionWindow::new(
+                *action,
+                guests.clone(),
+                ctx.link().callback(|_| Msg::BulkAction(None)),
+            )
+            .show_remote(true)
+            .on_sent(ctx.link().callback(|_| Msg::Reload(true)))
+            .on_task(ctx.link().callback(|upid| Msg::ShowTask(Some(upid))))
+        }));
+        view.add_optional_child(self.shown_task.as_ref().map(|upid| {
+            TaskViewer::new(upid.to_string())
+                .base_url(format!("/pve/remotes/{}/tasks", upid.remote()))
+                .on_close(ctx.link().callback(|_| Msg::ShowTask(None)))
+        }));
 
         let view_context = ViewContext {
             name: props.view.clone(),
@@ -1303,18 +1386,89 @@ fn create_unknown_widget_panel(widget_type: &str) -> Panel {
         )
 }
 
+fn extract_view_guests(remotes: Vec<RemoteResources>) -> Rc<Vec<GuestEntry>> {
+    let guests = remotes
+        .into_iter()
+        .flat_map(|remote_resources| {
+            let remote = remote_resources.remote;
+            remote_resources
+                .resources
+                .into_iter()
+                .filter_map(move |guest| {
+                    matches!(guest, Resource::PveQemu(_) | Resource::PveLxc(_)).then(|| {
+                        GuestEntry {
+                            remote: remote.clone(),
+                            resource: guest,
+                        }
+                    })
+                })
+        })
+        .collect();
+    Rc::new(guests)
+}
+
+#[derive(Debug, PartialEq)]
+struct ViewBulkState {
+    disabled: Option<String>,
+    manage_disabled: Option<String>,
+    migrate_disabled: Option<String>,
+}
+
+fn view_bulk_state(
+    guests: &LoadResult<Rc<Vec<GuestEntry>>, Error>,
+    manage_disabled: Option<String>,
+    migrate_disabled: Option<String>,
+) -> ViewBulkState {
+    let Some(list) = guests.data.as_deref() else {
+        let disabled = match &guests.error {
+            Some(err) => crate::error_text(err),
+            None => tr!("Loading guests..."),
+        };
+        return ViewBulkState {
+            disabled: Some(disabled),
+            manage_disabled: None,
+            migrate_disabled: None,
+        };
+    };
+    if list.is_empty() {
+        return ViewBulkState {
+            disabled: Some(tr!("No guests in this view")),
+            manage_disabled: None,
+            migrate_disabled: None,
+        };
+    }
+    if manage_disabled.is_some() && migrate_disabled.is_some() {
+        return ViewBulkState {
+            disabled: manage_disabled,
+            manage_disabled: None,
+            migrate_disabled: None,
+        };
+    }
+    ViewBulkState {
+        disabled: None,
+        manage_disabled,
+        migrate_disabled,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use anyhow::Error;
 
-    use pdm_api_types::resource::ResourcesStatus;
+    use pdm_api_types::resource::{
+        AsResourceView, PveLxcResource, PveNodeResource, PveQemuResource, RemoteResources,
+        Resource, ResourcesStatus,
+    };
     use pdm_api_types::views::ViewTemplate;
 
     use super::{
         DEFAULT_DASHBOARD, DefaultDashboard, EditingMessage, LayoutEditState, RemoteAccess,
-        default_dashboard, is_forbidden,
+        ViewBulkState, default_dashboard, extract_view_guests, is_forbidden, view_bulk_state,
     };
     use crate::LoadResult;
+    use crate::guests::GuestEntry;
 
     #[test]
     fn default_dashboard_state() {
@@ -1387,5 +1541,138 @@ mod tests {
             assert_eq!(state.on_edit(Finish), None);
             assert_eq!(state.on_edit(Cancel), None);
         }
+    }
+
+    #[test]
+    fn view_bulk_availability() {
+        let remotes = vec![
+            RemoteResources {
+                remote: "r1".into(),
+                resources: vec![
+                    Resource::PveNode(PveNodeResource {
+                        cgroup_mode: 0,
+                        cpu: 0.0,
+                        maxcpu: 1.0,
+                        id: "remote/r1/node/n1".into(),
+                        maxmem: 0,
+                        mem: 0,
+                        node: "n1".into(),
+                        uptime: 0,
+                        status: "online".into(),
+                        level: String::new(),
+                        ha_state: None,
+                    }),
+                    Resource::PveQemu(PveQemuResource {
+                        cpu: 0.0,
+                        maxcpu: 1.0,
+                        disk: 0,
+                        maxdisk: 0,
+                        ha_state: None,
+                        id: "remote/r1/guest/100".into(),
+                        lock: None,
+                        maxmem: 0,
+                        mem: 0,
+                        name: "vm-100".into(),
+                        node: "n1".into(),
+                        pool: String::new(),
+                        status: "stopped".into(),
+                        tags: Vec::new(),
+                        template: false,
+                        uptime: 0,
+                        vmid: 100,
+                    }),
+                ],
+                error: None,
+            },
+            RemoteResources {
+                remote: "r2".into(),
+                resources: vec![Resource::PveLxc(PveLxcResource {
+                    cpu: 0.0,
+                    maxcpu: 1.0,
+                    disk: 0,
+                    maxdisk: 0,
+                    ha_state: None,
+                    id: "remote/r2/guest/200".into(),
+                    lock: None,
+                    maxmem: 0,
+                    mem: 0,
+                    name: "ct-200".into(),
+                    node: "n2".into(),
+                    pool: String::new(),
+                    status: "running".into(),
+                    tags: Vec::new(),
+                    template: false,
+                    uptime: 0,
+                    vmid: 200,
+                })],
+                error: None,
+            },
+        ];
+        let guests = extract_view_guests(remotes);
+        assert_eq!(guests.len(), 2);
+        assert_eq!(guests[0].remote, "r1");
+        assert_eq!(guests[0].resource.as_resource_view().vmid(), Some(100));
+        assert_eq!(guests[1].remote, "r2");
+        assert_eq!(guests[1].resource.as_resource_view().vmid(), Some(200));
+
+        let mut load: LoadResult<Rc<Vec<GuestEntry>>, Error> = LoadResult::new();
+        assert_eq!(
+            view_bulk_state(&load, None, None).disabled.as_deref(),
+            Some("Loading guests...")
+        );
+
+        load.update(Err(Error::msg("boom")));
+        assert_eq!(
+            view_bulk_state(&load, None, None).disabled.as_deref(),
+            Some("boom")
+        );
+
+        load.update(Ok(Rc::new(Vec::new())));
+        assert_eq!(
+            view_bulk_state(&load, None, None).disabled.as_deref(),
+            Some("No guests in this view")
+        );
+
+        load.update(Ok(guests));
+        assert_eq!(
+            view_bulk_state(
+                &load,
+                Some("Requires the Resource.Manage privilege".into()),
+                Some("Requires the Resource.Migrate privilege".into()),
+            ),
+            ViewBulkState {
+                disabled: Some("Requires the Resource.Manage privilege".into()),
+                manage_disabled: None,
+                migrate_disabled: None,
+            }
+        );
+        assert_eq!(
+            view_bulk_state(&load, Some("No guests available".into()), None),
+            ViewBulkState {
+                disabled: None,
+                manage_disabled: Some("No guests available".into()),
+                migrate_disabled: None,
+            }
+        );
+        assert_eq!(
+            view_bulk_state(
+                &load,
+                None,
+                Some("Requires the Resource.Migrate privilege".into())
+            ),
+            ViewBulkState {
+                disabled: None,
+                manage_disabled: None,
+                migrate_disabled: Some("Requires the Resource.Migrate privilege".into()),
+            }
+        );
+        assert_eq!(
+            view_bulk_state(&load, None, None),
+            ViewBulkState {
+                disabled: None,
+                manage_disabled: None,
+                migrate_disabled: None,
+            }
+        );
     }
 }

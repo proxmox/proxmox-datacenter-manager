@@ -9,7 +9,7 @@ use pwt::prelude::*;
 use pwt::{AsyncPool, css};
 use pwt::{
     css::AlignItems,
-    widget::{ActionIcon, Container, Row, Tooltip},
+    widget::{ActionIcon, Container, Row, Tooltip, menu::MenuButton},
 };
 use pwt_macros::{builder, widget};
 
@@ -22,6 +22,7 @@ use pdm_api_types::subscription::PdmSubscriptionInfo;
 use crate::LoadResult;
 use crate::dashboard::view::{EditingMessage, LayoutEditState};
 use crate::pve::action_tooltip;
+use proxmox_yew_comp::{BulkGuestAction, bulk_guest_action_menu};
 
 #[widget(comp=PdmDashboardStatusRow)]
 #[derive(Properties, PartialEq, Clone)]
@@ -53,6 +54,26 @@ pub struct DashboardStatusRow {
     #[prop_or_default]
     /// Called when one of the layout editor buttons is clicked.
     on_edit: Option<Callback<EditingMessage>>,
+
+    #[builder_cb(IntoEventCallback, into_event_callback, BulkGuestAction)]
+    #[prop_or_default]
+    /// If set, shows the "Bulk Actions" menu button and calls this callback with the chosen action.
+    on_bulk_action: Option<Callback<BulkGuestAction>>,
+
+    #[builder(IntoPropValue, into_prop_value)]
+    #[prop_or_default]
+    /// Why the "Bulk Actions" menu button is disabled, if at all.
+    bulk_actions_disabled: Option<String>,
+
+    #[builder(IntoPropValue, into_prop_value)]
+    #[prop_or_default]
+    /// Why management actions inside the "Bulk Actions" menu are disabled, if at all.
+    bulk_manage_disabled: Option<String>,
+
+    #[builder(IntoPropValue, into_prop_value)]
+    #[prop_or_default]
+    /// Why "Bulk Migrate" inside the "Bulk Actions" menu is disabled, if at all.
+    bulk_migrate_disabled: Option<String>,
 }
 
 impl DashboardStatusRow {
@@ -216,6 +237,29 @@ impl Component for PdmDashboardStatusRow {
                 None
             })
             .with_flex_spacer()
+            .with_optional_child(props.on_bulk_action.as_ref().and_then(|on_bulk_action| {
+                (props.layout_edit != Some(LayoutEditState::Editing)).then(|| {
+                    let manage_disabled = props.bulk_manage_disabled.clone();
+                    let migrate_disabled = props.bulk_migrate_disabled.clone();
+                    let button = MenuButton::new(tr!("Bulk Actions"))
+                        .icon_class("fa fa-ellipsis-v")
+                        .disabled(props.bulk_actions_disabled.is_some())
+                        .menu(bulk_guest_action_menu(
+                            on_bulk_action.clone(),
+                            move |action| match action {
+                                BulkGuestAction::Migrate => migrate_disabled.clone(),
+                                BulkGuestAction::Start
+                                | BulkGuestAction::Shutdown
+                                | BulkGuestAction::Hibernate => manage_disabled.clone(),
+                            },
+                        ));
+                    // a tooltip would cover the opened menu, so only the disabled button gets one
+                    match &props.bulk_actions_disabled {
+                        Some(reason) => Tooltip::new(button).tip(reason.clone()).into(),
+                        None => Html::from(button),
+                    }
+                })
+            }))
             .with_optional_child(props.layout_edit.and_then(|state| {
                 (state != LayoutEditState::Editing).then_some({
                     let blocked = props.layout_edit_blocked.clone();
