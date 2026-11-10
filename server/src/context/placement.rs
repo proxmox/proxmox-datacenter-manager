@@ -83,10 +83,8 @@ impl PlacementIndex {
         if let Ok((folders, _)) = &folders {
             members.extend(
                 folders
-                    .entries()
-                    .keys()
-                    .cloned()
-                    .map(|id| (id, Arc::default())),
+                    .paths()
+                    .map(|path| (path.to_owned(), Arc::default())),
             );
         }
         if let Ok((remotes, _)) = &remotes {
@@ -116,10 +114,10 @@ impl PlacementIndex {
     }
 
     /// None denotes an unknown folder; a known empty folder has an empty set.
-    pub fn members(&self, id: &str) -> Result<Option<Arc<HashSet<String>>>, PlacementError> {
+    pub fn members(&self, folder: &str) -> Result<Option<Arc<HashSet<String>>>, PlacementError> {
         self.folders()?;
         self.remotes()?;
-        Ok(self.members.get(id).cloned())
+        Ok(self.members.get(folder).cloned())
     }
 
     /// Only a remote with a home depends on the folder configuration.

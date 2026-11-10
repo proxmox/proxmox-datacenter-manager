@@ -59,7 +59,7 @@ pub(crate) async fn get_tasks(
     audit: Access,
     view: Option<String>,
 ) -> Result<Vec<TaskListItem>, Error> {
-    let view = views::get_optional_view(view.as_deref())?;
+    let view = views::get_optional_view(view.as_deref(), audit.placement()?)?;
     select_tasks(filters, remote_filter, scope, audit, view, |task, upid| {
         let (node, pid, pstart, starttime, worker_type, worker_id, user) = match upid {
             NativeUpid::PveUpid(upid) => (

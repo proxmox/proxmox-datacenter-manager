@@ -1,7 +1,7 @@
-use anyhow::{Context, Error, format_err};
+use anyhow::{Error, format_err};
 use serde::{Deserialize, Serialize};
 
-use crate::acl::PlacementPermissions;
+use crate::acl::{Access, LockedPlacement, auth_id};
 use proxmox_config_digest::ConfigDigest;
 use proxmox_router::{Permission, Router, RpcEnvironment, http_bail, http_err};
 use proxmox_schema::{api, param_bail};
@@ -45,23 +45,16 @@ pub fn get_views(
 ) -> Result<Vec<ViewConfig>, Error> {
     let (config, config_digest) = views::config(app.product_config())?;
 
-    let user_info = PlacementPermissions::new(&app)?;
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
+    let access = Access::new(rpcenv, &app)?;
 
     let views: Vec<ViewConfig> = config
         .into_iter()
         .filter_map(|(view, value)| {
-            if user_info
-                .check_privs(&auth_id, &["view", &view], PRIV_RESOURCE_AUDIT, false)
-                .is_err()
-            {
+            if !access.may_audit(&["view", &view]) {
                 return None;
             };
             match value {
-                ViewConfigEntry::View(conf) => Some(conf),
+                ViewConfigEntry::View(conf) => Some(visible_config(conf, &access)),
             }
         })
         .collect();
@@ -69,6 +62,11 @@ pub fn get_views(
     rpcenv["digest"] = config_digest.to_hex().into();
 
     Ok(views)
+}
+
+fn visible_config(mut view: ViewConfig, access: &Access) -> ViewConfig {
+    view.source_folder = access.visible_folder(view.source_folder);
+    view
 }
 
 #[api(
@@ -93,7 +91,13 @@ pub fn add_view(
     #[state] app: PdmApplication,
     mut view: ViewConfig,
     digest: Option<ConfigDigest>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
+    let locked = LockedPlacement::new(&app, auth_id(rpcenv)?)?;
+    locked.check(&["view"], PRIV_RESOURCE_MODIFY)?;
+    if let Some(id) = &view.source_folder {
+        locked.require_folder(id)?;
+    }
     view.comment = view.comment.and_then(normalize_comment);
 
     let product = app.product_config();
@@ -133,6 +137,8 @@ fn normalize_comment(comment: String) -> Option<String> {
 #[serde(rename_all = "kebab-case")]
 /// Deletable property name
 pub enum DeletableProperty {
+    /// Clear the source folder restriction.
+    SourceFolder,
     /// Delete the include filters.
     Include,
     /// Delete the exclude filters.
@@ -185,6 +191,7 @@ pub fn update_view(
 ) -> Result<(), Error> {
     // Destructure and match exhaustively, so that new fields have to be classified here.
     let ViewConfigUpdater {
+        source_folder,
         include_all,
         include,
         exclude,
@@ -194,26 +201,24 @@ pub fn update_view(
 
     // The filters define which resources the view grants access to, so changing them needs the
     // same privilege as adding a view.
-    let changes_filters = include_all.is_some()
+    let changes_filters = source_folder.is_some()
+        || include_all.is_some()
         || include.is_some()
         || exclude.is_some()
         || delete.iter().flatten().any(|prop| match prop {
-            DeletableProperty::Include
+            DeletableProperty::SourceFolder
+            | DeletableProperty::Include
             | DeletableProperty::Exclude
             | DeletableProperty::IncludeAll => true,
             DeletableProperty::Layout | DeletableProperty::Comment => false,
         });
+    let locked = LockedPlacement::new(&app, auth_id(rpcenv)?)?;
+    locked.check(&["view", &id], PRIV_RESOURCE_MODIFY)?;
     if changes_filters {
-        let auth_id = rpcenv
-            .get_auth_id()
-            .context("no authid available")?
-            .parse()?;
-        PlacementPermissions::new(&app)?.check_privs(
-            &auth_id,
-            &["view"],
-            PRIV_RESOURCE_MODIFY,
-            false,
-        )?;
+        locked.check(&["view"], PRIV_RESOURCE_MODIFY)?;
+    }
+    if let Some(source) = &source_folder {
+        locked.require_folder(source)?;
     }
 
     let product = app.product_config();
@@ -231,6 +236,7 @@ pub fn update_view(
     if let Some(delete) = delete {
         for delete_prop in delete {
             match delete_prop {
+                DeletableProperty::SourceFolder => conf.source_folder = None,
                 DeletableProperty::Include => conf.include = Vec::new(),
                 DeletableProperty::Exclude => conf.exclude = Vec::new(),
                 DeletableProperty::Layout => conf.layout = String::new(),
@@ -240,6 +246,9 @@ pub fn update_view(
         }
     }
 
+    if source_folder.is_some() {
+        conf.source_folder = source_folder;
+    }
     if let Some(include) = include {
         conf.include = include;
     }
@@ -333,6 +342,8 @@ pub fn read_view(
     id: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<ViewConfig, Error> {
+    let access = Access::new(rpcenv, &app)?;
+    access.check_audit(&["view", &id])?;
     let (config, config_digest) = views::config(app.product_config())?;
 
     let view = config
@@ -345,5 +356,5 @@ pub fn read_view(
 
     rpcenv["digest"] = config_digest.to_hex().into();
 
-    Ok(view)
+    Ok(visible_config(view, &access))
 }

@@ -88,15 +88,18 @@ async fn view_writes_use_the_application_directory_and_original_digest() -> Resu
     fs::write(&path, original)?;
     let (_, digest) = pdm_config::views::config(product)?;
     assert_eq!(digest, ConfigDigest::from_slice(original));
+    let mut env = proxmox_router::cli::CliEnvironment::new();
+    proxmox_router::RpcEnvironment::set_auth_id(&mut env, Some("root@pam".into()));
     let view = ViewConfig {
         id: "east".into(),
         ..Default::default()
     };
     assert!(
-        server::api::config::views::add_view(app.clone(), view.clone(), Some(missing)).is_err()
+        server::api::config::views::add_view(app.clone(), view.clone(), Some(missing), &mut env)
+            .is_err()
     );
     assert_eq!(fs::read_to_string(&path)?, original);
-    server::api::config::views::add_view(app.clone(), view, Some(digest))?;
+    server::api::config::views::add_view(app.clone(), view, Some(digest), &mut env)?;
     let (views, digest) = pdm_config::views::config(product)?;
     assert!(views.contains_key("east") && views.contains_key("west"));
     assert_eq!(digest, ConfigDigest::from_slice(fs::read(&path)?));

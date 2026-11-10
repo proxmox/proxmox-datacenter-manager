@@ -71,6 +71,21 @@ are disabled if you do not hold the required privilege on any eligible guest in 
 menu itself is disabled while guests load or when no guest can be acted on.
 
 
+Folder Source
+^^^^^^^^^^^^^
+
+Set ``source-folder``, the **Source Folder** in the web interface, to the path of a folder to
+restrict a view to remotes in that folder and its subfolders. For example, combine
+``source-folder vienna`` with ``include tag=production`` to show production guests in Vienna, or
+use ``source-folder vienna/test`` for the test clusters there. ``include-all`` selects the whole
+folder, not the whole fleet. Excludes still apply. **All folders and unfiled remotes** clears the
+source.
+
+View readers do not need access to the folder. Moving a remote changes what they can see, not
+what they can operate. Setting the source requires ``Resource.Audit`` on the selected folder or
+``Access.Modify`` on ``/access/acl``; changing or clearing it requires the same view permissions
+as editing the filters. A folder cannot be removed while a view uses it.
+
 Widgets
 ^^^^^^^
 
@@ -183,8 +198,8 @@ route.
   point or too close to each other.
 - A view must include the source node to list a migration and also the target
   node to include its destination. Without a view, listing the migration
-  requires `Resource.Audit` on the source remote, and showing its destination
-  requires that privilege on the target remote as well.
+  requires ``Resource.Audit`` on the source guest. Showing its destination
+  requires that privilege on the target remote and, if known, the target node.
 - Migrations started directly on a remote may take longer to appear, and
   short migrations may not appear.
 

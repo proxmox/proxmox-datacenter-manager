@@ -203,7 +203,7 @@ fn get_checked_view(access: &Access, view: Option<&str>) -> Result<Option<views:
     if let Some(view) = view {
         access.check_audit(&["view", view])?;
     }
-    views::get_optional_view(view)
+    views::get_optional_view(view, access.placement()?)
 }
 
 #[api(
@@ -358,7 +358,7 @@ pub(crate) async fn get_resources_impl(
 
     let mut join_handles = Vec::new();
 
-    let view = views::get_optional_view(view)?;
+    let view = views::get_optional_view(view, &placement)?;
 
     let remotes_only = is_remotes_only(&filters);
 
@@ -809,7 +809,7 @@ fn get_top_entities(
         http_bail!(FORBIDDEN, "user has no access to resources");
     }
 
-    let view = views::get_optional_view(view.as_deref())?;
+    let view = views::get_optional_view(view.as_deref(), access.placement()?)?;
 
     let remotes_config = access.remotes()?;
 

@@ -86,7 +86,7 @@ pub async fn update_summary(
         http_bail!(FORBIDDEN, "user has no access to resources");
     }
 
-    let view = views::get_optional_view(view.as_deref())?;
+    let view = views::get_optional_view(view.as_deref(), user_info.placement()?)?;
 
     let mut update_summary = remote_updates::get_available_updates_summary().await?;
 

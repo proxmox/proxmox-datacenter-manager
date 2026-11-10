@@ -49,6 +49,10 @@ pub const FILTER_RULE_LIST_SCHEMA: Schema =
         "id": {
             schema: VIEW_ID_SCHEMA,
         },
+        "source-folder": {
+            schema: crate::folders::FOLDER_PATH_SCHEMA,
+            optional: true,
+        },
         "include": {
             schema: FILTER_RULE_LIST_SCHEMA,
             optional: true,
@@ -73,6 +77,11 @@ pub struct ViewConfig {
     /// View name.
     #[updater(skip)]
     pub id: String,
+
+    /// Restrict the filters to remotes in this folder and its subfolders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[updater(serde(skip_serializing_if = "Option::is_none"))]
+    pub source_folder: Option<String>,
 
     /// Include all resources by default.
     #[serde(skip_serializing_if = "Option::is_none")]

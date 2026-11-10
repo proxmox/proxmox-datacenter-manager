@@ -121,7 +121,7 @@ pub async fn list_clusters(
     if let Some(view) = &view {
         access.check_audit(&["view", view])?;
     }
-    let view = views::get_optional_view(view.as_deref())?;
+    let view = views::get_optional_view(view.as_deref(), access.placement()?)?;
 
     let (mut config, _) = pdm_config::ceph::config()?;
     let remotes = access.remotes()?;

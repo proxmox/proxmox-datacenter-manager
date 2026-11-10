@@ -1,4 +1,9 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use anyhow::{Error, format_err};
+
+use crate::context::PlacementIndex;
 
 use pdm_api_types::{
     resource::{Resource, ResourceType},
@@ -12,7 +17,7 @@ mod tests;
 ///
 /// Returns an error if the view configuration file could not be read, or
 /// if the view with the provided ID does not exist.
-pub fn get_view(view_id: &str) -> Result<View, Error> {
+pub fn get_view(view_id: &str, placement: &PlacementIndex) -> Result<View, Error> {
     let app = crate::context::pdm_application();
     let (config, _) = pdm_config::views::config(app.product_config())?;
 
@@ -21,17 +26,24 @@ pub fn get_view(view_id: &str) -> Result<View, Error> {
         .cloned()
         .ok_or_else(|| format_err!("unknown view: {view_id}"))?;
 
-    match entry {
-        ViewConfigEntry::View(view_config) => Ok(View::new(view_config)),
-    }
+    let ViewConfigEntry::View(config) = entry;
+    let source = config
+        .source_folder
+        .as_deref()
+        .map(|folder| Ok::<_, Error>(placement.members(folder)?.unwrap_or_default()))
+        .transpose()?;
+    Ok(View { config, source })
 }
 
 /// Get (optional) view with a given ID.
 ///
 /// Returns an error if the view configuration file could not be read, or
 /// if the view with the provided ID does not exist.
-pub fn get_optional_view(view_id: Option<&str>) -> Result<Option<View>, Error> {
-    view_id.map(get_view).transpose()
+pub fn get_optional_view(
+    view_id: Option<&str>,
+    placement: &PlacementIndex,
+) -> Result<Option<View>, Error> {
+    view_id.map(|id| get_view(id, placement)).transpose()
 }
 
 /// View implementation.
@@ -41,12 +53,23 @@ pub fn get_optional_view(view_id: Option<&str>) -> Result<Option<View>, Error> {
 #[derive(Clone)]
 pub struct View {
     config: ViewConfig,
+    source: Option<Arc<HashSet<String>>>,
 }
 
 impl View {
-    /// Create a new [`View`].
+    #[cfg(test)]
     pub fn new(config: ViewConfig) -> Self {
-        Self { config }
+        assert!(config.source_folder.is_none());
+        Self {
+            config,
+            source: None,
+        }
+    }
+
+    fn in_source(&self, remote: &str) -> bool {
+        self.source
+            .as_ref()
+            .is_none_or(|members| members.contains(remote))
     }
 
     /// Check if a [`Resource`] matches the filter rules.
@@ -71,7 +94,7 @@ impl View {
             .iter()
             .any(|rule| Self::matches_remote_rule(remote, rule));
 
-        if matches_any_exclude_remote {
+        if !self.in_source(remote) || matches_any_exclude_remote {
             return true;
         }
 
@@ -115,7 +138,7 @@ impl View {
             .iter()
             .any(|rule| Self::matches_remote_rule(remote, rule));
 
-        included && !matches_exclude_remote
+        self.in_source(remote) && included && !matches_exclude_remote
     }
 
     /// Check if a node is matched by the filter rules.
@@ -139,6 +162,9 @@ impl View {
     }
 
     fn check_if_included(&self, remote: &str, resource: &ResourceData) -> bool {
+        if !self.in_source(remote) {
+            return false;
+        }
         if self.config.include_all.unwrap_or_default() {
             return true;
         }

@@ -238,6 +238,18 @@ pub fn remove_folder(
     {
         http_bail!(CONFLICT, "move the remotes before deleting '{folder}'");
     }
+    let (views, _) = pdm_config::views::config(app.product_config())?;
+    if views
+        .values()
+        .any(|pdm_api_types::views::ViewConfigEntry::View(view)| {
+            view.source_folder.as_ref() == Some(&folder)
+        })
+    {
+        http_bail!(
+            CONFLICT,
+            "change the view sources before deleting '{folder}'"
+        );
+    }
     // Remove the section first: while the folder exists, a removed NoAccess entry would lift its
     // denial. Without the section the entries grant nothing, as placement walks only existing
     // folders, and a new folder at the same path removes what a failed cleanup leaves.

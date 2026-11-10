@@ -105,7 +105,7 @@ pub(crate) async fn running_migrations(
     view: Option<String>,
     audit: Access,
 ) -> Result<Vec<RunningMigration>, Error> {
-    let view = views::get_optional_view(view.as_deref())?;
+    let view = views::get_optional_view(view.as_deref(), audit.placement()?)?;
     let filters = TaskFilters {
         start: 0,
         limit: 0,
