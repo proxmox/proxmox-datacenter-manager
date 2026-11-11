@@ -69,7 +69,7 @@ async fn source_folder_bounds_view_matching() -> Result<(), Error> {
                 &path,
                 format!("view: ops\n    source-folder {source}\n    {include}\n"),
             )?;
-            let view = server::views::get_view("ops", &placement)?;
+            let view = server::views::get_view(app, "ops", &placement)?;
             let guest = serde_json::from_value(
                 json!({"type":"pve-qemu", "id":"remote/site/guest/100", "vmid":100, "node":"pve", "name":"vm", "tags":["production"], "status":"running", "disk":0, "maxdisk":0,"maxcpu":1.0,"cpu":0.0,"mem":0,"maxmem":0,"pool":"","template":false,"uptime":0}),
             )?;

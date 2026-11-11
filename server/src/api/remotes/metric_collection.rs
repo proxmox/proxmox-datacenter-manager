@@ -1,12 +1,11 @@
-use anyhow::{Context, Error};
+use anyhow::Error;
 
-use crate::acl::PlacementPermissions;
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::{
-    Authid, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteMetricCollectionStatus,
+    PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteMetricCollectionStatus,
     remotes::REMOTE_ID_SCHEMA,
 };
 
@@ -87,16 +86,11 @@ pub async fn trigger_metric_collection(
 /// Read metric collection status.
 fn get_metric_collection_status(
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteMetricCollectionStatus>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
-
-    let mut status = metric_collection::remote_metric_collection_status()?;
-    status.retain(|status| {
-        user_info.lookup_privs(&auth_id, &["resource", &status.remote]) & PRIV_RESOURCE_AUDIT != 0
-    });
-    Ok(status)
+    let access = Access::new(rpcenv, &app)?;
+    let remotes = super::RemoteIterator::from_placement(access.placement()?)?
+        .any_privs(&access, PRIV_RESOURCE_AUDIT)
+        .into_names();
+    metric_collection::remote_metric_collection_status(remotes)
 }

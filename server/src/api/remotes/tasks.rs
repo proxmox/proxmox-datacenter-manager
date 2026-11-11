@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::{Error, format_err};
 
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::{
     NODE_SCHEMA, PRIV_RESOURCE_MODIFY, REMOTE_TASK_VMID_SCHEMA, RemoteUpid, RunningMigration,
     TaskCount, TaskFilters, TaskListItem, TaskStateType, TaskStatistics, UPID, VIEW_ID_SCHEMA,
@@ -14,7 +15,7 @@ use proxmox_router::{
 use proxmox_schema::{api, param_bail};
 use proxmox_sortable_macro::sortable;
 
-use crate::acl::Access;
+use crate::acl::{Access, ReadScope};
 use crate::connection::ensure_remote_enabled;
 use crate::context::PdmApplication;
 use crate::remote_tasks::{self, TaskScope};
@@ -62,6 +63,10 @@ const SUBDIRS: SubdirMap = &sorted!([
                 schema: NODE_SCHEMA,
                 optional: true,
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
             vmid: {
                 schema: REMOTE_TASK_VMID_SCHEMA,
                 optional: true,
@@ -86,12 +91,14 @@ const SUBDIRS: SubdirMap = &sorted!([
 /// With `node`, only the tasks that ran on a node with this name are listed. With `vmid` and a
 /// remote, only the tasks of the guest with this ID are listed, that is, the Proxmox VE tasks with
 /// the guest ID as their ID, like the task history of a guest in Proxmox VE.
+#[allow(clippy::too_many_arguments)]
 async fn list_tasks(
     filters: TaskFilters,
     remote: Option<String>,
     node: Option<String>,
     vmid: Option<u32>,
     view: Option<String>,
+    folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<TaskListItem>, Error> {
@@ -102,21 +109,8 @@ async fn list_tasks(
         );
     }
 
-    let audit = task_audit(rpcenv, &app, view.as_deref())?;
-    let scope = TaskScope { node, vmid };
-    remote_tasks::get_tasks(filters, remote, scope, audit, view).await
-}
-
-fn task_audit(
-    rpcenv: &dyn RpcEnvironment,
-    app: &PdmApplication,
-    view: Option<&str>,
-) -> Result<Access, Error> {
-    let access = Access::new(rpcenv, app)?;
-    if let Some(view) = view {
-        access.check_audit(&["view", view])?;
-    }
-    Ok(access)
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), folder.as_deref())?;
+    remote_tasks::get_tasks(filters, remote, TaskScope { node, vmid }, scope).await
 }
 
 #[api(
@@ -149,8 +143,8 @@ async fn list_running_migrations(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RunningMigration>, Error> {
-    let audit = task_audit(rpcenv, &app, view.as_deref())?;
-    remote_tasks::migrations::running_migrations(view, audit).await
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), None)?;
+    remote_tasks::migrations::running_migrations(scope).await
 }
 
 #[api(
@@ -172,6 +166,10 @@ async fn list_running_migrations(
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
         },
     },
     returns: { type: TaskStatistics }
@@ -181,11 +179,12 @@ async fn task_statistics(
     filters: TaskFilters,
     remote: Option<String>,
     view: Option<String>,
+    folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<TaskStatistics, Error> {
-    let audit = task_audit(rpcenv, &app, view.as_deref())?;
-    let tasks = remote_tasks::get_tasks(filters, remote, TaskScope::default(), audit, view).await?;
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), folder.as_deref())?;
+    let tasks = remote_tasks::get_tasks(filters, remote, TaskScope::default(), scope).await?;
 
     let mut by_type: HashMap<String, TaskCount> = HashMap::new();
     let mut by_remote: HashMap<String, TaskCount> = HashMap::new();

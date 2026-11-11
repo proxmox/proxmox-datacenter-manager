@@ -13,6 +13,7 @@ use pbs_api_types::{
     DataStoreMountStatus, DataStoreStatusListItem, DatastoreBackendConfig, DatastoreBackendType,
     NodeStatus,
 };
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::resource::{
     AsResourceView, FailedRemote, NetworkFabricResource, NetworkZoneResource,
@@ -37,12 +38,12 @@ use proxmox_subscription::SubscriptionStatus;
 use pve_api_types::{ClusterResource, ClusterResourceNetworkType, ClusterResourceType};
 use serde::{Deserialize, Serialize};
 
-use crate::acl::Access;
+use crate::acl::ReadScope;
 use crate::api::remotes::RemoteIterator;
 use crate::api_cache::ApiCache;
 use crate::context::PdmApplication;
 use crate::metric_collection::top_entities;
-use crate::{api_cache, connection, remote_error, views};
+use crate::{api_cache, connection, remote_error};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -146,27 +147,27 @@ pub(crate) struct RemoteWithResources {
 }
 
 impl RemoteWithResources {
-    /// Limit the resources to those in the view and matching the search.
+    /// Limit the resources to those in the scope and matching the search.
     ///
-    /// Returns false if the remote is not part of the view: none of its resources are in it, and it
-    /// is not a failed remote that the view explicitly includes.
+    /// Returns false if the remote is not part of the result: the scope shows neither the remote
+    /// itself nor any of its resources that match the search.
     fn filter_resources(
         &mut self,
-        view: Option<&views::View>,
+        scope: Option<&ReadScope>,
         resource_type: Option<ResourceType>,
         search: &Search,
         remotes_only: bool,
     ) -> bool {
-        // a remote is part of a view through its resources, so check this before dropping them
-        if let Some(view) = view {
+        let mut shown = true;
+        if let Some(scope) = scope {
             self.resources
-                .retain(|resource| view.resource_matches(&self.remote_name, resource));
-
-            if self.resources.is_empty()
-                && !(self.error.is_some() && view.is_remote_explicitly_included(&self.remote_name))
-            {
-                return false;
-            }
+                .retain(|r| scope.includes_resource(&self.remote_name, r));
+            // a remote is part of a view through its resources, so check this before dropping them
+            shown = scope.shows_remote(
+                &self.remote_name,
+                !self.resources.is_empty(),
+                self.error.is_some(),
+            );
         }
 
         if remotes_only {
@@ -185,7 +186,7 @@ impl RemoteWithResources {
             });
         }
 
-        true
+        shown || !self.resources.is_empty()
     }
 }
 
@@ -197,13 +198,6 @@ impl From<RemoteWithResources> for RemoteResources {
             error: val.error,
         }
     }
-}
-
-fn get_checked_view(access: &Access, view: Option<&str>) -> Result<Option<views::View>, Error> {
-    if let Some(view) = view {
-        access.check_audit(&["view", view])?;
-    }
-    views::get_optional_view(view, access.placement()?)
 }
 
 #[api(
@@ -232,8 +226,12 @@ fn get_checked_view(access: &Access, view: Option<&str>) -> Result<Option<views:
                     those of `type`, `network-type`, `status`, `lock` and `ha` as a prefix, both \
                     ignoring case. Terms prefixed with `+` must all match. If there are terms \
                     without the prefix, at least one of them must match too. A `view:<id>` term \
-                    limits the results to that view like the `view` parameter; only one view \
-                    can be selected.",
+                    selects a view like the `view` parameter. A `folder:<path>` term selects a \
+                    subtree like the `folder` parameter. Only one scope can be selected.",
+                optional: true,
+            },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
                 optional: true,
             },
             "resource-type": {
@@ -260,14 +258,18 @@ pub async fn get_resources(
     resource_type: Option<ResourceType>,
     search: Option<String>,
     view: Option<String>,
+    folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteResources>, Error> {
     let remotes_with_resources = get_resources_impl(
+        &app,
         max_age,
         search,
         resource_type,
         view.as_deref(),
-        Some(rpcenv),
+        folder.as_deref(),
+        rpcenv,
     )
     .await?;
     let resources = remotes_with_resources.into_iter().map(Into::into).collect();
@@ -303,14 +305,17 @@ fn is_remotes_only(filters: &Search) -> bool {
     is_required || (optional_matches > 0 && optional_matches == optional_terms)
 }
 
-/// Remove the `view:` terms from the search and return the view to limit the results to.
-fn take_view_from_search(view: Option<&str>, search: &mut Search) -> Result<Option<String>, Error> {
-    let mut selected = view.map(String::from);
+fn take_scope_from_search(
+    category: &str,
+    parameter: Option<&str>,
+    search: &mut Search,
+) -> Result<Option<String>, Error> {
+    let mut selected = parameter.map(String::from);
 
-    for term in search.take_category("view") {
+    for term in search.take_category(category) {
         match &selected {
             Some(view) if *view != term.value => {
-                http_bail!(BAD_REQUEST, "cannot filter by more than one view");
+                http_bail!(BAD_REQUEST, "cannot filter by more than one {category}");
             }
             Some(_) => (),
             None => selected = Some(term.value),
@@ -320,62 +325,49 @@ fn take_view_from_search(view: Option<&str>, search: &mut Search) -> Result<Opti
     Ok(selected)
 }
 
-// called from resource_cache where no RPCEnvironment is initialized..
-pub(crate) async fn get_resources_impl(
+async fn get_resources_impl(
+    app: &PdmApplication,
     max_age: u64,
     search: Option<String>,
     resource_type: Option<ResourceType>,
     view: Option<&str>,
-    rpcenv: Option<&mut dyn RpcEnvironment>,
+    folder: Option<&str>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<RemoteWithResources>, Error> {
     let mut filters = search.map(Search::from).unwrap_or_default();
-    // a view from the search must pass the same permission check as the view parameter
-    let view = take_view_from_search(view, &mut filters)?;
-    let view = view.as_deref();
+    let view = take_scope_from_search("view", view, &mut filters)?;
+    let folder = take_scope_from_search("folder", folder, &mut filters)?;
+    let scope = ReadScope::resolve(rpcenv, app, view.as_deref(), folder.as_deref())?;
+    scope.require_inventory()?;
+    let placement = scope.access().placement()?;
+    collect_resources(max_age, filters, resource_type, placement, Some(&scope)).await
+}
 
-    let app = crate::context::pdm_application();
-    let caller = rpcenv
-        .as_deref()
-        .map(|env| Access::new(env, &app))
-        .transpose()?;
-    let cached;
-    let placement = match &caller {
-        Some(access) => access.placement()?,
-        None => {
-            cached = app.placement()?;
-            &*cached
-        }
-    };
-    let mut audit = caller.clone();
-    if let Some(access) = &audit {
-        if let Some(view) = view {
-            access.check_audit(&["view", view])?;
-            audit = None; // The view is a separate grant.
-        } else if !access.may_audit_below(&["resource"])? {
-            http_bail!(FORBIDDEN, "user has no access to resources");
-        }
-    }
+pub(crate) async fn refresh_inventory_cache(max_age: u64) -> Result<(), Error> {
+    let placement = crate::context::pdm_application().placement()?;
+    collect_resources(max_age, Search::default(), None, &placement, None).await?;
+    Ok(())
+}
 
+async fn collect_resources(
+    max_age: u64,
+    filters: Search,
+    resource_type: Option<ResourceType>,
+    placement: &crate::context::PlacementIndex,
+    scope: Option<&ReadScope>,
+) -> Result<Vec<RemoteWithResources>, Error> {
     let mut join_handles = Vec::new();
-
-    let view = views::get_optional_view(view, &placement)?;
 
     let remotes_only = is_remotes_only(&filters);
 
     for (remote_name, remote) in RemoteIterator::from_placement(placement)? {
-        if view
-            .as_ref()
-            .is_some_and(|v| v.can_skip_remote(&remote_name))
-        {
-            continue;
-        }
-        let remote_visible = audit
-            .as_ref()
-            .is_none_or(|a| a.may_audit(&["resource", &remote_name]));
-        if let Some(access) = &audit {
-            if !remote_visible
-                && (remotes_only || !access.may_audit_below(&["resource", &remote_name])?)
-            {
+        if let Some(scope) = scope {
+            let queried = if remotes_only {
+                scope.queries_remote(&remote_name)
+            } else {
+                scope.queries_rows(&remote_name)?
+            };
+            if !queried {
                 continue;
             }
         }
@@ -391,10 +383,9 @@ pub(crate) async fn get_resources_impl(
             continue;
         }
         let filter = filters.clone();
-        let view = view.clone();
-        let audit = audit.clone();
+        let scope = scope.cloned();
         let handle = tokio::spawn(async move {
-            let (mut resources, error) = match get_resources_for_remote(&remote, max_age).await {
+            let (resources, error) = match get_resources_for_remote(&remote, max_age).await {
                 Ok(resources) => (resources, None),
                 Err(error) => {
                     tracing::debug!("failed to get resources from remote - {error}");
@@ -402,23 +393,14 @@ pub(crate) async fn get_resources_impl(
                 }
             };
 
-            if let Some(access) = audit {
-                resources.retain(|r| access.may_audit_resource(&remote_name, r));
-            }
             let mut remote_with_resources = RemoteWithResources {
                 remote_name,
                 remote,
                 resources,
                 error,
             };
-            let included = remote_with_resources.filter_resources(
-                view.as_ref(),
-                resource_type,
-                &filter,
-                remotes_only,
-            );
-            // A child grant does not include the remote itself or its fetch error.
-            (included && (remote_visible || !remote_with_resources.resources.is_empty()))
+            remote_with_resources
+                .filter_resources(scope.as_ref(), resource_type, &filter, remotes_only)
                 .then_some(remote_with_resources)
         });
 
@@ -468,6 +450,10 @@ pub(crate) async fn get_resources_impl(
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
         }
     },
     returns: { type: ResourcesStatus },
@@ -476,10 +462,20 @@ pub(crate) async fn get_resources_impl(
 pub async fn get_status(
     max_age: u64,
     view: Option<String>,
+    folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<ResourcesStatus, Error> {
-    let remotes_with_resources =
-        get_resources_impl(max_age, None, None, view.as_deref(), Some(rpcenv)).await?;
+    let remotes_with_resources = get_resources_impl(
+        &app,
+        max_age,
+        None,
+        None,
+        view.as_deref(),
+        folder.as_deref(),
+        rpcenv,
+    )
+    .await?;
     let mut counts = ResourcesStatus::default();
     let mut pve_cpu_allocated = 0.0;
     for remote_with_resources in remotes_with_resources {
@@ -691,35 +687,24 @@ pub async fn get_subscription_status(
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteSubscriptions>, Error> {
     let mut futures = Vec::new();
-    let access = Access::new(rpcenv, &app)?;
-    let remotes = RemoteIterator::from_placement(access.placement()?)?;
-    let view = get_checked_view(&access, view.as_deref())?;
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), None)?;
+    let remotes = RemoteIterator::from_placement(scope.access().placement()?)?;
 
     for (remote_name, remote) in remotes {
-        // a view grants access to its resources, but not to the keys of their remotes
-        let show_keys = access.may_audit(&["resource", &remote_name]);
-        if let Some(view) = &view {
-            if view.can_skip_remote(&remote_name) {
-                continue;
-            }
-        } else if !show_keys {
+        if !scope.queries_remote(&remote_name) {
             continue;
         }
+        // a view grants access to its resources, but not to the keys of their remotes
+        let show_keys = scope.access().may_audit(&["resource", &remote_name]);
 
-        let view = view.clone();
+        let scope = scope.clone();
         let app_clone = app.clone();
 
         let future = async move {
             let (node_status, error) =
                 match get_subscription_info_for_remote(&app_clone, &remote, max_age).await {
                     Ok(mut node_status) => {
-                        node_status.retain(|node, _| {
-                            if let Some(view) = &view {
-                                view.is_node_included(&remote.id, node)
-                            } else {
-                                true
-                            }
-                        });
+                        node_status.retain(|node, _| scope.lists_node(&remote.id, node));
                         if !show_keys {
                             for info in node_status.values_mut().flatten() {
                                 info.key = None;
@@ -730,12 +715,10 @@ pub async fn get_subscription_status(
                     Err(error) => (None, Some(remote_error::describe_error(&error))),
                 };
 
-            if let Some(view) = view {
-                if error.is_some() && !view.is_remote_explicitly_included(&remote.id) {
-                    // Don't leak the existence of failed remotes unless they were explicitly
-                    // pulled in by a `include remote:<id>` rule.
-                    return None;
-                }
+            if error.is_some() && !scope.keeps_failed_remote(&remote.id) {
+                // Don't leak the existence of failed remotes unless they were explicitly
+                // pulled in by a `include remote:<id>` rule.
+                return None;
             }
 
             let state = if let Some(node_status) = &node_status {
@@ -802,36 +785,13 @@ fn get_top_entities(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<TopEntities, Error> {
-    let access = Access::new(rpcenv, &app)?;
-    if let Some(view) = &view {
-        access.check_audit(&["view", view])?;
-    } else if !access.may_audit_below(&["resource"])? {
-        http_bail!(FORBIDDEN, "user has no access to resources");
-    }
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), None)?;
+    scope.require_inventory()?;
 
-    let view = views::get_optional_view(view.as_deref(), access.placement()?)?;
-
-    let remotes_config = access.remotes()?;
-
-    let check_remote_privs = |remote_name: &str| {
-        if let Some(view) = &view {
-            // if `include-remote` or `exclude-remote` are used we can limit the
-            // number of remotes to check.
-            !view.can_skip_remote(remote_name)
-        } else {
-            access
-                .may_audit_below(&["resource", remote_name])
-                .unwrap_or(false)
-        }
-    };
-
-    let is_resource_included = |remote: &str, resource: &Resource| {
-        if let Some(view) = &view {
-            view.resource_matches(remote, resource)
-        } else {
-            access.may_audit_resource(remote, resource)
-        }
-    };
+    let remotes_config = scope.access().remotes()?;
+    let check_remote_privs = |remote_name: &str| scope.queries_rows(remote_name).unwrap_or(false);
+    let is_resource_included =
+        |remote: &str, resource: &Resource| scope.includes_resource(remote, resource);
 
     let timeframe = timeframe.unwrap_or(RrdTimeframe::Day);
     let res = top_entities::calculate_top(
@@ -1615,40 +1575,33 @@ async fn get_location_info(
     #[state] app: PdmApplication,
 ) -> Result<HashMap<String, CachedLocationInfo>, Error> {
     let mut futures = Vec::new();
-    let access = Access::new(rpcenv, &app)?;
-    let remotes = RemoteIterator::from_placement(access.placement()?)?;
-    let view = get_checked_view(&access, view.as_deref())?;
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), None)?;
+    let remotes = RemoteIterator::from_placement(scope.access().placement()?)?;
 
     for (remote_name, remote) in remotes {
-        if let Some(view) = &view {
-            if view.can_skip_remote(&remote_name) {
-                continue;
-            }
-        } else if !access.may_audit(&["resource", &remote_name]) {
+        if !scope.queries_remote(&remote_name) {
             continue;
         }
 
-        let view = view.clone();
+        let scope = scope.clone();
         let future = async move {
             match crate::location_cache::get_location_info_for_remote(&remote, max_age).await {
-                Ok(Some(info)) => match &view {
-                    Some(view) => {
-                        // any age will do to tell where the resources are
-                        let resources = match get_cached_resources(&remote_name, i64::MAX as u64)
+                Ok(Some(info)) if scope.lists_remote(&remote_name) => Some((remote_name, info)),
+                Ok(Some(info)) => {
+                    // any age will do to tell where the resources are
+                    let resources = match get_cached_resources(&remote_name, i64::MAX as u64)
+                        .await
+                        .ok()
+                        .flatten()
+                    {
+                        Some(cached) => cached.resources,
+                        None => get_resources_for_remote(&remote, i64::MAX as u64)
                             .await
-                            .ok()
-                            .flatten()
-                        {
-                            Some(cached) => cached.resources,
-                            None => get_resources_for_remote(&remote, i64::MAX as u64)
-                                .await
-                                .unwrap_or_default(),
-                        };
-                        filter_location_info(view, &remote_name, info, &resources)
-                            .map(|info| (remote_name, info))
-                    }
-                    None => Some((remote_name, info)),
-                },
+                            .unwrap_or_default(),
+                    };
+                    filter_location_info(&scope, &remote_name, info, &resources)
+                        .map(|info| (remote_name, info))
+                }
                 Ok(None) => None,
                 Err(err) => {
                     log::debug!("error on getting location data from cache: {err}");
@@ -1668,7 +1621,7 @@ async fn get_location_info(
 /// guests shows where they run. Resources of Proxmox Backup Server have no node, so one of them
 /// keeps the locations of its remote.
 fn filter_location_info(
-    view: &views::View,
+    scope: &ReadScope,
     remote: &str,
     mut info: CachedLocationInfo,
     resources: &[Resource],
@@ -1677,7 +1630,7 @@ fn filter_location_info(
     let mut without_node = false;
     for resource in resources
         .iter()
-        .filter(|r| view.resource_matches(remote, r))
+        .filter(|r| scope.includes_resource(remote, r))
     {
         match resource.as_resource_view().node() {
             Some(node) => {
@@ -1687,7 +1640,7 @@ fn filter_location_info(
         }
     }
     info.node_locations.retain(|node, _| {
-        without_node || nodes.contains(node.as_str()) || view.is_node_included(remote, node)
+        without_node || nodes.contains(node.as_str()) || scope.lists_node(remote, node)
     });
     (!info.node_locations.is_empty()).then_some(info)
 }
@@ -1698,10 +1651,11 @@ mod tests {
 
     use serde_json::json;
 
+    use crate::acl::ReadScope;
     use crate::api::resources::{
         RemoteWithResources, is_remotes_only, map_node_subscription_list_to_state,
         map_pbs_datastore_status, map_pve_lxc, map_pve_qemu, resource_matches_search_term,
-        take_view_from_search,
+        take_scope_from_search,
     };
     use crate::views::View;
     use pdm_api_types::Authid;
@@ -1966,7 +1920,7 @@ mod tests {
     fn view_from_search() {
         let take_view = |view, search: &str| {
             let mut search = Search::from(search);
-            take_view_from_search(view, &mut search).map(|view| (view, search.to_string()))
+            take_scope_from_search("view", view, &mut search).map(|view| (view, search.to_string()))
         };
 
         let cases = [
@@ -2057,7 +2011,7 @@ view: test
         )
         .unwrap();
         let ViewConfigEntry::View(config) = config.get("test").unwrap();
-        let view = View::new(config.clone());
+        let scope = ReadScope::of_view(View::new(config.clone()));
 
         let make_remote = |name: &str, failed: bool| {
             let storages: &[&str] = if failed { &[] } else { &["local", "other"] };
@@ -2105,7 +2059,7 @@ view: test
             let search = Search::from(search);
             let remotes_only = is_remotes_only(&search);
 
-            let in_view = remote.filter_resources(Some(&view), None, &search, remotes_only);
+            let in_view = remote.filter_resources(Some(&scope), None, &search, remotes_only);
             let names: Vec<&str> = remote.resources.iter().map(Resource::name).collect();
             assert_eq!(
                 in_view.then_some(names),
@@ -2128,7 +2082,7 @@ view: test
         )
         .unwrap();
         let ViewConfigEntry::View(config) = config.get("test").unwrap();
-        let view = View::new(config.clone());
+        let scope = ReadScope::of_view(View::new(config.clone()));
 
         let loc = |latitude| Location {
             name: None,
@@ -2142,12 +2096,12 @@ view: test
             ]),
         };
 
-        let filtered = super::filter_location_info(&view, "a", info.clone(), &[]).unwrap();
+        let filtered = super::filter_location_info(&scope, "a", info.clone(), &[]).unwrap();
         assert_eq!(filtered.node_locations.len(), 1);
         assert!(filtered.node_locations.contains_key("n1"));
         assert!(!filtered.node_locations.contains_key("n2"));
 
-        assert!(super::filter_location_info(&view, "other", info.clone(), &[]).is_none());
+        assert!(super::filter_location_info(&scope, "other", info.clone(), &[]).is_none());
 
         // a view without nodes keeps the nodes its resources are on
         let config = ViewConfigEntry::parse_section_config(
@@ -2159,7 +2113,7 @@ view: storages
         )
         .unwrap();
         let ViewConfigEntry::View(config) = config.get("storages").unwrap();
-        let view = View::new(config.clone());
+        let scope = ReadScope::of_view(View::new(config.clone()));
         let resources = [Resource::PveStorage(PveStorageResource {
             disk: 1,
             maxdisk: 2,
@@ -2170,11 +2124,11 @@ view: storages
             shared: false,
         })];
 
-        let filtered = super::filter_location_info(&view, "a", info.clone(), &resources).unwrap();
+        let filtered = super::filter_location_info(&scope, "a", info.clone(), &resources).unwrap();
         assert_eq!(filtered.node_locations.len(), 1);
         assert!(filtered.node_locations.contains_key("n2"));
 
-        assert!(super::filter_location_info(&view, "a", info, &[]).is_none());
+        assert!(super::filter_location_info(&scope, "a", info, &[]).is_none());
     }
 
     #[tokio::test]

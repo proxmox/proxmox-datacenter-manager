@@ -2,9 +2,9 @@
 
 use std::future::Future;
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 
-use crate::acl::PlacementPermissions;
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::{
     APTRepositoriesResult, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, RemoteUpid, UPID,
@@ -19,17 +19,13 @@ use proxmox_apt_api_types::{APTGetChangelogOptions, APTUpdateInfo};
 use proxmox_apt_history::{HistoryEntry, HistoryListOptions, TermLogFormat, TransactionChangelog};
 use proxmox_deb_changelog::ChangelogEntry;
 use proxmox_rest_server::WorkerTask;
-use proxmox_router::{
-    Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
-};
+use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
-use crate::views::{self, View};
-use crate::{connection, remote_updates};
-
-use crate::acl::Access;
+use crate::acl::{Access, ReadScope};
 use crate::context::PdmApplication;
+use crate::{connection, remote_updates};
 
 use super::{get_remote, get_remote_for_node, remotes_to_refresh};
 
@@ -53,6 +49,10 @@ const SUBDIRS: SubdirMap = &sorted!([
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
             "include-kernel": {
                 description: "Include the cached kernel comparison for nodes with direct remote and node system audit access.",
                 type: bool,
@@ -71,46 +71,23 @@ const SUBDIRS: SubdirMap = &sorted!([
 /// Return available update summary for managed remote nodes.
 pub async fn update_summary(
     view: Option<String>,
+    folder: Option<String>,
     include_kernel: bool,
     rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
 ) -> Result<UpdateSummary, Error> {
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = PlacementPermissions::new(&crate::context::pdm_application())?;
-
-    if let Some(view) = &view {
-        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
-    } else if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
-        http_bail!(FORBIDDEN, "user has no access to resources");
-    }
-
-    let view = views::get_optional_view(view.as_deref(), user_info.placement()?)?;
-
-    let mut update_summary = remote_updates::get_available_updates_summary().await?;
-
-    match view {
-        // like for resources, a view grants access to its nodes
-        Some(view) => limit_summary_to_view(&mut update_summary, &view),
-        None => update_summary.remotes.retain(|remote_name, _| {
-            user_info
-                .check_privs(
-                    &auth_id,
-                    &["resource", remote_name],
-                    PRIV_RESOURCE_AUDIT,
-                    false,
-                )
-                .is_ok()
-        }),
-    }
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), folder.as_deref())?;
+    scope.require_inventory()?;
+    let mut update_summary =
+        remote_updates::get_available_updates_summary(scope.access().remotes()?).await?;
+    limit_summary_to_scope(&mut update_summary, &scope);
 
     if include_kernel {
         for (remote, summary) in update_summary.remotes.iter_mut() {
             include_kernels(
                 remote,
                 summary,
-                |path| user_info.lookup_privs(&auth_id, path) & PRIV_RESOURCE_AUDIT != 0,
+                |path| scope.access().may_audit(path),
                 remote_updates::get_package_versions_for_remote(remote),
             )
             .await;
@@ -153,20 +130,19 @@ async fn include_kernels(
     }
 }
 
-/// Keep only the nodes of the view in the summary.
+/// Keep only the remotes and nodes of the scope in the summary.
 ///
-/// Like for the subscription status, a remote whose update status could not be fetched is kept only
-/// if the view includes the remote as a whole.
-fn limit_summary_to_view(summary: &mut UpdateSummary, view: &View) {
+/// Like for the subscription status, a view grants access to its nodes, and a remote whose update
+/// status could not be fetched is kept only if the scope shows its errors.
+fn limit_summary_to_scope(summary: &mut UpdateSummary, scope: &ReadScope) {
     summary.remotes.retain(|remote, entry| {
-        entry
-            .nodes
-            .retain(|node, _| view.is_node_included(remote, node));
-        if entry.status == RemoteUpdateStatus::Success {
-            !entry.nodes.is_empty()
-        } else {
-            view.is_remote_explicitly_included(remote)
-        }
+        entry.nodes.retain(|node, _| scope.lists_node(remote, node));
+        scope.lists_remote(remote)
+            || if entry.status == RemoteUpdateStatus::Success {
+                !entry.nodes.is_empty()
+            } else {
+                scope.keeps_failed_remote(remote)
+            }
     });
 }
 
@@ -627,9 +603,10 @@ mod tests {
     use pdm_api_types::remotes::RemoteType;
     use pdm_api_types::views::ViewConfigEntry;
 
+    use crate::acl::ReadScope;
     use crate::views::View;
 
-    use super::limit_summary_to_view;
+    use super::limit_summary_to_scope;
 
     fn remote_summary(status: RemoteUpdateStatus, nodes: &[&str]) -> RemoteUpdateSummary {
         let mut summary = RemoteUpdateSummary {
@@ -703,7 +680,7 @@ view: test
         )
         .unwrap();
         let ViewConfigEntry::View(config) = config.get("test").unwrap();
-        let view = View::new(config.clone());
+        let scope = ReadScope::of_view(View::new(config.clone()));
 
         let mut summary = UpdateSummary::default();
         let remotes = [
@@ -721,7 +698,7 @@ view: test
                 .insert(name.to_string(), remote_summary(status, nodes));
         }
 
-        limit_summary_to_view(&mut summary, &view);
+        limit_summary_to_scope(&mut summary, &scope);
 
         let mut remaining: Vec<(&str, Vec<&str>)> = summary
             .remotes

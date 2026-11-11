@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Error, format_err};
 
-use crate::context::PlacementIndex;
+use crate::context::{PdmApplication, PlacementIndex};
 
 use pdm_api_types::{
     resource::{Resource, ResourceType},
@@ -17,8 +17,11 @@ mod tests;
 ///
 /// Returns an error if the view configuration file could not be read, or
 /// if the view with the provided ID does not exist.
-pub fn get_view(view_id: &str, placement: &PlacementIndex) -> Result<View, Error> {
-    let app = crate::context::pdm_application();
+pub fn get_view(
+    app: &PdmApplication,
+    view_id: &str,
+    placement: &PlacementIndex,
+) -> Result<View, Error> {
     let (config, _) = pdm_config::views::config(app.product_config())?;
 
     let entry = config
@@ -33,17 +36,6 @@ pub fn get_view(view_id: &str, placement: &PlacementIndex) -> Result<View, Error
         .map(|folder| Ok::<_, Error>(placement.members(folder)?.unwrap_or_default()))
         .transpose()?;
     Ok(View { config, source })
-}
-
-/// Get (optional) view with a given ID.
-///
-/// Returns an error if the view configuration file could not be read, or
-/// if the view with the provided ID does not exist.
-pub fn get_optional_view(
-    view_id: Option<&str>,
-    placement: &PlacementIndex,
-) -> Result<Option<View>, Error> {
-    view_id.map(|id| get_view(id, placement)).transpose()
 }
 
 /// View implementation.

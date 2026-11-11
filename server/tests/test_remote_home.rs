@@ -155,7 +155,7 @@ async fn remote_reads_hide_the_token_and_placement_from_non_admins() -> Result<(
     set_admin(false);
     let env = &mut common::rpcenv_as(MANAGER, app);
     for remote in [
-        list_remotes(env)?.pop().unwrap(),
+        list_remotes(None, env, app.clone())?.pop().unwrap(),
         remote_config("onboard".into(), env, app.clone())?,
     ] {
         assert!(remote.token.is_empty());

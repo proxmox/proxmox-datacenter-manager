@@ -16,8 +16,10 @@ use proxmox_section_config::typed::SectionConfigData;
 use crate::context::{PdmApplication, PlacementError, PlacementIndex};
 
 mod permissions;
+mod scope;
 pub(crate) use permissions::LockedPlacement;
 pub use permissions::PlacementPermissions;
+pub(crate) use scope::ReadScope;
 
 pub(crate) fn auth_id(rpcenv: &dyn RpcEnvironment) -> Result<Authid, Error> {
     rpcenv.get_auth_id().context("no authid available")?.parse()

@@ -20,9 +20,7 @@ pub fn start_task() {
 // FIXME: handle many remotes more intelligently?
 async fn resource_caching_task() -> Result<(), Error> {
     loop {
-        if let Err(err) =
-            crate::api::resources::get_resources_impl(METRIC_POLL_INTERVAL, None, None, None, None)
-                .await
+        if let Err(err) = crate::api::resources::refresh_inventory_cache(METRIC_POLL_INTERVAL).await
         {
             log::error!("could not update resource cache: {err}");
         }

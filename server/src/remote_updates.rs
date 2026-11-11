@@ -322,14 +322,14 @@ fn remote_apt_error(err: proxmox_client::Error, missing: &str) -> Error {
 }
 
 /// Get update summary for all managed remotes.
-pub async fn get_available_updates_summary() -> Result<UpdateSummary, Error> {
-    let (config, _digest) = pdm_config::remotes::config()?;
-
+pub async fn get_available_updates_summary(
+    config: &SectionConfigData<Remote>,
+) -> Result<UpdateSummary, Error> {
     let cache_content = get_cached_summary_or_default().await?;
 
     let mut summary = UpdateSummary::default();
 
-    for (remote_name, remote) in &config {
+    for (remote_name, remote) in config {
         if remote.is_disabled() {
             continue;
         }

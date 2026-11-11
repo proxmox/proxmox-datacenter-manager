@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Error;
 
-use crate::acl::Access;
+use crate::acl::{Access, ReadScope};
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
@@ -13,6 +13,7 @@ use pdm_api_types::firewall::{
     FirewallStatus, GuestFirewallStatus, GuestKind, NodeFirewallStatus, RemoteFirewallStatus,
     RuleStat,
 };
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, Remote};
 use pdm_api_types::{NODE_SCHEMA, VMID_SCHEMA};
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
@@ -263,6 +264,14 @@ async fn fetch_node_firewall_status(
 }
 
 #[api(
+    input: {
+        properties: {
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
+        },
+    },
     returns: {
         type: Array,
         description: "Get firewall status of remotes",
@@ -275,15 +284,15 @@ async fn fetch_node_firewall_status(
 )]
 /// Get firewall status of all PVE remotes.
 pub async fn pve_firewall_status(
+    folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteFirewallStatus>, Error> {
-    let access = Access::new(rpcenv, &app)?;
-
-    let pve_remotes: Vec<Remote> = RemoteIterator::from_placement(access.placement()?)?
+    let scope = ReadScope::resolve(rpcenv, &app, None, folder.as_deref())?;
+    let pve_remotes: Vec<Remote> = RemoteIterator::from_placement(scope.access().placement()?)?
         .remote_type(pdm_api_types::remotes::RemoteType::Pve)
         .into_remotes()
-        .filter(|remote| access.may_audit(&["resource", &remote.id]))
+        .filter(|remote| scope.lists_remote(&remote.id))
         .collect();
 
     if pve_remotes.is_empty() {
@@ -306,7 +315,7 @@ pub async fn pve_firewall_status(
     }
 
     let context = FirewallFetchContext {
-        access,
+        access: scope.access().clone(),
         guests: Arc::new(vec![]),
     };
 

@@ -73,8 +73,11 @@ async fn inventory_search_counts_and_rankings_use_the_guest_acl() {
         ("one@pdm", vec![102]),
     ] {
         let mut env = CliEnvironment::new();
+        let mut registry = proxmox_router::SharedStateRegistry::default();
+        registry.register(app.clone()).unwrap();
+        env.set_shared_state_registry(registry);
         env.set_auth_id(Some(user.into()));
-        let list = resources::get_resources(3600, None, None, None, &mut env)
+        let list = resources::get_resources(3600, None, None, None, None, &mut env, app.clone())
             .await
             .unwrap();
         let ids: Vec<_> = list[0]
@@ -83,11 +86,21 @@ async fn inventory_search_counts_and_rankings_use_the_guest_acl() {
             .map(|r| r.as_resource_view().vmid().unwrap())
             .collect();
         assert_eq!(ids, visible, "{user}");
-        let search = resources::get_resources(3600, None, Some("id:110".into()), None, &mut env)
+        let search = resources::get_resources(
+            3600,
+            None,
+            Some("id:110".into()),
+            None,
+            None,
+            &mut env,
+            app.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(!search.is_empty(), visible.contains(&110), "{user}");
+        let status = resources::get_status(3600, None, None, &mut env, app.clone())
             .await
             .unwrap();
-        assert_eq!(!search.is_empty(), visible.contains(&110), "{user}");
-        let status = resources::get_status(3600, None, &mut env).await.unwrap();
         assert_eq!(status.qemu.running as usize, visible.len(), "{user}");
 
         let method = resources::ROUTER

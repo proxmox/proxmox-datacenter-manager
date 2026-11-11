@@ -7,12 +7,13 @@ use anyhow::Error;
 use proxmox_router::{Permission, RpcEnvironment};
 use proxmox_schema::api;
 
+use pdm_api_types::RemoteMetricCollectionStatus;
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remote_updates::RemoteUpdateSummary;
 use pdm_api_types::remotes::{Remote, RemoteStatusSummary, UnreachableEndpoint};
 use pdm_api_types::resource::RemoteStatus;
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteMetricCollectionStatus};
 
-use crate::acl::Access;
+use crate::acl::ReadScope;
 use crate::context::PdmApplication;
 use crate::metric_collection;
 use crate::remote_cache::RemoteMappingCache;
@@ -23,6 +24,10 @@ use super::RemoteIterator;
 #[api(
     input: {
         properties: {
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
             "refresh-versions": {
                 type: Boolean,
                 description: "Refresh installed product versions in the cached update summary.",
@@ -49,18 +54,18 @@ use super::RemoteIterator;
 /// configured endpoint. Only a request for fresh versions contacts the remotes.
 pub async fn get_remote_status(
     refresh_versions: bool,
+    folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteStatusSummary>, Error> {
-    let access = Access::new(rpcenv, &app)?;
-
-    let remotes: Vec<Remote> = RemoteIterator::from_placement(access.placement()?)?
-        .any_privs(&access, PRIV_RESOURCE_AUDIT)
+    let scope = ReadScope::resolve(rpcenv, &app, None, folder.as_deref())?;
+    let remotes: Vec<Remote> = RemoteIterator::from_placement(scope.access().placement()?)?
         .into_remotes()
+        .filter(|remote| scope.lists_remote(&remote.id))
         .collect();
 
     let collection_states: HashMap<String, RemoteMetricCollectionStatus> =
-        metric_collection::remote_metric_collection_status()?
+        metric_collection::remote_metric_collection_status(remotes.iter().map(|r| r.id.as_str()))?
             .into_iter()
             .map(|state| (state.remote.clone(), state))
             .collect();
@@ -70,7 +75,7 @@ pub async fn get_remote_status(
         }
     }
     // The versions are the least important part, so do not fail the whole call without them.
-    let updates = remote_updates::get_available_updates_summary()
+    let updates = remote_updates::get_available_updates_summary(scope.access().remotes()?)
         .await
         .inspect_err(|err| log::error!("could not read the cached update summary - {err:#}"))
         .unwrap_or_default();

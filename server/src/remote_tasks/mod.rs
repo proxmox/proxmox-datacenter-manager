@@ -2,9 +2,7 @@ use std::sync::LazyLock;
 
 use anyhow::Error;
 
-use pdm_api_types::{
-    NativeUpid, RemoteUpid, TaskFilters, TaskListItem, TaskStateType, may_read_task,
-};
+use pdm_api_types::{NativeUpid, RemoteUpid, TaskFilters, TaskListItem, TaskStateType};
 use pve_api_types::PveUpid;
 
 pub mod migrations;
@@ -13,8 +11,7 @@ pub mod task_cache;
 
 use task_cache::{GetTasks, MigrationTarget, TaskCache, TaskCacheItem};
 
-use crate::acl::Access;
-use crate::views::{self, View};
+use crate::acl::ReadScope;
 
 /// Base directory for the remote task cache.
 pub fn cache_dir() -> std::path::PathBuf {
@@ -60,12 +57,10 @@ impl TaskScope {
 pub(crate) async fn get_tasks(
     filters: TaskFilters,
     remote_filter: Option<String>,
-    scope: TaskScope,
-    audit: Access,
-    view: Option<String>,
+    task_scope: TaskScope,
+    scope: ReadScope,
 ) -> Result<Vec<TaskListItem>, Error> {
-    let view = views::get_optional_view(view.as_deref(), audit.placement()?)?;
-    select_tasks(filters, remote_filter, scope, audit, view, |task, upid| {
+    select_tasks(filters, remote_filter, task_scope, scope, |task, upid| {
         let (node, pid, pstart, starttime, worker_type, worker_id, user) = match upid {
             NativeUpid::PveUpid(upid) => (
                 upid.node,
@@ -105,13 +100,12 @@ pub(crate) async fn get_tasks(
 async fn select_tasks<T: Send + 'static>(
     filters: TaskFilters,
     remote_filter: Option<String>,
-    scope: TaskScope,
-    audit: Access,
-    view: Option<View>,
+    task_scope: TaskScope,
+    scope: ReadScope,
     mut select: impl FnMut(TaskCacheItem, NativeUpid) -> Option<T> + Send + 'static,
 ) -> Result<Vec<T>, Error> {
     tokio::task::spawn_blocking(move || {
-        let (remotes, _) = pdm_config::remotes::config()?;
+        let remotes = scope.access().remotes()?;
         let cache = get_cache().read()?;
 
         let which = match filters.since {
@@ -131,6 +125,7 @@ async fn select_tasks<T: Send + 'static>(
                 remote_filter
                     .as_deref()
                     .is_none_or(|remote| remote == task.upid.remote())
+                    && scope.includes_remote(task.upid.remote())
                     && !remotes
                         .get(task.upid.remote())
                         .is_some_and(|remote| remote.is_disabled())
@@ -143,13 +138,10 @@ async fn select_tasks<T: Send + 'static>(
                         log::error!("could not parse UPID: {err:#}");
                     })
                     .ok()?;
-                let visible = match &view {
-                    Some(view) => view.is_node_included(task.upid.remote(), upid.inventory_node()),
-                    None => may_read_task(task.upid.remote(), task.upid.upid(), &upid, |path| {
-                        audit.may_audit(path)
-                    }),
-                };
-                if !visible || !scope.includes(&upid) || !matches_filters(&filters, &task, &upid) {
+                if !scope.includes_task(task.upid.remote(), task.upid.upid(), &upid)
+                    || !task_scope.includes(&upid)
+                    || !matches_filters(&filters, &task, &upid)
+                {
                     return None;
                 }
                 select(task, upid)

@@ -12,9 +12,8 @@ use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::{NativeUpid, RemoteUpid, RunningMigration, TaskFilters, guest_task_vmid};
 use pve_api_types::{PveUpid, TaskLogLine};
 
-use crate::acl::Access;
+use crate::acl::ReadScope;
 use crate::remote_cache::RemoteMappingCache;
-use crate::views;
 
 use super::task_cache::MigrationTarget;
 use super::{TaskScope, select_tasks};
@@ -101,11 +100,7 @@ impl Lookups {
 static LOOKUPS: LazyLock<Mutex<Lookups>> = LazyLock::new(Default::default);
 
 /// Return running guest migrations, with the destination only if it is visible too.
-pub(crate) async fn running_migrations(
-    view: Option<String>,
-    audit: Access,
-) -> Result<Vec<RunningMigration>, Error> {
-    let view = views::get_optional_view(view.as_deref(), audit.placement()?)?;
+pub(crate) async fn running_migrations(scope: ReadScope) -> Result<Vec<RunningMigration>, Error> {
     let filters = TaskFilters {
         start: 0,
         limit: 0,
@@ -117,13 +112,12 @@ pub(crate) async fn running_migrations(
         typefilter: None,
         statusfilter: None,
     };
-    let in_view = view.is_some();
+    let reads_logs = scope.reads_task_logs();
     let tasks = select_tasks(
         filters,
         None,
         TaskScope::default(),
-        audit.clone(),
-        view.clone(),
+        scope.clone(),
         move |task, upid| {
             let NativeUpid::PveUpid(upid) = upid else {
                 return None;
@@ -132,10 +126,10 @@ pub(crate) async fn running_migrations(
                 .into_iter()
                 .find(|(worker, _)| *worker == upid.worker_type)?;
             // Outside a view, only expose the guest ID if it was the object checked for this task.
-            let vmid = if in_view {
-                upid.worker_id.as_deref().and_then(parse_vmid)?
-            } else {
+            let vmid = if reads_logs {
                 guest_task_vmid(&upid)?
+            } else {
+                upid.worker_id.as_deref().and_then(parse_vmid)?
             };
             Some((
                 task.upid,
@@ -168,8 +162,7 @@ pub(crate) async fn running_migrations(
                     };
                     let (remotes, mapping) = config
                         .get_or_init(|| {
-                            let (remotes, _) = pdm_config::remotes::config().ok()?;
-                            Some((remotes, RemoteMappingCache::get()))
+                            Some((scope.access().remotes().ok()?, RemoteMappingCache::get()))
                         })
                         .as_ref()?;
                     if remotes.get(upid.remote()) != Some(&source) {
@@ -180,23 +173,10 @@ pub(crate) async fn running_migrations(
                         mapping,
                         upid.remote(),
                         &logged,
-                        // Outside a view the caller may read the task log itself.
-                        view.is_none(),
+                        reads_logs,
                     )
                 })
-                .filter(|target| {
-                    if let Some(view) = &view {
-                        target
-                            .node
-                            .as_deref()
-                            .is_some_and(|node| view.is_node_included(&target.remote, node))
-                    } else {
-                        audit.may_audit(&["resource", &target.remote])
-                            && target.node.as_deref().is_none_or(|node| {
-                                audit.may_audit(&["resource", &target.remote, "node", node])
-                            })
-                    }
-                });
+                .filter(|target| scope.includes_location(&target.remote, target.node.as_deref()));
             RunningMigration {
                 remote: upid.remote().to_string(),
                 node,

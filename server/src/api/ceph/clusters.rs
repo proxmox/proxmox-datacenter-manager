@@ -24,11 +24,10 @@ use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid, VIEW_ID_SC
 
 use pve_api_types::{CephFlagInfo, CephFs, CephMds, CephMgr, CephMon, CephPool, SetCephFlags};
 
-use crate::acl::Access;
+use crate::acl::{Access, ReadScope};
 use crate::ceph::dispatch::{self, CephMemberClient};
 use crate::ceph::{cache, registry};
 use crate::context::PdmApplication;
-use crate::views::{self, View};
 
 /// Default freshness window for the cluster status read when the caller does not pass `max-age`.
 const DEFAULT_STATUS_MAX_AGE: u64 = 30;
@@ -117,27 +116,21 @@ pub async fn list_clusters(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<CephClusterListEntry>, Error> {
-    let access = Access::new(rpcenv, &app)?;
-    if let Some(view) = &view {
-        access.check_audit(&["view", view])?;
-    }
-    let view = views::get_optional_view(view.as_deref(), access.placement()?)?;
+    let scope = ReadScope::resolve(rpcenv, &app, view.as_deref(), None)?;
+    let access = scope.access();
 
     let (mut config, _) = pdm_config::ceph::config()?;
     let remotes = access.remotes()?;
     config
         .members
         .retain(|_, member| !member_remote_disabled(member, remotes));
-    let accessible = registry::accessible_clusters(&access, &config, PRIV_RESOURCE_AUDIT);
+    let accessible = registry::accessible_clusters(access, &config, PRIV_RESOURCE_AUDIT);
 
     let mut out = Vec::with_capacity(accessible.len());
     for (cluster, members) in accessible {
         // Unlike for resources, a view grants no access here: access derives from the remotes,
         // and the state of a cluster also covers its members outside of the view.
-        if view
-            .as_ref()
-            .is_some_and(|view| !has_member_in_view(view, &members))
-        {
+        if view.is_some() && !has_member_in_view(&scope, &members) {
             continue;
         }
 
@@ -223,11 +216,11 @@ pub async fn list_clusters(
 }
 
 /// Whether a PVE member of the cluster is on a node of the view.
-fn has_member_in_view(view: &View, members: &[CephMember]) -> bool {
+fn has_member_in_view(scope: &ReadScope, members: &[CephMember]) -> bool {
     members
         .iter()
         .any(|member| match (member.kind, &member.remote, &member.node) {
-            (CephMemberKind::Pve, Some(remote), Some(node)) => view.is_node_included(remote, node),
+            (CephMemberKind::Pve, Some(remote), Some(node)) => scope.includes_node(remote, node),
             _ => false,
         })
 }
@@ -779,6 +772,7 @@ mod tests {
     use pdm_api_types::ceph::{CephMember, CephMemberKind};
     use pdm_api_types::views::ViewConfigEntry;
 
+    use crate::acl::ReadScope;
     use crate::views::View;
 
     use super::has_member_in_view;
@@ -809,7 +803,7 @@ view: test
         )
         .unwrap();
         let ViewConfigEntry::View(config) = config.get("test").unwrap();
-        let view = View::new(config.clone());
+        let scope = ReadScope::of_view(View::new(config.clone()));
 
         let pve = |remote, node| member(CephMemberKind::Pve, Some(remote), Some(node));
         let cases = [
@@ -824,7 +818,11 @@ view: test
             ),
         ];
         for (members, expected) in cases {
-            assert_eq!(has_member_in_view(&view, &members), expected, "{members:?}");
+            assert_eq!(
+                has_member_in_view(&scope, &members),
+                expected,
+                "{members:?}"
+            );
         }
     }
 }

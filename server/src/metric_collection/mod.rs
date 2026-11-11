@@ -213,16 +213,18 @@ async fn send_trigger(
 }
 
 /// Get each remote's metric collection status.
-pub fn remote_metric_collection_status() -> Result<Vec<RemoteMetricCollectionStatus>, Error> {
-    let (remotes, _) = pdm_config::remotes::config()?;
+pub fn remote_metric_collection_status(
+    remotes: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Result<Vec<RemoteMetricCollectionStatus>, Error> {
     let state = remote_collection_task::load_state()?;
 
     let mut result = Vec::new();
 
-    for remote in crate::api::remotes::RemoteIterator::from_config(remotes).into_names() {
-        if let Some(status) = state.get_status(&remote) {
+    for remote in remotes {
+        let remote = remote.as_ref();
+        if let Some(status) = state.get_status(remote) {
             result.push(RemoteMetricCollectionStatus {
-                remote,
+                remote: remote.to_owned(),
                 error: status.error.clone(),
                 last_collection: status.last_collection,
             })

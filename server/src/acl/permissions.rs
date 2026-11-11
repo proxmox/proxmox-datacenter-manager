@@ -67,6 +67,19 @@ impl PlacementPermissions {
         Err(PlacementError::Changing.into())
     }
 
+    /// No privileges and no placement, for evaluations that must not depend on either.
+    #[cfg(test)]
+    pub(crate) fn none() -> Arc<Self> {
+        let index = PlacementIndex::new(
+            Err(anyhow::format_err!("no remotes")),
+            Err(anyhow::format_err!("no folders")),
+        );
+        Arc::new(Self {
+            acl: Arc::new(AclTree::new()),
+            placement: Placement::Loaded(Box::new(index)),
+        })
+    }
+
     pub fn placement(&self) -> Result<&PlacementIndex, PlacementError> {
         match &self.placement {
             Placement::Cached(app, revision, index) => index

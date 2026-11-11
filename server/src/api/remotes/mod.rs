@@ -6,7 +6,7 @@ use std::future::Future;
 use anyhow::{Error, bail, format_err};
 use pdm_config::remotes::RemoteConfig;
 
-use crate::acl::{Access, LockedPlacement, auth_id};
+use crate::acl::{Access, LockedPlacement, ReadScope, auth_id};
 use crate::context::PdmApplication;
 use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{
@@ -21,6 +21,7 @@ use proxmox_sortable_macro::sortable;
 use proxmox_time::{epoch_i64, epoch_to_rfc2822};
 
 use pbs_api_types::{Tokenname, Userid};
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remotes::{
     CREATE_TOKEN_SCHEMA, DeletableRemoteProperty, REMOTE_ID_SCHEMA, Remote, RemoteType,
     RemoteUpdater, TlsProbeOutcome,
@@ -293,6 +294,14 @@ impl IntoIterator for RemoteIterator {
 }
 
 #[api(
+    input: {
+        properties: {
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
+        },
+    },
     access: {
         permission: &Permission::Anybody,
         description: "Only remotes on which the user has `Resource.Audit` are listed.",
@@ -306,15 +315,19 @@ impl IntoIterator for RemoteIterator {
     },
 )]
 /// List all the remotes this instance is managing.
-pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Error> {
-    let access = Access::new(rpcenv, &crate::context::pdm_application())?;
-    let (remotes, digest) = access.remote_config()?;
+pub fn list_remotes(
+    folder: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<Vec<Remote>, Error> {
+    let scope = ReadScope::resolve(rpcenv, &app, None, folder.as_deref())?;
+    let (remotes, digest) = scope.access().remote_config()?;
     rpcenv["digest"] = digest.to_hex().into();
 
     Ok(remotes
         .into_iter()
-        .filter(|(name, _)| access.may_audit(&["resource", name]))
-        .map(|(_, remote)| visible_config(remote, &access))
+        .filter(|(name, _)| scope.lists_remote(name))
+        .map(|(_, remote)| visible_config(remote, scope.access()))
         .collect())
 }
 
