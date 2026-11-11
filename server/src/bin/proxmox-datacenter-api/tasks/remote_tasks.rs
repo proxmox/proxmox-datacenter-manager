@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::Error;
 use nix::sys::stat::Mode;
 
-use server::remote_tasks::{REMOTE_TASKS_DIR, refresh_task};
+use server::remote_tasks::{cache_dir, refresh_task};
 use server::task_utils;
 
 /// Tick interval for the remote task fetching task.
@@ -15,7 +15,7 @@ pub fn start_task() -> Result<(), Error> {
     let dir_options =
         proxmox_product_config::default_create_options().perm(Mode::from_bits_truncate(0o0750));
 
-    proxmox_sys::fs::create_path(REMOTE_TASKS_DIR, None, Some(dir_options))?;
+    proxmox_sys::fs::create_path(cache_dir(), None, Some(dir_options))?;
 
     tokio::spawn(async move {
         let task_scheduler = std::pin::pin!(async {

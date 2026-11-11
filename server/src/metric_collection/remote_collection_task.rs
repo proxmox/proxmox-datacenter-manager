@@ -50,12 +50,6 @@ const NODE_DISCOVERY_INTERVAL: i64 = 10 * 60;
 /// persisted state (for example after a node is permanently removed from a cluster).
 const STALE_NODE_PRUNE_AGE: i64 = 24 * 60 * 60;
 
-/// Location of the metric collection state file.
-const METRIC_COLLECTION_STATE_FILE: &str = concat!(
-    pdm_buildcfg::PDM_STATE_DIR_M!(),
-    "/metric-collection-state.json"
-);
-
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 20;
 
 /// Minimum time between two collections from a remote.
@@ -733,13 +727,13 @@ pub(super) fn collection_interval() -> u64 {
 
 /// Load the metric collection state file.
 pub(super) fn load_state() -> Result<MetricCollectionState, Error> {
-    let api_uid = pdm_config::api_user()?.uid;
-    let api_gid = pdm_config::api_group()?.gid;
-
-    let file_options = CreateOptions::new().owner(api_uid).group(api_gid);
+    let app = crate::context::pdm_application();
+    let product = app.product_config();
+    let user = product.api_user();
+    let file_options = CreateOptions::new().owner(user.uid).group(user.gid);
 
     Ok(MetricCollectionState::new(
-        METRIC_COLLECTION_STATE_FILE.into(),
+        product.state_dir().join("metric-collection-state.json"),
         file_options,
     ))
 }

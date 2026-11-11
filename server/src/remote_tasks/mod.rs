@@ -17,7 +17,12 @@ use crate::acl::Access;
 use crate::views::{self, View};
 
 /// Base directory for the remote task cache.
-pub const REMOTE_TASKS_DIR: &str = concat!(pdm_buildcfg::PDM_CACHE_DIR_M!(), "/remote-tasks");
+pub fn cache_dir() -> std::path::PathBuf {
+    crate::context::pdm_application()
+        .product_config()
+        .cache_dir()
+        .join("remote-tasks")
+}
 
 /// Maximum size at which the journal will applied early when adding new tasks.
 const JOURNAL_MAX_SIZE: u64 = 5 * 1024 * 1024;
@@ -272,7 +277,7 @@ pub fn get_cache() -> &'static TaskCache {
         let file_options = proxmox_product_config::default_create_options();
 
         TaskCache::new(
-            REMOTE_TASKS_DIR,
+            cache_dir(),
             file_options,
             NUMBER_OF_UNCOMPRESSED_FILES,
             ROTATE_AFTER,
