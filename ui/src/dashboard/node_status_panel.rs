@@ -91,9 +91,12 @@ impl yew::Component for NodeStatusPanelComponent {
             }))
             .onkeydown(ctx.link().batch_callback({
                 let search_terms = search_terms.clone();
-                move |event: KeyboardEvent| match event.key().as_str() {
-                    "Enter" | " " => Some(Search::with_terms(search_terms.clone())),
-                    _ => None,
+                move |event: KeyboardEvent| {
+                    matches!(event.key().as_str(), "Enter" | " ").then(|| {
+                        // Space would scroll the dashboard as well
+                        event.prevent_default();
+                        Search::with_terms(search_terms.clone())
+                    })
                 }
             }))
             .with_child(icon.large_4x())

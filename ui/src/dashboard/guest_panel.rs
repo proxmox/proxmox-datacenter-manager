@@ -172,12 +172,13 @@ fn create_list_tile(
             .with_child(Fa::new("search"))
             // FIXME: replace with on_activate for `ListTile` when implemented
             .onclick(link.callback(move |_| create_guest_search_term(guest_type, status, template)))
-            .onkeydown(link.batch_callback(
-                move |event: KeyboardEvent| match event.key().as_str() {
-                    "Enter" | " " => Some(create_guest_search_term(guest_type, status, template)),
-                    _ => None,
-                },
-            )),
+            .onkeydown(link.batch_callback(move |event: KeyboardEvent| {
+                matches!(event.key().as_str(), "Enter" | " ").then(|| {
+                    // Space would scroll the dashboard as well
+                    event.prevent_default();
+                    create_guest_search_term(guest_type, status, template)
+                })
+            })),
     )
 }
 

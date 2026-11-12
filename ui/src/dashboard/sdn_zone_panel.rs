@@ -148,12 +148,13 @@ fn create_list_tile(
             )
             .with_child(Fa::new("search"))
             .onclick(link.callback(move |_| create_sdn_zone_search_term(status)))
-            .onkeydown(link.batch_callback(
-                move |event: KeyboardEvent| match event.key().as_str() {
-                    "Enter" | " " => Some(create_sdn_zone_search_term(status)),
-                    _ => None,
-                },
-            )),
+            .onkeydown(link.batch_callback(move |event: KeyboardEvent| {
+                matches!(event.key().as_str(), "Enter" | " ").then(|| {
+                    // Space would scroll the dashboard as well
+                    event.prevent_default();
+                    create_sdn_zone_search_term(status)
+                })
+            })),
     )
 }
 

@@ -142,12 +142,13 @@ fn create_list_tile(
             )
             .with_child(Fa::new("search"))
             .onclick(link.callback(move |_| create_pbs_datastores_status_search_term(search_term)))
-            .onkeydown(link.batch_callback(
-                move |event: KeyboardEvent| match event.key().as_str() {
-                    "Enter" | " " => Some(create_pbs_datastores_status_search_term(search_term)),
-                    _ => None,
-                },
-            )),
+            .onkeydown(link.batch_callback(move |event: KeyboardEvent| {
+                matches!(event.key().as_str(), "Enter" | " ").then(|| {
+                    // Space would scroll the dashboard as well
+                    event.prevent_default();
+                    create_pbs_datastores_status_search_term(search_term)
+                })
+            })),
     )
 }
 

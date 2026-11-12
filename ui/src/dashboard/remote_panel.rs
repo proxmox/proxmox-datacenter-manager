@@ -110,10 +110,11 @@ impl Component for PdmRemotePanel {
             .tabindex(if failure { 0 } else { -1 })
             .onclick(ctx.link().callback(move |_| create_search_term(failure)))
             .onkeydown(ctx.link().batch_callback(move |event: KeyboardEvent| {
-                match event.key().as_str() {
-                    "Enter" | " " => Some(create_search_term(failure)),
-                    _ => None,
-                }
+                matches!(event.key().as_str(), "Enter" | " ").then(|| {
+                    // Space would scroll the dashboard as well
+                    event.prevent_default();
+                    create_search_term(failure)
+                })
             }))
             .padding(4)
             .class(css::FlexFit)
