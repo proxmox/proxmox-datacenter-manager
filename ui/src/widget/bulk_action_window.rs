@@ -543,16 +543,27 @@ mod tests {
     }
 
     #[test]
-    fn filters_authorized_guests_and_maps_fields() {
+    fn power_actions_require_manage_and_migration_requires_migrate() {
         assert_eq!(
             required_privilege(BulkGuestAction::Start),
+            PRIV_RESOURCE_MANAGE
+        );
+        assert_eq!(
+            required_privilege(BulkGuestAction::Shutdown),
+            PRIV_RESOURCE_MANAGE
+        );
+        assert_eq!(
+            required_privilege(BulkGuestAction::Hibernate),
             PRIV_RESOURCE_MANAGE
         );
         assert_eq!(
             required_privilege(BulkGuestAction::Migrate),
             PRIV_RESOURCE_MIGRATE
         );
+    }
 
+    #[test]
+    fn authorized_guests_keep_their_fields_and_group_by_remote() {
         let guests = [
             qemu("b", "n1", 105, false),
             lxc("a", "n1", 100),
@@ -573,16 +584,21 @@ mod tests {
             guests_by_remote(&items),
             BTreeMap::from([("a".into(), vec![100, 103]), ("b".into(), vec![105])])
         );
+    }
+
+    #[test]
+    fn templates_count_only_for_migration() {
+        let guests = [qemu("b", "n1", 105, false), qemu("a", "n2", 103, true)];
         assert_eq!(
             eligible_guest_vmid(&guests[0], BulkGuestAction::Start),
             Some(105)
         );
         assert_eq!(
-            eligible_guest_vmid(&guests[2], BulkGuestAction::Start),
+            eligible_guest_vmid(&guests[1], BulkGuestAction::Start),
             None
         );
         assert_eq!(
-            eligible_guest_vmid(&guests[2], BulkGuestAction::Migrate),
+            eligible_guest_vmid(&guests[1], BulkGuestAction::Migrate),
             Some(103)
         );
         assert!(any_authorized_guest(
@@ -595,6 +611,10 @@ mod tests {
             BulkGuestAction::Start,
             |remote, vmid| { (remote, vmid) == ("c", 999) }
         ));
+    }
+
+    #[test]
+    fn a_node_is_not_an_eligible_guest() {
         let non_guest = [GuestEntry {
             remote: "a".into(),
             resource: Resource::PveNode(pdm_api_types::resource::PveNodeResource {
@@ -621,6 +641,20 @@ mod tests {
             |_, _| true
         ));
 
+        assert_eq!(
+            bulk_action_disabled_reason_with(
+                &non_guest,
+                BulkGuestAction::Start,
+                None,
+                |_, _, _| true
+            )
+            .as_deref(),
+            Some("No guests available")
+        );
+    }
+
+    #[test]
+    fn templates_without_a_power_action_are_not_reported_as_missing_a_privilege() {
         let templates_only = [qemu("a", "n1", 900, true)];
         assert_eq!(
             bulk_action_disabled_reason_with(
@@ -652,17 +686,11 @@ mod tests {
             .as_deref(),
             Some("Requires the Resource.Migrate privilege")
         );
+    }
 
-        assert_eq!(
-            bulk_action_disabled_reason_with(
-                &non_guest,
-                BulkGuestAction::Start,
-                None,
-                |_, _, _| { true }
-            )
-            .as_deref(),
-            Some("No guests available")
-        );
+    #[test]
+    fn missing_privilege_precedes_migration_constraints() {
+        let guests = [lxc("a", "n1", 100)];
         for action in [
             BulkGuestAction::Start,
             BulkGuestAction::Shutdown,
