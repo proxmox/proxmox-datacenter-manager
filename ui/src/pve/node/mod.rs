@@ -19,6 +19,7 @@ mod overview;
 
 use overview::PveNodeOverviewPanel;
 
+use crate::pve::utils::render_console;
 use crate::{get_deep_url, renderer::render_resource_extra_info};
 
 #[derive(Clone, Debug, PartialEq, Properties)]
@@ -168,26 +169,15 @@ impl yew::Component for PveNodePanelComp {
                 {
                     let remote = props.remote.clone();
                     let node = props.node.clone();
-                    let supported = props
-                        .pve_manager_version
-                        .as_ref()
-                        .map(|ver| ver >= &Version::new("9.1.0", None))
-                        .unwrap_or(true);
+                    let version = props.pve_manager_version.clone();
                     move |_| {
-                        if supported {
+                        render_console(version.as_ref(), &node, || {
                             let mut xtermjs = XTermJs::new();
                             xtermjs.set_node_name(node.clone());
                             xtermjs
                                 .set_console_type(ConsoleType::RemotePveLoginShell(remote.clone()));
                             xtermjs.into()
-                        } else {
-                            Row::new()
-                                .class(pwt::css::FlexFit)
-                                .class(pwt::css::JustifyContent::Center)
-                                .class(pwt::css::AlignItems::Center)
-                                .with_child(html! { tr!("pve-manager version too old") })
-                                .into()
-                        }
+                        })
                     }
                 },
             )

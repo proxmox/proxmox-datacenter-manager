@@ -7,14 +7,16 @@ use pdm_client::types::{
     LxcConfig, LxcConfigMp, LxcConfigRootfs, LxcConfigUnused, PveQmIde, QemuConfig, QemuConfigSata,
     QemuConfigScsi, QemuConfigUnused, QemuConfigVirtio, StorageContent,
 };
+use proxmox_deb_version::Version;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::{GuestState, NodeState, StorageState};
 use pwt::{
-    css::Opacity,
+    css::{AlignItems, FlexFit, JustifyContent, Opacity},
     props::{ContainerBuilder, WidgetBuilder, WidgetStyleBuilder},
     tr,
     widget::{Container, Fa, Row},
 };
+use yew::Html;
 
 /// Renders the display name for Virtual Machines, e.g. used for resource trees
 pub fn render_qemu_name(qemu: &PveQemuResource, vmid_first: bool) -> String {
@@ -163,6 +165,28 @@ pub fn guest_status_label(status: &str) -> String {
         // unknown backend tokens can't be meaningfully translated; show verbatim
         other => other.to_string(),
     }
+}
+
+/// Returns `console`, or why it cannot be shown if `node` runs a version of Proxmox VE that is too
+/// old for it. An unknown version counts as new enough.
+pub(crate) fn render_console(
+    pve_manager_version: Option<&Version>,
+    node: &str,
+    console: impl FnOnce() -> Html,
+) -> Html {
+    if pve_manager_version.is_some_and(|version| version < &Version::new("9.1.0", None)) {
+        return Row::new()
+            .class(FlexFit)
+            .class(JustifyContent::Center)
+            .class(AlignItems::Center)
+            .with_child(tr!(
+                "The console requires Proxmox VE {0} or newer on node '{1}'.",
+                "9.1",
+                node
+            ))
+            .into();
+    }
+    console()
 }
 
 /// Represents a drive of a QEMU guest

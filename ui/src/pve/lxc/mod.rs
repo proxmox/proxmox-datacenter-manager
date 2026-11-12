@@ -16,7 +16,7 @@ use pwt_macros::builder;
 
 use pdm_api_types::resource::PveLxcResource;
 
-use crate::pve::utils::render_lxc_name;
+use crate::pve::utils::{render_console, render_lxc_name};
 use crate::pve::{GuestInfo, GuestType};
 use crate::renderer::render_title_row;
 use crate::widget::SnapshotWindow;
@@ -194,14 +194,10 @@ impl yew::Component for LxcPanelComp {
                 {
                     let remote = props.remote.clone();
                     let node = props.node.clone();
-                    let supported = props
-                        .pve_manager_version
-                        .as_ref()
-                        .map(|ver| ver >= &Version::new("9.1.0", None))
-                        .unwrap_or(true);
+                    let version = props.pve_manager_version.clone();
                     let vmid = props.info.vmid;
                     move |_| {
-                        if supported {
+                        render_console(version.as_ref(), &node, || {
                             let mut xtermjs = proxmox_yew_comp::XTermJs::new();
                             xtermjs.set_node_name(node.clone());
                             xtermjs.set_console_type(proxmox_yew_comp::ConsoleType::RemotePveLXC(
@@ -209,14 +205,7 @@ impl yew::Component for LxcPanelComp {
                                 vmid as u64,
                             ));
                             xtermjs.into()
-                        } else {
-                            Row::new()
-                                .class(pwt::css::FlexFit)
-                                .class(pwt::css::JustifyContent::Center)
-                                .class(pwt::css::AlignItems::Center)
-                                .with_child(html! { tr!("pve-manager version too old") })
-                                .into()
-                        }
+                        })
                     }
                 },
             )
