@@ -130,6 +130,8 @@ enum RemoteUpdateTreeMsg {
 struct UpdateTreeComponent {
     state: LoadableComponentState<ViewState>,
     store: TreeStore<UpdateTreeEntry>,
+    // kept across renders, so that the tree keeps the column widths and the hidden columns
+    columns: Rc<Vec<DataTableHeader<UpdateTreeEntry>>>,
     selection: Selection,
     selected_key: Option<Key>,
     refreshing: bool,
@@ -146,10 +148,7 @@ fn default_sorter(a: &UpdateTreeEntry, b: &UpdateTreeEntry) -> Ordering {
 }
 
 impl UpdateTreeComponent {
-    fn columns(
-        _ctx: &LoadableComponentContext<Self>,
-        store: TreeStore<UpdateTreeEntry>,
-    ) -> Rc<Vec<DataTableHeader<UpdateTreeEntry>>> {
+    fn columns(store: TreeStore<UpdateTreeEntry>) -> Rc<Vec<DataTableHeader<UpdateTreeEntry>>> {
         Rc::new(vec![
             DataTableColumn::new(tr!("Name"))
                 .tree_column(store)
@@ -343,6 +342,7 @@ impl LoadableComponent for UpdateTreeComponent {
 
         Self {
             state: LoadableComponentState::new(),
+            columns: Self::columns(store.clone()),
             store: store.clone(),
             selection,
             selected_key: None,
@@ -457,7 +457,7 @@ impl LoadableComponent for UpdateTreeComponent {
 
 impl UpdateTreeComponent {
     fn render_update_tree_panel(&self, ctx: &LoadableComponentContext<Self>) -> Panel {
-        let table = DataTable::new(Self::columns(ctx, self.store.clone()), self.store.clone())
+        let table = DataTable::new(self.columns.clone(), self.store.clone())
             .selection(self.selection.clone())
             .striped(false)
             .borderless(true)
