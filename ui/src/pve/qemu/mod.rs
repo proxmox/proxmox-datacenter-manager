@@ -171,7 +171,7 @@ impl yew::Component for QemuPanelComp {
             tabs.add_item_builder(
                 TabBarItem::new()
                     .key("novnc")
-                    .label(tr!("novnc"))
+                    .label(tr!("noVNC"))
                     .icon_class("fa fa-terminal"), // FIXME
                 {
                     let remote = props.remote.clone();
