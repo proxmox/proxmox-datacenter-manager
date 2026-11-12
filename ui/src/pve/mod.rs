@@ -161,7 +161,7 @@ pub trait PowerActionExt {
         guest: &ResourceView,
         may_manage: bool,
         on_select: impl IntoEventCallback<MenuEvent>,
-    ) -> MenuItem;
+    ) -> MenuEntry;
     #[allow(async_fn_in_trait)]
     async fn run(
         self,
@@ -295,11 +295,14 @@ impl PowerActionExt for PowerAction {
         guest: &ResourceView,
         may_manage: bool,
         on_select: impl IntoEventCallback<MenuEvent>,
-    ) -> MenuItem {
-        let tip = self.tip(self.unavailable_reason(guest, may_manage));
-        menu_entry(self.label(), self.icon_class(), tip)
-            .disabled(!self.is_enabled(guest, may_manage))
-            .on_select(on_select)
+    ) -> MenuEntry {
+        menu_entry(
+            MenuItem::new(self.label())
+                .icon_class(self.icon_class())
+                .disabled(!self.is_enabled(guest, may_manage))
+                .on_select(on_select),
+            self.tip(self.unavailable_reason(guest, may_manage)),
+        )
     }
 
     /// Runs this action on the guest on `node` of `remote` and returns its task.
@@ -383,19 +386,21 @@ pub fn blocked_reason(missing_privilege: Option<&str>, lock: Option<&str>) -> Op
 
 /// A menu entry with a label and icon, and the lines of its tooltip, which tell what it does or why
 /// it is disabled.
-pub fn menu_entry(
-    label: String,
-    icon_class: &'static str,
-    tip: impl IntoIterator<Item = String>,
-) -> MenuItem {
+fn menu_entry(mut item: MenuItem, tip: impl IntoIterator<Item = String>) -> MenuEntry {
     let tip: Vec<String> = tip.into_iter().collect();
-    // A tooltip widget would open inside the menu, squeezed and greyed with a disabled entry, so
-    // the browser shows this one.
-    let text: Html = match tip.is_empty() {
-        true => label.into(),
-        false => html! {<span title={tip.join("\n")}>{label}</span>},
-    };
-    MenuItem::new(text).icon_class(icon_class)
+    if !tip.is_empty() {
+        // Keep the tooltip outside the dimmed row. Enabled items need the menu's select handler.
+        if item.disabled {
+            return MenuEntry::Component(
+                Tooltip::new(Html::from(item))
+                    .class("pdm-guest-menu-tip")
+                    .rich_tip(lines(tip))
+                    .into(),
+            );
+        }
+        item.text = html! {<span title={tip.join("\n")}>{item.text}</span>};
+    }
+    item.into()
 }
 
 /// Wraps an action icon with its label as accessible name and tooltip, adding the reason to the
@@ -420,9 +425,7 @@ pub fn shutdown_menu(
         .unwrap_or_default();
     Menu::new().items(actions.iter().map(|&action| {
         let on_action = on_action.clone();
-        action
-            .menu_item(guest, may_manage, move |_| on_action.emit(action))
-            .into()
+        action.menu_item(guest, may_manage, move |_| on_action.emit(action))
     }))
 }
 
@@ -432,7 +435,7 @@ pub fn power_menu_entries(
     guest: &ResourceView,
     may_manage: bool,
     on_action: &Callback<PowerAction>,
-) -> [Vec<MenuItem>; 2] {
+) -> [Vec<MenuEntry>; 2] {
     let mut groups = [Vec::new(), Vec::new()];
     for action in menu_power_actions(guest) {
         let may_lose_data = matches!(action, PowerAction::Stop | PowerAction::Reset);
@@ -555,13 +558,21 @@ impl<'a> GuestRowActions<'a> {
                 let on_select = self.on_power.reform(move |_| action);
                 action.menu_item(&self.guest, self.may_manage, on_select)
             });
-            let migrate = menu_entry(tr!("Migrate"), MIGRATE_ICON, self.migrate_blocked.clone())
-                .disabled(self.migrate_blocked.is_some())
-                .on_select(self.on_migrate.reform(|_| ()));
+            let migrate = menu_entry(
+                MenuItem::new(tr!("Migrate"))
+                    .icon_class(MIGRATE_ICON)
+                    .disabled(self.migrate_blocked.is_some())
+                    .on_select(self.on_migrate.reform(|_| ())),
+                self.migrate_blocked.clone(),
+            );
             let open_guest = self.on_open_guest.as_ref().map(|(blocked, on_open)| {
-                menu_entry(tr!("Open Guest"), OPEN_GUEST_ICON, blocked.clone())
-                    .disabled(blocked.is_some())
-                    .on_select(on_open.reform(|_| ()))
+                menu_entry(
+                    MenuItem::new(tr!("Open Guest"))
+                        .icon_class(OPEN_GUEST_ICON)
+                        .disabled(blocked.is_some())
+                        .on_select(on_open.reform(|_| ())),
+                    blocked.clone(),
+                )
             });
             power
                 .into_iter()
@@ -571,16 +582,20 @@ impl<'a> GuestRowActions<'a> {
         });
         let [orderly, may_lose_data] =
             power_menu_entries(&self.guest, self.may_manage, &self.on_power);
-        let console: Vec<MenuItem> = self
+        let console: Vec<MenuEntry> = self
             .on_console
             .as_ref()
             .map(|(blocked, on_console)| {
                 console_menu_specs(&self.guest)
                     .into_iter()
                     .map(|(label, icon, novnc)| {
-                        menu_entry(label, icon, blocked.clone())
-                            .disabled(blocked.is_some())
-                            .on_select(on_console.reform(move |_| novnc))
+                        menu_entry(
+                            MenuItem::new(label)
+                                .icon_class(icon)
+                                .disabled(blocked.is_some())
+                                .on_select(on_console.reform(move |_| novnc)),
+                            blocked.clone(),
+                        )
                     })
                     .collect()
             })
@@ -590,13 +605,15 @@ impl<'a> GuestRowActions<'a> {
             extra.push(
                 MenuItem::new(tr!("Snapshots"))
                     .icon_class("fa fa-fw fa-history")
-                    .on_select(on_snapshots.reform(|_| ())),
+                    .on_select(on_snapshots.reform(|_| ()))
+                    .into(),
             );
         }
         extra.push(
             MenuItem::new(tr!("Open in PVE UI"))
                 .icon_class("fa fa-fw fa-external-link")
-                .on_select(self.on_open_pve_ui.reform(|_| ())),
+                .on_select(self.on_open_pve_ui.reform(|_| ()))
+                .into(),
         );
         grouped_menu([
             row_entries.unwrap_or_default(),
@@ -622,14 +639,14 @@ fn console_menu_specs(guest: &ResourceView) -> Vec<(String, &'static str, bool)>
 }
 
 /// A menu of the groups of entries that are not empty, with a separator between them.
-pub fn grouped_menu(groups: impl IntoIterator<Item = Vec<MenuItem>>) -> Menu {
+fn grouped_menu(groups: impl IntoIterator<Item = Vec<MenuEntry>>) -> Menu {
     let mut menu = Menu::new();
     let groups = groups.into_iter().filter(|group| !group.is_empty());
     for (index, group) in groups.enumerate() {
         if index > 0 {
             menu.add_separator();
         }
-        menu.add_items(group.into_iter().map(MenuEntry::from));
+        menu.add_items(group);
     }
     menu
 }
@@ -1445,6 +1462,18 @@ mod tests {
             let labels: Vec<String> = actions.iter().map(PowerAction::label).collect();
             assert_eq!(labels, expected, "{guest:?}");
         }
+    }
+
+    #[test]
+    fn disabled_menu_reasons_wrap_the_item_but_enabled_items_stay_in_the_menu() {
+        let entry = |disabled| {
+            menu_entry(
+                MenuItem::new("action").disabled(disabled),
+                [String::from("reason")],
+            )
+        };
+        assert!(matches!(entry(true), MenuEntry::Component(_)));
+        assert!(matches!(entry(false), MenuEntry::MenuItem(_)));
     }
 
     #[test]

@@ -67,6 +67,12 @@
     }
 }
 
+.pdm-guest-menu-tip > .pwt-tooltip {
+    pointer-events: none;
+    width: max-content;
+    max-width: min(28rem, 90vw);
+}
+
 .pve-guest-icon {
     position: relative;
 
