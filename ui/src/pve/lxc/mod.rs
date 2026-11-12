@@ -65,7 +65,7 @@ impl yew::Component for LxcPanelComp {
             .gap(2)
             .class(pwt::css::AlignItems::Baseline)
             .with_child(Fa::new("cube"))
-            .with_child(tr! {"CT {0}", render_lxc_name(&props.info, true)})
+            .with_child(tr! {"CT '{0}'", render_lxc_name(&props.info, true)})
             .into();
 
         let mut tabs = TabPanel::new()
