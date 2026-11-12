@@ -67,7 +67,7 @@ impl yew::Component for QemuPanelComp {
             .with_child(tr! {"VM '{0}'", render_qemu_name(&props.info, true)})
             .into();
 
-        TabPanel::new()
+        let mut tabs = TabPanel::new()
             .router(true)
             .class(pwt::css::FlexFit)
             .title(title)
@@ -165,8 +165,10 @@ impl yew::Component for QemuPanelComp {
                         .into()
                     }
                 },
-            )
-            .with_item_builder(
+            );
+        // a template cannot run, so like Proxmox VE, offer no console for it
+        if !props.info.template {
+            tabs.add_item_builder(
                 TabBarItem::new()
                     .key("novnc")
                     .label(tr!("novnc"))
@@ -189,8 +191,8 @@ impl yew::Component for QemuPanelComp {
                         })
                     }
                 },
-            )
-            .with_item_builder(
+            );
+            tabs.add_item_builder(
                 TabBarItem::new()
                     .key("serial_console")
                     .label(tr!("xterm.js"))
@@ -212,8 +214,9 @@ impl yew::Component for QemuPanelComp {
                         })
                     }
                 },
-            )
-            .into()
+            );
+        }
+        tabs.into()
     }
 }
 

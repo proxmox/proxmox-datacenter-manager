@@ -68,7 +68,7 @@ impl yew::Component for LxcPanelComp {
             .with_child(tr! {"CT {0}", render_lxc_name(&props.info, true)})
             .into();
 
-        TabPanel::new()
+        let mut tabs = TabPanel::new()
             .router(true)
             .class(pwt::css::FlexFit)
             .title(title)
@@ -185,8 +185,10 @@ impl yew::Component for LxcPanelComp {
                         .into()
                     }
                 },
-            )
-            .with_item_builder(
+            );
+        // a template cannot run, so like Proxmox VE, offer no console for it
+        if !props.info.template {
+            tabs.add_item_builder(
                 TabBarItem::new()
                     .key("shell_view")
                     .label(tr!("Shell"))
@@ -208,8 +210,9 @@ impl yew::Component for LxcPanelComp {
                         })
                     }
                 },
-            )
-            .into()
+            );
+        }
+        tabs.into()
     }
 }
 
