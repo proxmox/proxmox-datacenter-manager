@@ -1,5 +1,5 @@
 use proxmox_yew_comp::MeterLabel;
-use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent};
+use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent, TextAlign};
 use pwt::prelude::*;
 use pwt::props::ContainerBuilder;
 use pwt::widget::{Badge, Column, Container, Fa, Row};
@@ -152,6 +152,7 @@ pub(crate) fn empty_state(icon: &str, title: String, hint: String) -> Html {
         .class(FlexFit)
         .class(JustifyContent::Center)
         .class(AlignItems::Center)
+        .class(TextAlign::Center)
         .gap(2)
         .padding(4)
         .with_child(Fa::new(icon).large_3x())
@@ -160,6 +161,10 @@ pub(crate) fn empty_state(icon: &str, title: String, hint: String) -> Html {
                 .class(FontStyle::TitleMedium)
                 .with_child(title),
         )
-        .with_child(Container::from_tag("span").with_child(hint))
+        .with_child(
+            Container::from_tag("span")
+                .style("max-width", "60ch")
+                .with_child(hint),
+        )
         .into()
 }
