@@ -357,3 +357,6 @@ hibernation also needs ``VM.Config.Disk`` on the virtual machines and
 
 The "Tasks" tab of a guest needs the ``Resource.Audit`` privilege on its
 remote, that is on ``/resource/{remote}``, like the task list of the remote.
+Following the progress and log of a power, migration, configuration, or
+snapshot task of a guest needs only ``Resource.Audit`` on the guest. Stopping a
+task needs ``Resource.Manage`` on the remote.

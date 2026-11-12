@@ -1,16 +1,20 @@
 //! Access to PVE tasks.
 
-use anyhow::Error;
+use anyhow::{Context, Error};
 
-use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
+use proxmox_access_control::CachedUserInfo;
+use proxmox_router::{
+    Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
+};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use pdm_api_types::{
-    NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, RemoteUpid,
+    Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, RemoteUpid,
     TASKLOG_DOWNLOAD_PARAM_SCHEMA, TASKLOG_LIMIT_PARAM_SCHEMA,
 };
+use pve_api_types::PveUpid;
 
 use super::{connect_to_remote_by_id, query_all_nodes};
 
@@ -26,7 +30,7 @@ pub const UPID_API_ROUTER: Router = Router::new()
 #[sortable]
 const UPID_API_SUBDIRS: SubdirMap = &sorted!([
     ("log", &Router::new().get(&API_METHOD_READ_TASK_LOG)),
-    ("status", &Router::new().get(&API_METHOD_GET_TASK_STATUS)),
+    ("status", &Router::new().get(&API_METHOD_READ_TASK_STATUS)),
 ]);
 
 #[api(
@@ -105,12 +109,25 @@ async fn stop_task(remote: String, upid: RemoteUpid) -> Result<(), Error> {
         },
     },
     access: {
-        // FIXME: fine-grained task filtering?
-        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on /resource/{remote}, or on \
+            /resource/{remote}/guest/{vmid} for the power, migration, configuration and snapshot \
+            tasks of that guest.",
     },
     returns: { type: pve_api_types::TaskStatus },
 )]
 /// Get the status of a task from a Proxmox VE instance.
+async fn read_task_status(
+    remote: String,
+    upid: RemoteUpid,
+    wait: bool,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<pve_api_types::TaskStatus, Error> {
+    check_task_read_privs(&remote, &upid, rpcenv)?;
+    get_task_status(remote, upid, wait).await
+}
+
+/// Get the status of a task without checking the privileges of a caller.
 pub async fn get_task_status(
     remote: String,
     upid: RemoteUpid,
@@ -155,8 +172,10 @@ pub async fn get_task_status(
         },
     },
     access: {
-        // FIXME: fine-grained task filtering?
-        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on /resource/{remote}, or on \
+            /resource/{remote}/guest/{vmid} for the power, migration, configuration and snapshot \
+            tasks of that guest.",
     },
     returns: {
         type: Array,
@@ -175,6 +194,7 @@ async fn read_task_log(
     limit: Option<u64>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::TaskLogLine>, Error> {
+    check_task_read_privs(&remote, &upid, rpcenv)?;
     crate::api::verify_upid(&remote, RemoteType::Pve, &upid)?;
 
     let pve_upid = upid.pve_upid()?;
@@ -189,4 +209,159 @@ async fn read_task_log(
     }
 
     Ok(response.data)
+}
+
+/// Types of the power, migration, configuration and snapshot tasks of a guest, for which Proxmox VE
+/// uses the VMID of the guest as worker ID.
+const GUEST_TASK_TYPES: &[&str] = &[
+    "hamigrate",
+    "hastart",
+    "hastop",
+    "qmconfig",
+    "qmdelsnapshot",
+    "qmigrate",
+    "qmpause",
+    "qmreboot",
+    "qmreset",
+    "qmresume",
+    "qmrollback",
+    "qmshutdown",
+    "qmsnapshot",
+    "qmstart",
+    "qmstop",
+    "qmsuspend",
+    "vzdelsnapshot",
+    "vzmigrate",
+    "vzreboot",
+    "vzrollback",
+    "vzshutdown",
+    "vzsnapshot",
+    "vzstart",
+    "vzstop",
+];
+
+/// Get the VMID of the guest a task acted on, if it is one of the guest tasks listed above.
+fn guest_task_vmid(upid: &str) -> Option<u32> {
+    let task: PveUpid = upid.parse().ok()?;
+    // Accept only the form Proxmox VE writes, so the type and ID checked here are the ones it uses
+    // to look up the task.
+    if task.to_string() != upid || !GUEST_TASK_TYPES.contains(&task.worker_type.as_str()) {
+        return None;
+    }
+    let id = task.worker_id?;
+    let vmid: u32 = id.parse().ok()?;
+    (vmid.to_string() == id).then_some(vmid)
+}
+
+/// Auditors of a remote may read all of its tasks, auditors of a guest the guest tasks of that
+/// guest, so that they can follow the actions they start.
+fn may_read_task(remote: &str, upid: &str, privs: impl Fn(&[&str]) -> u64) -> bool {
+    if privs(&["resource", remote]) & PRIV_RESOURCE_AUDIT != 0 {
+        return true;
+    }
+    guest_task_vmid(upid).is_some_and(|vmid| {
+        privs(&["resource", remote, "guest", &vmid.to_string()]) & PRIV_RESOURCE_AUDIT != 0
+    })
+}
+
+fn check_task_read_privs(
+    remote: &str,
+    upid: &RemoteUpid,
+    rpcenv: &dyn RpcEnvironment,
+) -> Result<(), Error> {
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let user_info = CachedUserInfo::new()?;
+
+    if !may_read_task(remote, upid.upid(), |path| {
+        user_info.lookup_privs(&auth_id, path)
+    }) {
+        http_bail!(FORBIDDEN, "permission check failed");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
+
+    use super::{guest_task_vmid, may_read_task};
+
+    fn upid(worker_type: &str, worker_id: &str) -> String {
+        format!("UPID:pve1:0012ABCD:0A1B2C3D:6AFA9280:{worker_type}:{worker_id}:root@pam!pdm:")
+    }
+
+    #[test]
+    fn guest_tasks_are_identified_by_type_and_vmid() {
+        assert_eq!(guest_task_vmid(&upid("qmstart", "100")), Some(100));
+        assert_eq!(guest_task_vmid(&upid("vzmigrate", "4321")), Some(4321));
+        assert_eq!(guest_task_vmid(&upid("hastop", "100")), Some(100));
+
+        // tasks of other kinds, even if their ID is a VMID
+        assert_eq!(guest_task_vmid(&upid("vzdump", "100")), None);
+        assert_eq!(guest_task_vmid(&upid("qmclone", "100")), None);
+        assert_eq!(guest_task_vmid(&upid("aptupdate", "")), None);
+
+        // IDs that are not written as a VMID
+        assert_eq!(guest_task_vmid(&upid("qmstart", "")), None);
+        assert_eq!(guest_task_vmid(&upid("qmstart", "0100")), None);
+        assert_eq!(guest_task_vmid(&upid("qmstart", "vm100")), None);
+        assert_eq!(guest_task_vmid(&upid("qmstart", r"1\x300")), None);
+
+        // forms Proxmox VE does not write
+        assert_eq!(
+            guest_task_vmid("UPID:pve1:0012abcd:0A1B2C3D:6AFA9280:qmstart:100:root@pam:"),
+            None
+        );
+        assert_eq!(guest_task_vmid("UPID:pve1:qmstart:100:"), None);
+        // a PID no Proxmox VE node writes must be refused, not panic the parser
+        assert_eq!(
+            guest_task_vmid("UPID:pve1:FFFFFFFF:0A1B2C3D:6AFA9280:qmstart:100:root@pam:"),
+            None
+        );
+    }
+
+    #[test]
+    fn guest_auditors_read_only_the_guest_tasks_of_their_guest() {
+        let guest_auditor = |path: &[&str]| match path {
+            ["resource", "remote", "guest", "100"] => PRIV_RESOURCE_AUDIT,
+            _ => 0,
+        };
+        assert!(may_read_task(
+            "remote",
+            &upid("qmstart", "100"),
+            guest_auditor
+        ));
+        assert!(!may_read_task(
+            "remote",
+            &upid("qmstart", "101"),
+            guest_auditor
+        ));
+        assert!(!may_read_task(
+            "remote",
+            &upid("vzdump", "100"),
+            guest_auditor
+        ));
+        assert!(!may_read_task(
+            "other",
+            &upid("qmstart", "100"),
+            guest_auditor
+        ));
+
+        let remote_auditor = |path: &[&str]| match path {
+            ["resource", "remote", ..] => PRIV_RESOURCE_AUDIT,
+            _ => 0,
+        };
+        assert!(may_read_task("remote", &upid("vzdump", ""), remote_auditor));
+        assert!(may_read_task(
+            "remote",
+            &upid("qmstart", "101"),
+            remote_auditor
+        ));
+
+        let no_audit = |_: &[&str]| PRIV_RESOURCE_MODIFY;
+        assert!(!may_read_task("remote", &upid("qmstart", "100"), no_audit));
+    }
 }
