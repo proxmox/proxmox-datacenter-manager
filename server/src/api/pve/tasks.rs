@@ -255,7 +255,7 @@ fn guest_task_vmid(upid: &str) -> Option<u32> {
 
 /// Auditors of a remote may read all of its tasks, auditors of a guest the guest tasks of that
 /// guest, so that they can follow the actions they start.
-fn may_read_task(remote: &str, upid: &str, privs: impl Fn(&[&str]) -> u64) -> bool {
+pub(crate) fn may_read_task(remote: &str, upid: &str, privs: impl Fn(&[&str]) -> u64) -> bool {
     if privs(&["resource", remote]) & PRIV_RESOURCE_AUDIT != 0 {
         return true;
     }

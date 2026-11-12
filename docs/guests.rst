@@ -357,6 +357,10 @@ hibernation also needs ``VM.Config.Disk`` on the virtual machines and
 
 The "Tasks" tab of a guest needs the ``Resource.Audit`` privilege on its
 remote, that is on ``/resource/{remote}``, like the task list of the remote.
-Following the progress and log of a power, migration, configuration, or
-snapshot task of a guest needs only ``Resource.Audit`` on the guest. Stopping a
-task needs ``Resource.Manage`` on the remote.
+Without a privilege on the remote, the web interface does not list the remote,
+so the panel of the guest cannot be opened. With ``Resource.Audit`` only on the
+guest, the task list of the API and of the command line client, for example
+``proxmox-datacenter-manager-client task list --remote <remote> --vmid <vmid>``,
+still includes the power, migration, configuration, and snapshot tasks of the
+guest, and following their progress and log needs only this privilege as well.
+Stopping a task needs ``Resource.Manage`` on the remote.

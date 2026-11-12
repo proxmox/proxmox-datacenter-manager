@@ -53,7 +53,7 @@ pub async fn get_tasks(
     filters: TaskFilters,
     remote_filter: Option<String>,
     scope: TaskScope,
-    check_privs: impl Fn(&str) -> bool + Send + 'static,
+    check_privs: impl Fn(&RemoteUpid) -> bool + Send + 'static,
     view: Option<String>,
 ) -> Result<Vec<TaskListItem>, Error> {
     let view = views::get_optional_view(view.as_deref())?;
@@ -88,7 +88,7 @@ pub async fn get_tasks(
                             if !view.is_node_included(task.upid.remote(), &pve_upid.node) {
                                 return None;
                             }
-                        } else if !check_privs(task.upid.remote()) {
+                        } else if !check_privs(&task.upid) {
                             return None;
                         }
                         Some(TaskListItem {
@@ -109,7 +109,7 @@ pub async fn get_tasks(
                             if !view.is_node_included(task.upid.remote(), &pbs_upid.node) {
                                 return None;
                             }
-                        } else if !check_privs(task.upid.remote()) {
+                        } else if !check_privs(&task.upid) {
                             return None;
                         }
                         Some(TaskListItem {

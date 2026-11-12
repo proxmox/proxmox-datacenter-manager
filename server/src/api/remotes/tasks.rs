@@ -15,6 +15,7 @@ use proxmox_router::{
 use proxmox_schema::{api, param_bail};
 use proxmox_sortable_macro::sortable;
 
+use crate::api::pve::tasks::may_read_task;
 use crate::remote_tasks::{self, TaskScope};
 
 pub const ROUTER: Router = Router::new()
@@ -37,7 +38,10 @@ const SUBDIRS: SubdirMap = &sorted!([
 #[api(
     access: {
         permission: &Permission::Anybody,
-        description: "Resource.Audit privileges on /resource/{remote} are needed to list tasks from a given remote."
+        description: "Resource.Audit privileges on /resource/{remote} are needed to list tasks \
+            from a given remote. With a remote and a guest ID, Resource.Audit on \
+            /resource/{remote}/guest/{vmid} suffices to list the power, migration, configuration \
+            and snapshot tasks of the guest."
     },
     input: {
         properties: {
@@ -102,21 +106,27 @@ async fn list_tasks(
         user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
     }
 
-    let check_privs = move |remote_name: &str| {
-        user_info
-            .check_privs(
-                &auth_id,
-                &["resource", remote_name],
-                PRIV_RESOURCE_AUDIT,
-                false,
-            )
-            .is_ok()
+    let guest_list = vmid.is_some();
+    let check_privs = move |upid: &RemoteUpid| {
+        may_list_task(upid, guest_list, |path| {
+            user_info.lookup_privs(&auth_id, path)
+        })
     };
 
     let scope = TaskScope { node, vmid };
     let tasks = remote_tasks::get_tasks(filters, remote, scope, check_privs, view).await?;
 
     Ok(tasks)
+}
+
+/// Auditors of a remote see all of its tasks. In the task list of a guest, the auditors of the
+/// guest also see its tasks that they may read, so that they can find the tasks they started.
+fn may_list_task(upid: &RemoteUpid, guest_list: bool, privs: impl Fn(&[&str]) -> u64) -> bool {
+    if guest_list {
+        may_read_task(upid.remote(), upid.upid(), privs)
+    } else {
+        privs(&["resource", upid.remote()]) & PRIV_RESOURCE_AUDIT != 0
+    }
 }
 
 #[api(
@@ -159,11 +169,11 @@ async fn task_statistics(
         user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
     }
 
-    let check_privs = move |remote_name: &str| {
+    let check_privs = move |upid: &RemoteUpid| {
         user_info
             .check_privs(
                 &auth_id,
-                &["resource", remote_name],
+                &["resource", upid.remote()],
                 PRIV_RESOURCE_AUDIT,
                 false,
             )
@@ -281,4 +291,58 @@ pub fn refresh_remote_tasks(
     )?;
 
     upid_str.parse()
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid};
+
+    use super::may_list_task;
+
+    fn task(worker_type: &str, worker_id: &str) -> RemoteUpid {
+        let upid =
+            format!("UPID:pve1:0012ABCD:0A1B2C3D:6AFA9280:{worker_type}:{worker_id}:root@pam!pdm:");
+        RemoteUpid::try_from(("remote", upid.as_str())).unwrap()
+    }
+
+    #[test]
+    fn guest_auditors_list_only_the_guest_tasks_of_their_guest() {
+        let guest_auditor = |path: &[&str]| match path {
+            ["resource", "remote", "guest", "100"] => PRIV_RESOURCE_AUDIT,
+            _ => 0,
+        };
+        assert!(may_list_task(&task("qmstart", "100"), true, guest_auditor));
+        assert!(may_list_task(
+            &task("vzsnapshot", "100"),
+            true,
+            guest_auditor
+        ));
+        // a backup of the guest is no guest task, and another guest is not theirs
+        assert!(!may_list_task(&task("vzdump", "100"), true, guest_auditor));
+        assert!(!may_list_task(&task("qmstart", "101"), true, guest_auditor));
+        // the task list of the remote stays empty for them
+        assert!(!may_list_task(
+            &task("qmstart", "100"),
+            false,
+            guest_auditor
+        ));
+
+        let remote_auditor = |path: &[&str]| match path {
+            ["resource", "remote", ..] => PRIV_RESOURCE_AUDIT,
+            _ => 0,
+        };
+        for guest_list in [true, false] {
+            assert!(may_list_task(
+                &task("vzdump", "100"),
+                guest_list,
+                remote_auditor
+            ));
+            assert!(may_list_task(
+                &task("qmstart", "101"),
+                guest_list,
+                remote_auditor
+            ));
+        }
+        assert!(may_list_task(&task("aptupdate", ""), false, remote_auditor));
+    }
 }
