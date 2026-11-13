@@ -11,19 +11,13 @@ use crate::remotes::RemoteCertCheck;
 use crate::remotes::edit_remote::EditRemote;
 use crate::remotes::remove_remote::RemoveRemote;
 use crate::remotes::{remote_status_display, updates};
-//use pwt::widget::form::{Field, FormContext, InputType};
 
 use pdm_api_types::remotes::{Remote, RemoteStatusSummary};
 use pdm_api_types::resource::RemoteStatus;
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
-//use proxmox_schema::{property_string::PropertyString, ApiType};
 use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::utils::{format_duration_human, render_epoch};
-
-//use pbs_api_types::CERT_FINGERPRINT_SHA256_SCHEMA;
-
-//use proxmox_schema::api_types::{CERT_FINGERPRINT_SHA256_SCHEMA, DNS_NAME_OR_IP_SCHEMA};
 
 use serde_json::{Value, json};
 use yew::virtual_dom::{Key, VComp, VNode};
@@ -31,14 +25,11 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use pwt::prelude::*;
 use pwt::state::{Selection, Store};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader, DataTableMouseEvent};
-//use pwt::widget::form::{delete_empty_values, Field, FormContext, InputType};
 use pwt::widget::{
     Button, Column, Fa, Row, Toolbar, Tooltip, error_message,
     menu::{Menu, MenuButton, MenuItem},
 };
-//use pwt::widget::InputPanel;
 
-//use proxmox_yew_comp::EditWindow;
 use proxmox_yew_comp::{
     LoadableComponent, LoadableComponentContext, LoadableComponentMaster, LoadableComponentScope,
     LoadableComponentScopeExt, LoadableComponentState,
@@ -99,20 +90,6 @@ pub async fn create_remote(mut data: Value, remote_type: RemoteType) -> Result<(
         .await
         .map_err(crate::shown_error)
 }
-
-/*
-async fn update_item(form_ctx: FormContext) -> Result<(), Error> {
-    let data = form_ctx.get_submit_data();
-
-    let data = delete_empty_values(&data, &["fingerprint", "comment", "port"], true);
-
-    let name = form_ctx.read().get_field_text("name");
-
-    let url = format!("/config/remote/{}", percent_encode_component(&name));
-
-    proxmox_yew_comp::http_put(&url, Some(data)).await
-}
-*/
 
 #[derive(PartialEq, Properties)]
 pub struct RemoteConfigPanel;
@@ -435,39 +412,6 @@ impl LoadableComponent for PbsRemoteConfigPanel {
     }
 }
 
-/*
-fn add_remote_input_panel(_form_ctx: &FormContext) -> Html {
-    InputPanel::new()
-        .padding(4)
-        .with_field(tr!("Remote ID"), Field::new().name("id").required(true))
-        .with_right_field(
-            tr!("Fingerprint"),
-            Field::new()
-                .name("fingerprint")
-                .schema(&CERT_FINGERPRINT_SHA256_SCHEMA),
-        )
-        .with_field(
-            tr!("Server address"),
-            Field::new().name("server").required(true),
-        )
-        .with_field(
-            tr!("User/Token"),
-            Field::new()
-                .name("authid")
-                .schema(&pdm_api_types::Authid::API_SCHEMA)
-                .required(true),
-        )
-        .with_field(
-            tr!("Password/Secret"),
-            Field::new()
-                .name("token")
-                .input_type(InputType::Password)
-                .required(true),
-        )
-        .into()
-}
-*/
-
 impl PbsRemoteConfigPanel {
     fn create_add_dialog(
         &self,
@@ -478,12 +422,6 @@ impl PbsRemoteConfigPanel {
             .on_close(ctx.link().change_view_callback(|_| None))
             .on_submit(move |ctx| create_remote(ctx, remote_type))
             .into()
-
-        // EditWindow::new(tr!("Add") + ": " + &tr!("Remote"))
-        //     .renderer(add_remote_input_panel)
-        //     .on_submit(move |ctx: FormContext| create_item(ctx.get_submit_data(), remote_type))
-        //     .on_done(ctx.link().change_view_callback(|_| None))
-        //     .into()
     }
 
     fn create_edit_dialog(&self, ctx: &LoadableComponentContext<Self>, key: Key) -> Html {
@@ -628,31 +566,6 @@ fn remote_list_columns(
                 }
             })
             .into(),
-        /*
-        DataTableColumn::new(tr!("Auth ID"))
-            .width("200px")
-            .render(|item: &Remote| html!{
-                item.config.auth_id.clone()
-            })
-            .sorter(|a: &Remote, b: &Remote| {
-                a.config.auth_id.cmp(&b.config.auth_id)
-            })
-            .into(),
-
-        DataTableColumn::new(tr!("Fingerprint"))
-            .width("200px")
-            .render(|item: &Remote| html!{
-                item.config.fingerprint.clone().unwrap_or(String::new())
-            })
-            .into(),
-
-        DataTableColumn::new(tr!("Comment"))
-            .flex(1)
-            .render(|item: &Remote| html!{
-                item.config.comment.clone().unwrap_or(String::new())
-            })
-            .into()
-            */
     ])
 }
 

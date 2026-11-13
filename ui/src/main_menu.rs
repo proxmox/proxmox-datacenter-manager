@@ -28,17 +28,6 @@ use crate::{
     SystemConfiguration,
 };
 
-/*
-use crate::{
-    AccessControl, Dashboard, PbsDatastorePanel, PbsDatastoreRootPanel, PbsTapePanel,
-    ServerAdministration, SystemConfiguration, XtermJsConsole,
-};
-
-use crate::configuration::{RemoteConfigPanel, TrafficControlView};
-use crate::certificates::CertificatesPanel;
-
-*/
-
 use pwt_macros::builder;
 
 #[derive(Clone, PartialEq, Properties)]
