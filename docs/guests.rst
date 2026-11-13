@@ -24,9 +24,9 @@ List and Tree View
 A toggle in the toolbar switches between two presentations of the same data:
 
 * **List**: a flat, sortable table of all guests. This is the default. It shows
-  the guest name, ID, status, remote, node, tags, CPU usage, memory usage,
-  uptime, and a column of per-guest actions. Click a column header to sort by
-  it, including by CPU or memory usage.
+  the guest name, ID, status, a column of per-guest actions, remote, node, tags,
+  CPU usage, memory usage, and uptime. Click a column header to sort by it,
+  including by CPU or memory usage.
 * **Tree**: the guests grouped by remote, each remote a collapsible parent with
   its guest count. The columns are the same except that the remote is implied by
   the group, so it is not repeated per row.

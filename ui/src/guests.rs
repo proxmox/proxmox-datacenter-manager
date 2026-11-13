@@ -964,6 +964,10 @@ fn flat_columns(
             .hidden(true)
             .get_property(|entry: &GuestEntry| entry.ha_state())
             .into(),
+        DataTableColumn::new(tr!("Actions"))
+            .width("210px")
+            .render(move |entry: &GuestEntry| guest_actions(&link, &acl, entry))
+            .into(),
         DataTableColumn::new(tr!("Remote"))
             .width("minmax(80px, 140px)")
             .get_property(|entry: &GuestEntry| entry.remote.as_str())
@@ -1007,10 +1011,6 @@ fn flat_columns(
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.uptime().cmp(&b.uptime()))
             .render(|entry: &GuestEntry| uptime_html(entry))
             .into(),
-        DataTableColumn::new(tr!("Actions"))
-            .width("210px")
-            .render(move |entry: &GuestEntry| guest_actions(&link, &acl, entry))
-            .into(),
     ])
 }
 
@@ -1050,6 +1050,13 @@ fn tree_columns(
             .hidden(true)
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => html! { {entry.ha_state()} },
+                _ => html! {},
+            })
+            .into(),
+        DataTableColumn::new(tr!("Actions"))
+            .width("210px")
+            .render(move |node: &GuestTreeNode| match node {
+                GuestTreeNode::Guest(entry) => guest_actions(&link, &acl, entry),
                 _ => html! {},
             })
             .into(),
@@ -1115,13 +1122,6 @@ fn tree_columns(
             .width("minmax(100px, 125px)")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => uptime_html(entry),
-                _ => html! {},
-            })
-            .into(),
-        DataTableColumn::new(tr!("Actions"))
-            .width("210px")
-            .render(move |node: &GuestTreeNode| match node {
-                GuestTreeNode::Guest(entry) => guest_actions(&link, &acl, entry),
                 _ => html! {},
             })
             .into(),
