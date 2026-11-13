@@ -25,7 +25,7 @@ use crate::pve::{
     render_config_readonly_hint,
 };
 use crate::remotes::RemoteTaskList;
-use crate::renderer::{render_panel_title, render_title_row};
+use crate::renderer::{render_label_shrinking_name, render_panel_title, render_title_row};
 use crate::widget::SnapshotWindow;
 
 #[derive(Clone, Debug, Properties, PartialEq)]
@@ -120,11 +120,13 @@ impl yew::Component for LxcPanelComp {
             props.info.tags.clone(),
             props.info.lock.clone(),
         );
-        let title = render_panel_title(
-            "cube",
-            tr! {"CT '{0}'", render_lxc_name(&props.info, true)},
-            None,
+        // a long name gives way, so that the type and the VMID around it stay visible
+        let title = render_label_shrinking_name(
+            tr! {"CT '{0}'", label},
+            &props.info.name,
+            &format!(" ({})", props.info.vmid),
         );
+        let title = render_panel_title("cube", title, None);
 
         let mut tabs = TabPanel::new()
             .router(true)
@@ -138,7 +140,7 @@ impl yew::Component for LxcPanelComp {
                 Tooltip::new(
                     // the icon alone, as in the resource lists, leaves room for the title
                     Button::new_icon("fa fa-external-link")
-                        .aria_label(tr!("Open the web UI of container {0}.", props.info.vmid))
+                        .aria_label(tr!("Open the web UI of container '{0}'.", label))
                         .on_activate({
                             let link = ctx.link().clone();
                             let remote = props.remote.clone();
@@ -154,7 +156,7 @@ impl yew::Component for LxcPanelComp {
                             }
                         }),
                 )
-                .tip(tr!("Open the web UI of container {0}.", props.info.vmid)),
+                .tip(tr!("Open the web UI of container '{0}'.", label)),
             )
             .with_item_builder(
                 TabBarItem::new()

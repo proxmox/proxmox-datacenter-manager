@@ -2,7 +2,7 @@ use proxmox_yew_comp::MeterLabel;
 use pwt::css::{AlignItems, FlexFit, FlexWrap, FontStyle, JustifyContent, TextAlign, TextTruncate};
 use pwt::prelude::*;
 use pwt::props::ContainerBuilder;
-use pwt::widget::{Badge, Column, Container, Fa, Panel, Row};
+use pwt::widget::{Badge, Column, Container, Fa, Panel, Row, Tooltip};
 
 use proxmox_human_byte::HumanByte;
 
@@ -117,7 +117,7 @@ pub(crate) fn separator() -> Container {
     Container::new().with_child(html! {<hr />}).padding_y(2)
 }
 
-pub(crate) fn render_tree_column(icon: Html, text: String) -> Row {
+pub(crate) fn render_tree_column(icon: Html, text: impl Into<Html>) -> Row {
     Row::new()
         .min_width(0)
         .class(AlignItems::Center)
@@ -131,11 +131,51 @@ pub(crate) fn render_tree_column(icon: Html, text: String) -> Row {
         )
 }
 
+/// Splits `text` into what comes before `name`, `name` and what follows, finding `name` by the
+/// `end` that follows it, so that a name that also occurs before it, like a guest called "VM" in
+/// "VM 'VM (100)'", is found at the right place.
+fn split_around_name<'a>(
+    text: &'a str,
+    name: &str,
+    end: &str,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    let start = text.find(&format!("{name}{end}"))?;
+    let (head, rest) = text.split_at(start);
+    let (name, tail) = rest.split_at(name.len());
+    Some((head, name, tail))
+}
+
+/// Returns `text` on one line in which only `name`, followed by `end`, is cut with an ellipsis if
+/// the text does not fit, so that what comes before and after it stays visible, for example the
+/// type and the VMID around the name of a guest. The tooltip shows the whole text.
+pub(crate) fn render_label_shrinking_name(text: String, name: &str, end: &str) -> Html {
+    let Some((head, name, tail)) = split_around_name(&text, name, end) else {
+        return Container::new().class(TextTruncate).with_child(text).into();
+    };
+    // `pre` keeps the spaces next to the name
+    let kept = |part: &str| {
+        Container::new()
+            .style("flex-shrink", "0")
+            .style("white-space", "pre")
+            .with_child(part.to_string())
+    };
+    let row = Row::new()
+        .min_width(0)
+        .with_child(kept(head))
+        .with_child(
+            Container::new()
+                .class(TextTruncate)
+                .with_child(name.to_string()),
+        )
+        .with_child(kept(tail));
+    Tooltip::new(row).style("min-width", "0").tip(text).into()
+}
+
 /// Returns the title of a resource panel, with optional extras like badges after the name.
 ///
 /// The header also holds the panel tools, so in a narrow panel the extras move below the name,
-/// and the name is truncated from its end, keeping IDs placed at its start readable.
-pub(crate) fn render_panel_title(icon: &str, name: String, extra: Option<Html>) -> Html {
+/// and the name is truncated.
+pub(crate) fn render_panel_title(icon: &str, name: impl Into<Html>, extra: Option<Html>) -> Html {
     Row::new()
         .class(FlexWrap::Wrap)
         .class(AlignItems::Center)
@@ -273,4 +313,23 @@ pub(crate) fn lines(lines: impl IntoIterator<Item = String>) -> Column {
             .into_iter()
             .map(|line| Container::new().with_child(line).into()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_around_name;
+
+    #[test]
+    fn name_in_label() {
+        let split = |text| split_around_name(text, "web", " (100)");
+        assert_eq!(split("VM 'web (100)'"), Some(("VM '", "web", " (100)'")));
+        assert_eq!(split("web (100)"), Some(("", "web", " (100)")));
+        assert_eq!(split("VM 100"), None);
+
+        // the name also occurs before it
+        assert_eq!(
+            split_around_name("VM 'VM (100)'", "VM", " (100)"),
+            Some(("VM '", "VM", " (100)'"))
+        );
+    }
 }
