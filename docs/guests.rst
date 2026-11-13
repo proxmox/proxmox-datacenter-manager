@@ -194,6 +194,8 @@ Templates have no power actions. The other icons are:
 
 * **Migrate**: migrate the guest to another node, within the same remote
   (cluster) or across remotes.
+* **Open Guest**: open the panel of the guest on the page of its remote, with
+  its status, notes, configuration, and tasks.
 * **More Actions**: a menu with the other power actions that the status of the
   guest allows, in the order of the "Shutdown" menu of a guest in Proxmox VE,
   then Snapshots and Open in PVE UI. For containers, it offers only Reboot and

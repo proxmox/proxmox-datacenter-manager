@@ -40,7 +40,7 @@ use pwt::widget::menu::MenuButton;
 use pwt::widget::{Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip, Trigger};
 
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
-use pdm_api_types::{PRIV_RESOURCE_MODIFY, RemoteUpid};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid};
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{
@@ -49,10 +49,11 @@ use crate::pve::utils::{
 };
 use crate::pve::{
     ConfirmGuestAction, GuestInfo, GuestRowActions, GuestType, PowerAction, PowerActionExt,
+    blocked_reason,
 };
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
-    get_deep_url,
+    get_deep_url, navigate_to,
     widget::{BulkActionWindow, MigrateWindow, SnapshotWindow, bulk_action_disabled_reason},
 };
 
@@ -257,6 +258,7 @@ pub enum RowAction {
     Power(PowerAction),
     Migrate,
     Snapshots,
+    OpenGuest,
 }
 
 pub enum Msg {
@@ -446,6 +448,10 @@ impl LoadableComponent for GuestPanelComp {
                         name,
                     ),
                     RowAction::Snapshots => ViewState::Snapshots(remote, entry.guest_info(), name),
+                    RowAction::OpenGuest => {
+                        navigate_to(ctx.link(), &remote, Some(&entry.resource));
+                        return false;
+                    }
                 };
                 ctx.link().change_view(Some(view_state));
             }
@@ -857,15 +863,17 @@ fn uptime_html(entry: &GuestEntry) -> Html {
     }
 }
 
-/// The width of the actions column: two icons and the menu button, which have their own spacing,
+/// The width of the actions column: three icons and the menu button, which have their own spacing,
 /// so the cells have no padding of their own.
-const ACTIONS_WIDTH: &str = "98px";
+const ACTIONS_WIDTH: &str = "128px";
 
 fn row_actions<'a>(
     link: &LoadableComponentScope<GuestPanelComp>,
     acl: &AclContext,
     entry: &'a GuestEntry,
 ) -> GuestRowActions<'a> {
+    let may_open = acl.check_privs(&["resource", &entry.remote], PRIV_RESOURCE_AUDIT);
+    let open_blocked = blocked_reason((!may_open).then_some("Resource.Audit"), None);
     let key = entry.key();
     let on_action = link.callback(move |action| Msg::RowAction(action, key.clone()));
     let on_open_pve_ui = {
@@ -888,6 +896,7 @@ fn row_actions<'a>(
         on_action.reform(|_| RowAction::Migrate),
         on_open_pve_ui,
     )
+    .with_open_guest(open_blocked, on_action.reform(|_| RowAction::OpenGuest))
     .with_snapshots(on_action.reform(|_| RowAction::Snapshots))
 }
 

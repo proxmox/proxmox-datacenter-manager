@@ -433,6 +433,7 @@ pub fn power_menu_entries(
 }
 
 const MIGRATE_ICON: &str = "fa fa-fw fa-paper-plane-o";
+const OPEN_GUEST_ICON: &str = "fa fa-fw fa-desktop";
 
 pub(crate) fn menu_entry(
     label: String,
@@ -453,6 +454,7 @@ pub struct GuestRowActions<'a> {
     migrate_blocked: Option<String>,
     on_power: Callback<PowerAction>,
     on_migrate: Callback<()>,
+    on_open_guest: Option<(Option<String>, Callback<()>)>,
     on_open_pve_ui: Callback<()>,
     on_snapshots: Option<Callback<()>>,
 }
@@ -477,9 +479,19 @@ impl<'a> GuestRowActions<'a> {
             guest,
             on_power,
             on_migrate,
+            on_open_guest: None,
             on_open_pve_ui,
             on_snapshots: None,
         }
+    }
+
+    pub fn with_open_guest(
+        mut self,
+        open_blocked: Option<String>,
+        on_open_guest: Callback<()>,
+    ) -> Self {
+        self.on_open_guest = Some((open_blocked, on_open_guest));
+        self
     }
 
     pub fn with_snapshots(mut self, on_snapshots: Callback<()>) -> Self {
@@ -487,11 +499,21 @@ impl<'a> GuestRowActions<'a> {
         self
     }
 
-    /// One power action by the status of the guest, Migrate, and a menu with the other actions.
+    /// One power action by the status of the guest, Migrate, optional Open Guest, and a menu with
+    /// the other actions.
     pub fn controls(&self) -> Html {
         let power = power_button_action(&self.guest).map(|action| {
             let on_activate = self.on_power.reform(move |_| action);
             action.icon(&self.guest, self.may_manage, on_activate)
+        });
+        let open_guest = self.on_open_guest.as_ref().map(|(blocked, on_open)| {
+            Tooltip::new(
+                ActionIcon::new(OPEN_GUEST_ICON)
+                    .aria_label(tr!("Open Guest"))
+                    .disabled(blocked.is_some())
+                    .on_activate(on_open.reform(|_| ())),
+            )
+            .tip(blocked.clone().unwrap_or_else(|| tr!("Open Guest")))
         });
 
         Row::new()
@@ -504,6 +526,7 @@ impl<'a> GuestRowActions<'a> {
                 tr!("Migrate"),
                 self.migrate_blocked.clone(),
             ))
+            .with_optional_child(open_guest)
             .with_child(more_actions_button(self.menu(false)))
             .into()
     }
@@ -519,7 +542,16 @@ impl<'a> GuestRowActions<'a> {
             let migrate = menu_entry(tr!("Migrate"), MIGRATE_ICON, self.migrate_blocked.clone())
                 .disabled(self.migrate_blocked.is_some())
                 .on_select(self.on_migrate.reform(|_| ()));
-            power.into_iter().chain([migrate]).collect()
+            let open_guest = self.on_open_guest.as_ref().map(|(blocked, on_open)| {
+                menu_entry(tr!("Open Guest"), OPEN_GUEST_ICON, blocked.clone())
+                    .disabled(blocked.is_some())
+                    .on_select(on_open.reform(|_| ()))
+            });
+            power
+                .into_iter()
+                .chain([migrate])
+                .chain(open_guest)
+                .collect()
         });
         let [orderly, may_lose_data] =
             power_menu_entries(&self.guest, self.may_manage, &self.on_power);
