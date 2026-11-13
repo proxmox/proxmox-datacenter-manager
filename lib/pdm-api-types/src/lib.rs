@@ -108,6 +108,7 @@ pub mod ceph;
 
 pub mod firewall;
 pub mod folders;
+pub mod permission_projection;
 
 pub mod remotes;
 

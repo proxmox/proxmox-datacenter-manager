@@ -7,6 +7,7 @@ use proxmox_access_control::init::AccessControlConfig as _;
 use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{UserInformation, http_err};
 
+use pdm_api_types::folders::folder_is_below;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::{AccessControlConfig, Authid, ConfigDigest, acl_path_components};
 use proxmox_section_config::typed::SectionConfigData;
@@ -14,6 +15,7 @@ use proxmox_section_config::typed::SectionConfigData;
 use super::Access;
 use crate::context::{Home, PdmApplication, PlacementError, PlacementIndex, Stamp};
 
+mod projection;
 #[cfg(test)]
 mod tests;
 
@@ -195,7 +197,12 @@ impl PlacementPermissions {
     /// Privileges granted somewhere below `path`, excluding grants confined to `path` itself. A
     /// placement source that cannot be read leaves out the part of the subtree it decides. The
     /// search over remotes stops once the mask has all `wanted` privileges.
-    fn below_mask(&self, auth: &Authid, path: &[&str], wanted: u64) -> Result<Below, Error> {
+    pub(super) fn below_mask(
+        &self,
+        auth: &Authid,
+        path: &[&str],
+        wanted: u64,
+    ) -> Result<Below, Error> {
         let unknown = |err| Ok((0, Some(err)));
         match path {
             ["resource"] => {
@@ -224,17 +231,19 @@ impl PlacementPermissions {
                 Ok(Home::Unfiled | Home::Filed(_)) => Ok((self.children_mask(auth, path)?, None)),
                 Err(err) => unknown(err),
             },
-            ["folder"] => match self.placement().and_then(|index| index.folders()) {
+            ["folder", names @ ..] => match self.placement().and_then(|index| index.folders()) {
                 Ok((tree, _)) => {
-                    let ids = tree.entries().keys();
-                    let mask = ids.fold(0, |mask, id| {
-                        mask | self.lookup_privs(auth, &["folder", id])
+                    let folder = names.join("/");
+                    let below = tree
+                        .paths()
+                        .filter(|path| folder.is_empty() || folder_is_below(&folder, path));
+                    let mask = below.fold(0, |mask, path| {
+                        mask | self.lookup_privs(auth, &["folder", path])
                     });
                     Ok((mask, None))
                 }
                 Err(err) => unknown(err),
             },
-            ["folder", ..] => Ok((0, None)),
             _ => Ok((self.children_mask(auth, path)?, None)),
         }
     }

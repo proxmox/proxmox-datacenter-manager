@@ -1454,6 +1454,18 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
+    /// Fetch effective target permissions for the current ticket session.
+    pub async fn permission_projection(
+        &self,
+    ) -> Result<pdm_api_types::permission_projection::PermissionProjection, Error> {
+        Ok(self
+            .0
+            .get("/api2/extjs/access/permission-projection")
+            .await?
+            .expect_json()?
+            .data)
+    }
+
     pub async fn read_acl(
         &self,
         path: Option<&str>,

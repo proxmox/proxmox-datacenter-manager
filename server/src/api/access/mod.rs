@@ -29,6 +29,10 @@ const SUBDIRS: SubdirMap = &sorted!([
     ("domains", &domains::ROUTER),
     ("password", &Router::new().put(&API_METHOD_CHANGE_PASSWORD)),
     (
+        "permission-projection",
+        &Router::new().get(&API_METHOD_PERMISSION_PROJECTION)
+    ),
+    (
         "permissions",
         &Router::new().get(&API_METHOD_LIST_PERMISSIONS)
     ),
@@ -153,6 +157,25 @@ fn check_password_change(access: &Access, userid: &Userid) -> Result<(), Error> 
         bail!("only superuser can edit pam credentials!");
     }
     access.check(&["access", "users"], PRIV_ACCESS_MODIFY)
+}
+
+#[api(
+    access: { permission: &Permission::Anybody },
+    returns: { type: pdm_api_types::permission_projection::PermissionProjection },
+)]
+/// Return the effective permission projection for this ticket session.
+pub fn permission_projection(
+    rpcenv: &dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<pdm_api_types::permission_projection::PermissionProjection, Error> {
+    let access = Access::new(rpcenv, &app)?;
+    if access.auth_id().is_token() {
+        http_bail!(
+            BAD_REQUEST,
+            "API tokens must query /access/permissions?path=<path>"
+        );
+    }
+    access.projection()
 }
 
 /// Check if a user is allowed to list someone's permissions.
