@@ -33,7 +33,7 @@ use pwt::props::{
 };
 use pwt::state::{KeyedSlabTree, PersistentState, Selection, Store, TreeStore};
 use pwt::widget::data_table::{
-    DataTable, DataTableCellRenderArgs, DataTableColumn, DataTableHeader,
+    DataTable, DataTableCellRenderArgs, DataTableColumn, DataTableHeader, DataTableMouseEvent,
 };
 use pwt::widget::form::Field;
 use pwt::widget::menu::MenuButton;
@@ -250,6 +250,8 @@ pub enum ViewState {
     Snapshots(String, GuestInfo, String),
     /// Run a bulk action on the guests in scope when it was chosen.
     Bulk(BulkGuestAction, Rc<Vec<GuestEntry>>),
+    /// The menu of a right click on the row of the guest with the given key, at the given position.
+    RowMenu(Key, (i32, i32)),
 }
 
 /// What a control of a guest row, or an entry of its menu, does with the guest.
@@ -273,6 +275,8 @@ pub enum Msg {
     ShowTask(RemoteUpid),
     UpdateAcl(AclContext),
     Bulk(BulkGuestAction),
+    /// Close the right-click menu if no other view replaced it.
+    CloseRowMenu(Key, (i32, i32)),
 }
 
 #[doc(hidden)]
@@ -449,6 +453,8 @@ impl LoadableComponent for GuestPanelComp {
                     ),
                     RowAction::Snapshots => ViewState::Snapshots(remote, entry.guest_info(), name),
                     RowAction::OpenGuest => {
+                        // closes the menu of a right click, which a dialog would replace
+                        ctx.link().change_view(None);
                         navigate_to(ctx.link(), &remote, Some(&entry.resource));
                         return false;
                     }
@@ -479,6 +485,12 @@ impl LoadableComponent for GuestPanelComp {
                 let guests = Rc::new(self.store.read().data().to_vec());
                 ctx.link()
                     .change_view(Some(ViewState::Bulk(action, guests)));
+            }
+            Msg::CloseRowMenu(key, position) => {
+                if self.dialog_state() == Some(&ViewState::RowMenu(key, position)) {
+                    ctx.link().change_view(None);
+                }
+                return false;
             }
         }
         true
@@ -592,7 +604,7 @@ impl LoadableComponent for GuestPanelComp {
         )
     }
 
-    fn main_view(&self, _ctx: &LoadableComponentContext<Self>) -> Html {
+    fn main_view(&self, ctx: &LoadableComponentContext<Self>) -> Html {
         let total = self.store.data_len();
         let visible = self.store.filtered_data_len();
 
@@ -617,17 +629,33 @@ impl LoadableComponent for GuestPanelComp {
         // the table stays in place while it shows nothing, so that it keeps its sort order and
         // column layout
         let display = (visible == 0).then_some("none");
+        let on_row_menu = {
+            let link = ctx.link().clone();
+            let store = self.store.clone();
+            move |event: &mut DataTableMouseEvent| {
+                // the remote groups of the tree keep the menu of the browser
+                if store.read().lookup_record(&event.record_key).is_none() {
+                    return;
+                }
+                event.prevent_default();
+                event.stop_propagation();
+                let position = (event.client_x(), event.client_y());
+                link.change_view(Some(ViewState::RowMenu(event.record_key.clone(), position)));
+            }
+        };
         let table: Html = match *self.view_mode {
             ViewMode::Flat => DataTable::new(self.flat_columns.clone(), self.store.clone())
                 .selection(self.selection.clone())
                 .striped(true)
                 .hover(true)
+                .on_row_context_click(on_row_menu)
                 .class(FlexFit)
                 .style("display", display)
                 .into(),
             ViewMode::Tree => DataTable::new(self.tree_columns.clone(), self.tree_store.clone())
                 .selection(self.selection.clone())
                 .hover(true)
+                .on_row_context_click(on_row_menu)
                 .class(FlexFit)
                 .style("display", display)
                 .into(),
@@ -732,6 +760,21 @@ impl LoadableComponent for GuestPanelComp {
                 .on_task(ctx.link().callback(Msg::ShowTask))
                 .into(),
             ),
+            ViewState::RowMenu(key, position) => {
+                let store = self.store.read();
+                let entry = store.lookup_record(key)?;
+                let menu = row_actions(ctx.link(), &self.acl_context, entry).menu(true);
+                let (x, y) = *position;
+                let key = key.clone();
+                Some(
+                    menu.at_position(x, y)
+                        .on_close(
+                            ctx.link()
+                                .callback(move |_| Msg::CloseRowMenu(key.clone(), (x, y))),
+                        )
+                        .into(),
+                )
+            }
         }
     }
 
@@ -876,12 +919,15 @@ fn row_actions<'a>(
     let open_blocked = blocked_reason((!may_open).then_some("Resource.Audit"), None);
     let key = entry.key();
     let on_action = link.callback(move |action| Msg::RowAction(action, key.clone()));
+    // Opened right in the click or key press: a window opened from a later update makes Firefox
+    // run that update's task queue again while it is still running, which breaks all menus.
     let on_open_pve_ui = {
         let link = link.clone();
         let remote = entry.remote.clone();
         let node = entry.node().to_string();
         let local_id = entry.resource.id();
         Callback::from(move |_| {
+            link.change_view(None);
             if let Some(url) = get_deep_url(&link, &remote, Some(&node), &local_id) {
                 let _ = window().open_with_url(&url.href());
             }

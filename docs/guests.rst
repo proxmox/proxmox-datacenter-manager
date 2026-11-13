@@ -28,12 +28,16 @@ A toggle in the toolbar switches between two presentations of the same data:
   CPU usage, memory usage, and uptime. Click a column header to sort by it,
   including by CPU or memory usage.
 * **Tree**: the guests grouped by remote, each remote a collapsible parent with
-  its guest count. The columns are the same except that the remote is implied by
-  the group, so it is not repeated per row.
+  its guest count. A filter hides the remotes without matching guests, and the
+  counts then cover only the matching guests. The columns are the same except
+  that the remote is implied by the group, so it is not repeated per row;
+  sorting is available on the usage columns ("CPU Usage", "Memory Usage", and
+  "Disk Usage").
 
 Further columns for the HA state, the pool, and the disk usage can be shown
-through the "Columns" entry in the menu of any column header. Proxmox VE reports
-the disk usage only for running containers.
+through the "Columns" entry in the menu of any column header. The CPU and memory
+usage columns are empty for guests without uptime, such as stopped guests and
+templates, and Proxmox VE reports the disk usage only for running containers.
 
 Filtering
 ---------
@@ -224,6 +228,9 @@ Templates have no power actions. The other icons are:
     below).
   * **Open in PVE UI**: open the guest in the backing Proxmox VE web interface
     in a new tab.
+
+Right-clicking a guest row, or pressing the Menu key on it, opens a menu with
+all row actions followed by the entries of its "More Actions" menu.
 
 While a task such as a backup, migration, or snapshot holds the configuration
 lock of a guest, a lock badge appears next to its name. The tooltip of a disabled

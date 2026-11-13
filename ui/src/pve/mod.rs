@@ -297,14 +297,7 @@ impl PowerActionExt for PowerAction {
         on_select: impl IntoEventCallback<MenuEvent>,
     ) -> MenuItem {
         let tip = self.tip(self.unavailable_reason(guest, may_manage));
-        // A tooltip widget would open inside the menu, squeezed and greyed with a disabled entry,
-        // so the browser shows this one.
-        let text: Html = match tip.is_empty() {
-            true => self.label().into(),
-            false => html! {<span title={tip.join("\n")}>{self.label()}</span>},
-        };
-        MenuItem::new(text)
-            .icon_class(self.icon_class())
+        menu_entry(self.label(), self.icon_class(), tip)
             .disabled(!self.is_enabled(guest, may_manage))
             .on_select(on_select)
     }
@@ -388,6 +381,23 @@ pub fn blocked_reason(missing_privilege: Option<&str>, lock: Option<&str>) -> Op
     }
 }
 
+/// A menu entry with a label and icon, and the lines of its tooltip, which tell what it does or why
+/// it is disabled.
+pub fn menu_entry(
+    label: String,
+    icon_class: &'static str,
+    tip: impl IntoIterator<Item = String>,
+) -> MenuItem {
+    let tip: Vec<String> = tip.into_iter().collect();
+    // A tooltip widget would open inside the menu, squeezed and greyed with a disabled entry, so
+    // the browser shows this one.
+    let text: Html = match tip.is_empty() {
+        true => label.into(),
+        false => html! {<span title={tip.join("\n")}>{label}</span>},
+    };
+    MenuItem::new(text).icon_class(icon_class)
+}
+
 /// Wraps an action icon with its label as accessible name and tooltip, adding the reason to the
 /// tooltip if the action is blocked.
 pub fn action_tooltip(icon: ActionIcon, label: String, blocked: Option<String>) -> Tooltip {
@@ -434,18 +444,6 @@ pub fn power_menu_entries(
 
 const MIGRATE_ICON: &str = "fa fa-fw fa-paper-plane-o";
 const OPEN_GUEST_ICON: &str = "fa fa-fw fa-desktop";
-
-pub(crate) fn menu_entry(
-    label: String,
-    icon_class: &'static str,
-    blocked: Option<String>,
-) -> MenuItem {
-    let text: Html = match &blocked {
-        Some(reason) => html! {<span title={reason.clone()}>{label}</span>},
-        None => label.into(),
-    };
-    MenuItem::new(text).icon_class(icon_class)
-}
 
 /// Shared row actions builder for a Proxmox VE guest in tables and trees.
 pub struct GuestRowActions<'a> {
