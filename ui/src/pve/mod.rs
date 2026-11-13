@@ -11,11 +11,11 @@ use yew::{
 
 use pwt::prelude::*;
 
-use pwt::css::{AlignItems, ColorScheme, FlexFit, FontColor};
+use pwt::css::{AlignItems, ColorScheme, FlexFit, FontColor, JustifyContent};
 use pwt::props::{ContainerBuilder, WidgetBuilder};
 use pwt::state::NavigationContainer;
 use pwt::widget::form::Checkbox;
-use pwt::widget::menu::{Menu, MenuButton, MenuEvent, MenuItem};
+use pwt::widget::menu::{Menu, MenuButton, MenuEntry, MenuEvent, MenuItem};
 use pwt::widget::{
     ActionIcon, Button, Column, Container, Fa, MessageBox, MessageBoxButtons, Panel, Row, Tooltip,
 };
@@ -28,7 +28,8 @@ use proxmox_yew_comp::{
 use proxmox_client::Error;
 
 use pdm_api_types::{
-    PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid,
+    PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY,
+    RemoteUpid,
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
@@ -92,19 +93,47 @@ pub fn shutdown_menu_actions(guest_type: GuestType) -> &'static [PowerAction] {
 /// [`shutdown_menu_actions`] that the user can trigger, like a stop. `None` if the button only
 /// opens its menu.
 pub fn shutdown_button_action(guest: &ResourceView, may_manage: bool) -> Option<PowerAction> {
-    if PowerAction::Shutdown.is_enabled(guest, may_manage) {
-        return Some(PowerAction::Shutdown);
-    }
     if PowerAction::Shutdown
         .blocked_by(guest, may_manage)
         .is_some()
     {
         return None;
     }
-    shutdown_menu_actions(guest.guest_type()?.into())
-        .iter()
-        .find(|action| action.is_enabled(guest, may_manage))
+    shutdown_for_status(guest)
+}
+
+/// The action that a shutdown stands for in the status of the guest: a shutdown, or the first
+/// action of [`shutdown_menu_actions`] that the status allows, like a stop of a paused VM.
+fn shutdown_for_status(guest: &ResourceView) -> Option<PowerAction> {
+    std::iter::once(&PowerAction::Shutdown)
+        .chain(shutdown_menu_actions(guest.guest_type()?.into()))
+        .find(|action| action.applies_to(guest))
         .copied()
+}
+
+/// The one power action that a guest row offers, by the status of the guest: a start or resume
+/// where the status allows one, else what a shutdown stands for, see [`shutdown_button_action`],
+/// like a stop of a guest in an error state. `None` for templates.
+pub fn power_button_action(guest: &ResourceView) -> Option<PowerAction> {
+    let start = PowerAction::start_or_resume(guest);
+    if start.applies_to(guest) {
+        return Some(start);
+    }
+    shutdown_for_status(guest)
+}
+
+/// The power actions that apply to the status of the guest besides its [`power_button_action`], in
+/// the order of the shutdown menu of Proxmox VE.
+pub fn menu_power_actions(guest: &ResourceView) -> Vec<PowerAction> {
+    let Some(guest_type) = guest.guest_type() else {
+        return Vec::new();
+    };
+    let button = power_button_action(guest);
+    std::iter::once(&PowerAction::Shutdown)
+        .chain(shutdown_menu_actions(guest_type.into()))
+        .filter(|action| Some(**action) != button && action.applies_to(guest))
+        .copied()
+        .collect()
 }
 
 /// Web interface helpers for [`PowerAction`].
@@ -385,6 +414,161 @@ pub fn shutdown_menu(
             .menu_item(guest, may_manage, move |_| on_action.emit(action))
             .into()
     }))
+}
+
+/// The entries of [`menu_power_actions`] of a guest in two groups: the actions that end, pause or
+/// restart the guest in an orderly way, then a stop and a reset, which may lose data.
+pub fn power_menu_entries(
+    guest: &ResourceView,
+    may_manage: bool,
+    on_action: &Callback<PowerAction>,
+) -> [Vec<MenuItem>; 2] {
+    let mut groups = [Vec::new(), Vec::new()];
+    for action in menu_power_actions(guest) {
+        let may_lose_data = matches!(action, PowerAction::Stop | PowerAction::Reset);
+        let entry = action.menu_item(guest, may_manage, on_action.reform(move |_| action));
+        groups[usize::from(may_lose_data)].push(entry);
+    }
+    groups
+}
+
+const MIGRATE_ICON: &str = "fa fa-fw fa-paper-plane-o";
+
+pub(crate) fn menu_entry(
+    label: String,
+    icon_class: &'static str,
+    blocked: Option<String>,
+) -> MenuItem {
+    let text: Html = match &blocked {
+        Some(reason) => html! {<span title={reason.clone()}>{label}</span>},
+        None => label.into(),
+    };
+    MenuItem::new(text).icon_class(icon_class)
+}
+
+/// Shared row actions builder for a Proxmox VE guest in tables and trees.
+pub struct GuestRowActions<'a> {
+    guest: ResourceView<'a>,
+    may_manage: bool,
+    migrate_blocked: Option<String>,
+    on_power: Callback<PowerAction>,
+    on_migrate: Callback<()>,
+    on_open_pve_ui: Callback<()>,
+    on_snapshots: Option<Callback<()>>,
+}
+
+impl<'a> GuestRowActions<'a> {
+    pub fn new(
+        guest: ResourceView<'a>,
+        acl: &AclContext,
+        remote: &str,
+        vmid: u32,
+        on_power: Callback<PowerAction>,
+        on_migrate: Callback<()>,
+        on_open_pve_ui: Callback<()>,
+    ) -> Self {
+        let may = |privs| check_guest_privs(acl, remote, vmid, privs);
+        Self {
+            may_manage: may(PRIV_RESOURCE_MANAGE),
+            migrate_blocked: blocked_reason(
+                (!may(PRIV_RESOURCE_MIGRATE)).then_some("Resource.Migrate"),
+                None,
+            ),
+            guest,
+            on_power,
+            on_migrate,
+            on_open_pve_ui,
+            on_snapshots: None,
+        }
+    }
+
+    pub fn with_snapshots(mut self, on_snapshots: Callback<()>) -> Self {
+        self.on_snapshots = Some(on_snapshots);
+        self
+    }
+
+    /// One power action by the status of the guest, Migrate, and a menu with the other actions.
+    pub fn controls(&self) -> Html {
+        let power = power_button_action(&self.guest).map(|action| {
+            let on_activate = self.on_power.reform(move |_| action);
+            action.icon(&self.guest, self.may_manage, on_activate)
+        });
+
+        Row::new()
+            .class(JustifyContent::FlexEnd)
+            .with_optional_child(power)
+            .with_child(action_tooltip(
+                ActionIcon::new(MIGRATE_ICON)
+                    .disabled(self.migrate_blocked.is_some())
+                    .on_activate(self.on_migrate.reform(|_| ())),
+                tr!("Migrate"),
+                self.migrate_blocked.clone(),
+            ))
+            .with_child(more_actions_button(self.menu(false)))
+            .into()
+    }
+
+    /// The menu of actions for this guest (`row_controls = true` prepends the row icon actions for
+    /// context menus).
+    pub fn menu(&self, row_controls: bool) -> Menu {
+        let row_entries = row_controls.then(|| {
+            let power = power_button_action(&self.guest).map(|action| {
+                let on_select = self.on_power.reform(move |_| action);
+                action.menu_item(&self.guest, self.may_manage, on_select)
+            });
+            let migrate = menu_entry(tr!("Migrate"), MIGRATE_ICON, self.migrate_blocked.clone())
+                .disabled(self.migrate_blocked.is_some())
+                .on_select(self.on_migrate.reform(|_| ()));
+            power.into_iter().chain([migrate]).collect()
+        });
+        let [orderly, may_lose_data] =
+            power_menu_entries(&self.guest, self.may_manage, &self.on_power);
+        let mut extra = Vec::new();
+        if let Some(on_snapshots) = &self.on_snapshots {
+            extra.push(
+                MenuItem::new(tr!("Snapshots"))
+                    .icon_class("fa fa-fw fa-history")
+                    .on_select(on_snapshots.reform(|_| ())),
+            );
+        }
+        extra.push(
+            MenuItem::new(tr!("Open in PVE UI"))
+                .icon_class("fa fa-fw fa-external-link")
+                .on_select(self.on_open_pve_ui.reform(|_| ())),
+        );
+        grouped_menu([
+            row_entries.unwrap_or_default(),
+            orderly,
+            may_lose_data,
+            extra,
+        ])
+    }
+}
+
+/// A menu of the groups of entries that are not empty, with a separator between them.
+pub fn grouped_menu(groups: impl IntoIterator<Item = Vec<MenuItem>>) -> Menu {
+    let mut menu = Menu::new();
+    let groups = groups.into_iter().filter(|group| !group.is_empty());
+    for (index, group) in groups.enumerate() {
+        if index > 0 {
+            menu.add_separator();
+        }
+        menu.add_items(group.into_iter().map(MenuEntry::from));
+    }
+    menu
+}
+
+/// The button at the end of a guest row with the menu of the actions that the row has no icon for.
+pub fn more_actions_button(menu: Menu) -> MenuButton {
+    let label = tr!("More Actions");
+    MenuButton::new("")
+        .class("pwt-button-text")
+        .icon_class("fa fa-fw fa-ellipsis-v")
+        .aria_label(label.clone())
+        .tabindex(-1)
+        .menu(menu)
+        // a tooltip would cover the opened menu
+        .attribute("title", label)
 }
 
 /// An icon that opens the [`shutdown_menu`] of a guest, for placing next to its shutdown icon. It
@@ -1161,6 +1345,58 @@ mod tests {
         for (guest, may_manage, expected) in cases {
             let action = shutdown_button_action(&guest.as_resource_view(), may_manage);
             assert_eq!(label(action), label(expected), "{guest:?}");
+        }
+    }
+
+    #[test]
+    fn power_button_by_status() {
+        let cases = [
+            (qemu("running", false), Some(PowerAction::Shutdown)),
+            (qemu("stopped", false), Some(PowerAction::Start)),
+            (qemu("paused", false), Some(PowerAction::Resume)),
+            (qemu("suspended", false), Some(PowerAction::Resume)),
+            (qemu("prelaunch", false), Some(PowerAction::Resume)),
+            (qemu("unknown", false), Some(PowerAction::Start)),
+            (qemu("io-error", false), Some(PowerAction::Stop)),
+            (qemu("internal-error", false), Some(PowerAction::Stop)),
+            (qemu("inmigrate", false), Some(PowerAction::Stop)),
+            (qemu("running", true), None),
+            (lxc("running"), Some(PowerAction::Shutdown)),
+            (lxc("stopped"), Some(PowerAction::Start)),
+            // HA does not change which primary power button fits the status
+            (
+                with_ha_state(qemu("stopped", false), "stopped"),
+                Some(PowerAction::Start),
+            ),
+        ];
+        let label = |action: Option<PowerAction>| action.map(|action| action.label());
+        for (guest, expected) in cases {
+            let action = power_button_action(&guest.as_resource_view());
+            assert_eq!(label(action), label(expected), "{guest:?}");
+        }
+    }
+
+    #[test]
+    fn menu_power_actions_by_status() {
+        let all_qemu = vec!["Reboot", "Pause", "Hibernate", "Stop", "Reset"];
+        let cases = [
+            (qemu("running", false), all_qemu.clone()),
+            (qemu("paused", false), vec!["Stop", "Reset"]),
+            (qemu("unknown", false), vec!["Stop", "Reset"]),
+            (qemu("io-error", false), vec!["Reset"]),
+            (qemu("stopped", false), vec![]),
+            (qemu("running", true), vec![]),
+            (lxc("running"), vec!["Reboot", "Stop"]),
+            (lxc("stopped"), vec![]),
+            // offered, but disabled with the reason
+            (with_ha_state(qemu("running", false), "started"), all_qemu),
+            // HA does not make an action apply that the status does not allow
+            (with_ha_state(qemu("stopped", false), "stopped"), vec![]),
+        ];
+        for (guest, expected) in cases {
+            let actions = menu_power_actions(&guest.as_resource_view());
+            let labels: Vec<String> = actions.iter().map(PowerAction::label).collect();
+            assert_eq!(labels, expected, "{guest:?}");
         }
     }
 }

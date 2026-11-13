@@ -180,16 +180,24 @@ want acted on, such as running containers or paused virtual machines.
 Guest Actions
 -------------
 
-The actions column offers the common life-cycle operations for each guest,
-enabled according to its current state:
+Each row offers the common life-cycle operations for its guest. The first icon
+is the power action that fits the status of the guest:
 
 * **Start**: power on a stopped guest.
-* **Resume**: continue a paused QEMU virtual machine. Offered instead of Start
-  for QEMU guests in a paused, suspended, or prelaunch state.
+* **Resume**: continue a QEMU virtual machine in a paused, suspended, or
+  prelaunch state.
 * **Shutdown**: gracefully shut down a running guest.
-* The arrow next to Shutdown opens a menu with the other power actions, like the
-  "Shutdown" button of a guest in Proxmox VE. For containers, it offers only
-  Reboot and Stop.
+* **Stop**: stop a guest in any other state immediately, for example a failed
+  one, see below.
+
+Templates have no power actions. The other icons are:
+
+* **Migrate**: migrate the guest to another node, within the same remote
+  (cluster) or across remotes.
+* **More Actions**: a menu with the other power actions that the status of the
+  guest allows, in the order of the "Shutdown" menu of a guest in Proxmox VE,
+  then Snapshots and Open in PVE UI. For containers, it offers only Reboot and
+  Stop.
 
   * **Reboot**: shut down a running guest and start it again, which applies
     pending configuration changes.
@@ -210,17 +218,16 @@ enabled according to its current state:
   * **Reset**: reset a QEMU virtual machine immediately, also one in a paused
     or failed state. This is like pressing the reset button of a computer and
     may cause data loss.
-
-* **Snapshots**: open the snapshot management dialog for the guest (see below).
-* **Migrate**: migrate the guest to another node, within the same remote
-  (cluster) or across remotes.
-* **Open in PVE UI**: open the guest in the backing Proxmox VE web interface in
-  a new tab.
+  * **Snapshots**: open the snapshot management dialog for the guest (see
+    below).
+  * **Open in PVE UI**: open the guest in the backing Proxmox VE web interface
+    in a new tab.
 
 While a task such as a backup, migration, or snapshot holds the configuration
-lock of a guest, a badge with the lock shows next to its name. The tooltip of a
-disabled action tells why, for example HA, a missing privilege, or the status of
-the guest.
+lock of a guest, a lock badge appears next to its name. The tooltip of a disabled
+action explains why it is unavailable, such as HA management or a missing
+privilege. Power actions disallowed by the guest's current status are omitted
+from the menu, while actions blocked for other reasons are shown disabled.
 
 The resource tree of a Proxmox VE remote offers the same power actions and
 Migrate. A selected guest's panel header offers Start or Resume, Shutdown with a menu of

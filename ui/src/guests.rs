@@ -32,17 +32,15 @@ use pwt::props::{
     WidgetStyleBuilder,
 };
 use pwt::state::{KeyedSlabTree, PersistentState, Selection, Store, TreeStore};
-use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
+use pwt::widget::data_table::{
+    DataTable, DataTableCellRenderArgs, DataTableColumn, DataTableHeader,
+};
 use pwt::widget::form::Field;
 use pwt::widget::menu::MenuButton;
-use pwt::widget::{
-    ActionIcon, Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip, Trigger,
-};
+use pwt::widget::{Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip, Trigger};
 
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
-use pdm_api_types::{
-    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY, RemoteUpid,
-};
+use pdm_api_types::{PRIV_RESOURCE_MODIFY, RemoteUpid};
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{
@@ -50,8 +48,7 @@ use crate::pve::utils::{
     resource_matches_filter,
 };
 use crate::pve::{
-    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
-    blocked_reason, check_guest_privs, shutdown_menu_icon,
+    ConfirmGuestAction, GuestInfo, GuestRowActions, GuestType, PowerAction, PowerActionExt,
 };
 use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
 use crate::{
@@ -254,10 +251,20 @@ pub enum ViewState {
     Bulk(BulkGuestAction, Rc<Vec<GuestEntry>>),
 }
 
+/// What a control of a guest row, or an entry of its menu, does with the guest.
+#[derive(Clone, Copy, PartialEq)]
+pub enum RowAction {
+    Power(PowerAction),
+    Migrate,
+    Snapshots,
+}
+
 pub enum Msg {
     LoadFinished(Vec<RemoteResources>),
     Filter(String),
     SetViewMode(ViewMode),
+    /// Carry out an action chosen in the row of the guest with the given key.
+    RowAction(RowAction, Key),
     GuestAction(PowerAction, Key, bool),
     /// Show the progress of a started task, deriving the task base URL from the
     /// UPID's own remote so concurrent actions on different remotes can't clobber it.
@@ -423,6 +430,24 @@ impl LoadableComponent for GuestPanelComp {
                 // viewer at the wrong remote
                 self.set_task_base_url(format!("/pve/remotes/{}/tasks", upid.remote()).into());
                 ctx.link().show_task_progress(upid.to_string());
+            }
+            Msg::RowAction(action, key) => {
+                let Some(entry) = self.store.read().lookup_record(&key).cloned() else {
+                    return false;
+                };
+                let remote = entry.remote.clone();
+                let name = entry.resource.name().to_string();
+                let view_state = match action {
+                    RowAction::Power(action) => ViewState::Confirm(action, key, remote),
+                    RowAction::Migrate => ViewState::Migrate(
+                        remote,
+                        entry.node().to_string(),
+                        entry.guest_info(),
+                        name,
+                    ),
+                    RowAction::Snapshots => ViewState::Snapshots(remote, entry.guest_info(), name),
+                };
+                ctx.link().change_view(Some(view_state));
             }
             Msg::GuestAction(action, key, overrule_shutdown) => {
                 let Some(entry) = self.store.read().lookup_record(&key).cloned() else {
@@ -832,110 +857,38 @@ fn uptime_html(entry: &GuestEntry) -> Html {
     }
 }
 
-fn guest_actions(
+/// The width of the actions column: two icons and the menu button, which have their own spacing,
+/// so the cells have no padding of their own.
+const ACTIONS_WIDTH: &str = "98px";
+
+fn row_actions<'a>(
     link: &LoadableComponentScope<GuestPanelComp>,
     acl: &AclContext,
-    entry: &GuestEntry,
-) -> Html {
+    entry: &'a GuestEntry,
+) -> GuestRowActions<'a> {
     let key = entry.key();
-    let guest = entry.resource.as_resource_view();
-    let template = entry.template();
-    let remote = entry.remote.clone();
-    let node = entry.node().to_string();
-    let local_id = entry.resource.id();
-    let guest_info = entry.guest_info();
-    let may_manage = check_guest_privs(acl, &remote, guest_info.vmid, PRIV_RESOURCE_MANAGE);
-    let may_migrate = check_guest_privs(acl, &remote, guest_info.vmid, PRIV_RESOURCE_MIGRATE);
-
-    let action_icon = |action: PowerAction| {
+    let on_action = link.callback(move |action| Msg::RowAction(action, key.clone()));
+    let on_open_pve_ui = {
         let link = link.clone();
-        let key = key.clone();
-        let remote = remote.clone();
-        action.icon(&guest, may_manage, move |_| {
-            link.change_view(Some(ViewState::Confirm(
-                action,
-                key.clone(),
-                remote.clone(),
-            )))
+        let remote = entry.remote.clone();
+        let node = entry.node().to_string();
+        let local_id = entry.resource.id();
+        Callback::from(move |_| {
+            if let Some(url) = get_deep_url(&link, &remote, Some(&node), &local_id) {
+                let _ = window().open_with_url(&url.href());
+            }
         })
     };
-
-    Row::new()
-        .class(JustifyContent::FlexEnd)
-        .with_optional_child((!template).then(|| action_icon(PowerAction::Shutdown)))
-        .with_optional_child((!template).then(|| {
-            let link = link.clone();
-            let key = key.clone();
-            let remote = remote.clone();
-            shutdown_menu_icon(&guest, may_manage, move |action| {
-                link.change_view(Some(ViewState::Confirm(
-                    action,
-                    key.clone(),
-                    remote.clone(),
-                )))
-            })
-        }))
-        .with_optional_child((!template).then(|| action_icon(PowerAction::start_or_resume(&guest))))
-        .with_child({
-            // Templates keep their existing snapshots; listing is always useful.
-            let remote = remote.clone();
-            let name = entry.resource.name().to_string();
-            Tooltip::new(
-                ActionIcon::new("fa fa-fw fa-history")
-                    .aria_label(tr!("Snapshots"))
-                    .on_activate({
-                        let link = link.clone();
-                        move |_| {
-                            link.change_view(Some(ViewState::Snapshots(
-                                remote.clone(),
-                                guest_info,
-                                name.clone(),
-                            )))
-                        }
-                    }),
-            )
-            .tip(tr!("Snapshots"))
-        })
-        .with_child({
-            let remote = remote.clone();
-            let node = node.clone();
-            let name = entry.resource.name().to_string();
-            let blocked = blocked_reason((!may_migrate).then_some("Resource.Migrate"), None);
-            action_tooltip(
-                ActionIcon::new("fa fa-fw fa-paper-plane-o")
-                    .disabled(blocked.is_some())
-                    .on_activate({
-                        let link = link.clone();
-                        move |_| {
-                            link.change_view(Some(ViewState::Migrate(
-                                remote.clone(),
-                                node.clone(),
-                                guest_info,
-                                name.clone(),
-                            )))
-                        }
-                    }),
-                tr!("Migrate"),
-                blocked,
-            )
-        })
-        .with_child(
-            Tooltip::new(
-                ActionIcon::new("fa fa-fw fa-external-link")
-                    .aria_label(tr!("Open in PVE UI"))
-                    .on_activate({
-                        let link = link.clone();
-                        move |_| {
-                            if let Some(url) = get_deep_url(&link, &remote, Some(&node), &local_id)
-                            {
-                                let _ = window().open_with_url(&url.href());
-                            }
-                        }
-                    }),
-            )
-            .tip(tr!("Open in PVE UI")),
-        )
-        .into()
+    GuestRowActions::new(
+        entry.resource.as_resource_view(),
+        acl,
+        &entry.remote,
+        entry.vmid(),
+        on_action.reform(RowAction::Power),
+        on_action.reform(|_| RowAction::Migrate),
+        on_open_pve_ui,
+    )
+    .with_snapshots(on_action.reform(|_| RowAction::Snapshots))
 }
 
 fn flat_columns(
@@ -965,8 +918,11 @@ fn flat_columns(
             .get_property(|entry: &GuestEntry| entry.ha_state())
             .into(),
         DataTableColumn::new(tr!("Actions"))
-            .width("210px")
-            .render(move |entry: &GuestEntry| guest_actions(&link, &acl, entry))
+            .width(ACTIONS_WIDTH)
+            .render_cell(move |args: &mut DataTableCellRenderArgs<GuestEntry>| {
+                args.add_class("pwt-px-0");
+                row_actions(&link, &acl, args.record()).controls()
+            })
             .into(),
         DataTableColumn::new(tr!("Remote"))
             .width("minmax(80px, 140px)")
@@ -1054,10 +1010,13 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("Actions"))
-            .width("210px")
-            .render(move |node: &GuestTreeNode| match node {
-                GuestTreeNode::Guest(entry) => guest_actions(&link, &acl, entry),
-                _ => html! {},
+            .width(ACTIONS_WIDTH)
+            .render_cell(move |args: &mut DataTableCellRenderArgs<GuestTreeNode>| {
+                args.add_class("pwt-px-0");
+                match args.record() {
+                    GuestTreeNode::Guest(entry) => row_actions(&link, &acl, entry).controls(),
+                    _ => html! {},
+                }
             })
             .into(),
         DataTableColumn::new(tr!("Node"))
