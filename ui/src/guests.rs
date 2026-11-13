@@ -46,7 +46,8 @@ use pdm_api_types::{
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{
-    guest_status_label, render_guest_lock, render_guest_tags, resource_matches_filter,
+    TagCount, guest_status_label, render_guest_lock, render_guest_tags_limited,
+    resource_matches_filter,
 };
 use crate::pve::{
     ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
@@ -60,6 +61,23 @@ use crate::{
 
 /// Auto-reload interval for the cross-remote resource list.
 const RELOAD_INTERVAL_MS: u32 = 10_000;
+
+/// The number of tags a row shows, the others are counted.
+const LIST_TAGS: usize = 1;
+/// The width at which the tag of a row is cut, about eight characters.
+const LIST_TAG_MAX_WIDTH: &str = "calc(8ch + 2 * var(--pwt-spacer-2))";
+
+/// The width of the tags column, at least the room for a tag at its maximum width, the count of
+/// the others (up to three characters), the gap between them and the padding of the cell.
+fn tags_column_width() -> String {
+    format!(
+        "minmax(calc({LIST_TAG_MAX_WIDTH} + 3ch + var(--pwt-spacer-1) + 2 * var(--pwt-spacer-2)), 1fr)"
+    )
+}
+
+fn render_tags(tags: &[String]) -> Html {
+    render_guest_tags_limited(tags, LIST_TAGS, LIST_TAG_MAX_WIDTH, TagCount::Text)
+}
 
 /// How the guest list is presented.
 #[derive(Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -931,11 +949,11 @@ fn flat_columns(
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.resource.name().cmp(b.resource.name()))
             .into(),
         DataTableColumn::new(tr!("ID"))
-            .width("80px")
+            .width("70px")
             .get_property_owned(|entry: &GuestEntry| entry.vmid())
             .into(),
         DataTableColumn::new(tr!("Status"))
-            .width("110px")
+            .width("90px")
             .render(|entry: &GuestEntry| status_html(entry))
             .sorter(|a: &GuestEntry, b: &GuestEntry| {
                 (a.template(), a.resource.status()).cmp(&(b.template(), b.resource.status()))
@@ -965,8 +983,8 @@ fn flat_columns(
             .get_property(|entry: &GuestEntry| entry.pool())
             .into(),
         DataTableColumn::new(tr!("Tags"))
-            .width("minmax(80px, 1fr)")
-            .render(|entry: &GuestEntry| render_guest_tags(entry.tags()).into())
+            .width(tags_column_width())
+            .render(|entry: &GuestEntry| render_tags(entry.tags()))
             .into(),
         DataTableColumn::new(tr!("CPU Usage"))
             .width("110px")
@@ -1014,14 +1032,14 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("ID"))
-            .width("80px")
+            .width("70px")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => html! { {entry.vmid()} },
                 _ => html! {},
             })
             .into(),
         DataTableColumn::new(tr!("Status"))
-            .width("110px")
+            .width("90px")
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => status_html(entry),
                 _ => html! {},
@@ -1051,9 +1069,9 @@ fn tree_columns(
             })
             .into(),
         DataTableColumn::new(tr!("Tags"))
-            .width("minmax(80px, 1fr)")
+            .width(tags_column_width())
             .render(|node: &GuestTreeNode| match node {
-                GuestTreeNode::Guest(entry) => render_guest_tags(entry.tags()).into(),
+                GuestTreeNode::Guest(entry) => render_tags(entry.tags()),
                 _ => html! {},
             })
             .into(),

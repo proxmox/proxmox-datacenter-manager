@@ -152,37 +152,53 @@ fn limit_tags(tags: &[String], limit: usize) -> (Vec<&str>, usize) {
     (shown, tags.count())
 }
 
-/// The width at which a tag of [`render_guest_tags_limited`] is cut, about a dozen characters.
-const TAG_MAX_WIDTH: &str = "calc(12ch + 2 * var(--pwt-spacer-2))";
+/// How [`render_guest_tags_limited`] shows the number of the tags it leaves out.
+#[derive(Clone, Copy, PartialEq)]
+pub enum TagCount {
+    /// A neutral chip next to the tags.
+    Chip,
+    /// Plain, subdued text, where room is scarce, as in a table cell.
+    Text,
+}
 
 /// Returns the first `limit` tags in one line, followed by the number of the others, with all tags
 /// in its tooltip. Where there is room for a few tags only, this keeps them readable, while
-/// [`render_guest_tags`] shrinks every tag. A long tag is cut at about a dozen characters.
-pub fn render_guest_tags_limited(tags: &[String], limit: usize) -> Html {
+/// [`render_guest_tags`] shrinks every tag. A tag longer than `max_width` is cut there.
+pub fn render_guest_tags_limited(
+    tags: &[String],
+    limit: usize,
+    max_width: &str,
+    count: TagCount,
+) -> Html {
     let (shown, others) = limit_tags(tags, limit);
     if shown.is_empty() {
         return Html::default();
     }
-    let row = Row::new()
-        .class("pve-tags")
-        .gap(2)
-        .children(shown.into_iter().map(|tag| {
-            render_guest_tag(tag)
-                .style("max-width", TAG_MAX_WIDTH)
-                .style("white-space", "nowrap")
-                .into()
-        }))
-        .with_optional_child((others > 0).then(|| {
-            // a plain chip, painted from the scheme like a badge
-            Container::new()
+    let others = (others > 0).then(|| {
+        let element = match count {
+            // painted from the scheme like a badge
+            TagCount::Chip => Container::new()
                 .class("pve-tag")
                 .class(ColorScheme::NeutralAlt)
                 .style("background-color", "var(--pwt-color-background)")
-                .style("color", "var(--pwt-color)")
-                .style("flex-shrink", "0")
+                .style("color", "var(--pwt-color)"),
+            TagCount::Text => Container::new().class(Opacity::ThreeQuarters),
+        };
+        element
+            .style("flex-shrink", "0")
+            .style("white-space", "nowrap")
+            .with_child(format!("+{others}"))
+    });
+    let row = Row::new()
+        .class("pve-tags")
+        .gap(if count == TagCount::Chip { 2 } else { 1 })
+        .children(shown.into_iter().map(|tag| {
+            render_guest_tag(tag)
+                .style("max-width", max_width.to_string())
                 .style("white-space", "nowrap")
-                .with_child(format!("+{others}"))
-        }));
+                .into()
+        }))
+        .with_optional_child(others);
     Tooltip::new(row)
         .style("min-width", "0")
         .rich_tip(render_guest_tags(tags).class(FlexWrap::Wrap))

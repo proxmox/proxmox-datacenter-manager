@@ -22,11 +22,13 @@ use pdm_api_types::{ConfigurationState, PRIV_RESOURCE_MODIFY};
 
 use crate::renderer::render_panel_header;
 
-use super::utils::{render_guest_tag, render_guest_tags_limited};
+use super::utils::{TagCount, render_guest_tag, render_guest_tags_limited};
 use super::{GuestInfo, GuestType, action_tooltip, config_change_blocked};
 
 /// The number of tags the panel header shows, the others are counted.
 const HEADER_TAGS: usize = 5;
+/// The width at which a tag in the panel header is cut, about a dozen characters.
+const HEADER_TAG_MAX_WIDTH: &str = "calc(12ch + 2 * var(--pwt-spacer-2))";
 
 #[derive(Clone, PartialEq, Properties)]
 pub struct GuestTags {
@@ -320,7 +322,12 @@ impl Component for PdmGuestTags {
                 .gap(2)
                 .class(AlignItems::Center)
                 .min_width(0)
-                .with_child(render_guest_tags_limited(tags, HEADER_TAGS))
+                .with_child(render_guest_tags_limited(
+                    tags,
+                    HEADER_TAGS,
+                    HEADER_TAG_MAX_WIDTH,
+                    TagCount::Chip,
+                ))
                 .with_child(edit);
             (None, Some(line.into()))
         };
