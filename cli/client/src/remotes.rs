@@ -8,6 +8,7 @@ use proxmox_schema::property_string::PropertyString;
 use proxmox_schema::{ApiType, ReturnType, api, property_string};
 
 use pdm_api_types::CERT_FINGERPRINT_SHA256_SCHEMA;
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remotes::{
     CREATE_TOKEN_SCHEMA, DeletableRemoteProperty, NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType,
     RemoteUpdater, TlsProbeOutcome,
@@ -70,10 +71,19 @@ async fn show_remote(id: String) -> Result<(), Error> {
     Ok(())
 }
 
-#[api]
-/// List all the remotes this instance is managing.
-async fn list_remotes() -> Result<(), Error> {
-    let entries = client()?.list_remotes().await?;
+#[api(
+    input: {
+        properties: {
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
+        }
+    }
+)]
+/// List remotes, optionally restricted to a folder subtree.
+async fn list_remotes(folder: Option<String>) -> Result<(), Error> {
+    let entries = client()?.list_remotes(folder.as_deref()).await?;
 
     let output_format = env().format_args.output_format;
     if output_format == OutputFormat::Text {
@@ -88,6 +98,9 @@ async fn list_remotes() -> Result<(), Error> {
                 RemoteType::Pbs => println!("Proxmox Backup Server node {}:", entry.id),
             }
             println!("    auth id: {}", entry.authid);
+            if let Some(folder) = entry.folder.as_deref() {
+                println!("    folder: {folder}");
+            }
             if entry.is_disabled() {
                 println!("    disabled: true");
             }
@@ -298,10 +311,21 @@ async fn remote_version(id: String) -> Result<(), Error> {
     Ok(())
 }
 
-#[api]
-/// Show the status of each remote, from the data that was last collected from it.
-async fn remote_status() -> Result<(), Error> {
-    let entries = client()?.remote_status().await?;
+#[api(
+    input: {
+        properties: {
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
+        }
+    }
+)]
+/// Show the last collected status of each remote, optionally limited to a folder subtree.
+async fn remote_status(folder: Option<String>) -> Result<(), Error> {
+    let entries = client()?
+        .remote_status_with_versions(folder.as_deref(), false)
+        .await?;
 
     let output_format = env().format_args.output_format;
     if output_format != OutputFormat::Text {

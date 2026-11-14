@@ -22,6 +22,7 @@ pub mod upid;
 
 pub mod acl;
 pub mod config;
+pub mod folders;
 pub mod metric_collection;
 pub mod pbs;
 pub mod pve;
@@ -178,6 +179,7 @@ fn main_do() -> Result<(), Error> {
         .insert("metric-collection", metric_collection::cli())
         .insert("pbs", pbs::cli())
         .insert("pve", pve::cli())
+        .insert("folder", folders::cli())
         .insert("remote", remotes::cli())
         .insert("resources", resources::cli())
         .insert("subscriptions", subscriptions::cli())

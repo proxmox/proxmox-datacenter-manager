@@ -98,6 +98,9 @@ fn list_remotes(param: Value, rpcenv: &mut dyn RpcEnvironment) -> Result<(), Err
                 RemoteType::Pbs => println!("Proxmox Backup Server node {}:", entry.id),
             }
             println!("    auth id: {}", entry.authid);
+            if let Some(folder) = &entry.folder {
+                println!("    folder: {folder}");
+            }
             if entry.is_disabled() {
                 println!("    disabled: true");
             }

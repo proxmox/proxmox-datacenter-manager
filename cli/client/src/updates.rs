@@ -8,6 +8,7 @@ use proxmox_router::cli::{
 use proxmox_schema::api;
 
 use pdm_api_types::VIEW_ID_SCHEMA;
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remote_updates::{
     NodeUpdateStatus, ProductRepositoryStatus, RemoteUpdateStatus,
 };
@@ -31,14 +32,20 @@ pub fn cli() -> CommandLineInterface {
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
         },
     },
 )]
 /// Show the pending updates and the repository status of all remote nodes.
 ///
 /// The summary shows the state of the last refresh, see 'updates refresh'.
-async fn update_summary(view: Option<String>) -> Result<(), Error> {
-    let summary = client()?.remote_update_summary(view.as_deref()).await?;
+async fn update_summary(view: Option<String>, folder: Option<String>) -> Result<(), Error> {
+    let summary = client()?
+        .remote_update_summary(view.as_deref(), folder.as_deref())
+        .await?;
 
     let output_format = env().format_args.output_format;
     if output_format != OutputFormat::Text {

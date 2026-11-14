@@ -341,6 +341,7 @@ impl LoadableComponent for ZoneTreeComponent {
                     None,
                     ResourceType::PveNetwork,
                     None,
+                    None,
                     Some(&search.to_string()),
                 )
                 .await

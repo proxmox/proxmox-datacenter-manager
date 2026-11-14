@@ -749,7 +749,7 @@ async fn load_firewall_status(
 ) -> Result<Vec<pdm_api_types::firewall::RemoteFirewallStatus>, FirewallError> {
     match scope {
         Scope::All => crate::pdm_client()
-            .pve_get_firewall_status()
+            .pve_get_firewall_status(None)
             .await
             .map_err(|e| FirewallError::StatusLoadFailed {
                 scope: scope.clone(),
@@ -786,7 +786,7 @@ async fn load_firewall_status(
 
 async fn load_remotes() -> Result<Vec<String>, FirewallError> {
     let remotes = crate::pdm_client()
-        .list_remotes()
+        .list_remotes(None)
         .await
         .map_err(|e| FirewallError::RemoteListLoadFailed(crate::error_text(&e)))?;
 

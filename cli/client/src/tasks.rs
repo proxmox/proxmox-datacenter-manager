@@ -15,6 +15,7 @@ use proxmox_router::cli::{
 };
 use proxmox_schema::{ApiType, ReturnType, Schema, StringSchema, api};
 
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use pdm_api_types::{
     NODE_SCHEMA, NODE_TASKS_LIST_TASKS_RETURN_TYPE, REMOTE_TASK_VMID_SCHEMA, RemoteUpid,
@@ -91,6 +92,10 @@ pub fn remote_cli(list: CliCommand) -> CommandLineInterface {
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
             filters: {
                 type: TaskFilters,
                 flatten: true,
@@ -109,6 +114,7 @@ async fn list_tasks(
     node: Option<String>,
     vmid: Option<u32>,
     view: Option<String>,
+    folder: Option<String>,
     filters: TaskFilters,
 ) -> Result<(), Error> {
     if vmid.is_some() && remote.is_none() {
@@ -121,6 +127,7 @@ async fn list_tasks(
             node.as_deref(),
             vmid,
             view.as_deref(),
+            folder.as_deref(),
         )
         .await?;
     print_task_list(tasks, &NODE_TASKS_LIST_TASKS_RETURN_TYPE)

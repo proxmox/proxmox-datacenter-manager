@@ -805,7 +805,7 @@ impl LoadableComponent for GuestPanelComp {
             // search is left empty, so failed remotes are still returned).
             // `None` lets the server apply its default cache max-age.
             let remotes = crate::pdm_client()
-                .resources(None, None)
+                .resources(None, None, None)
                 .await
                 .map_err(crate::shown_error)?;
             link.send_message(Msg::LoadFinished(remotes));

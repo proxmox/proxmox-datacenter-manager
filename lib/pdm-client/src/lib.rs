@@ -30,6 +30,8 @@ use pbs_api_types::percent_encoding::percent_encode_component;
 use proxmox_client::{ApiPathBuilder, Error, HttpApiClient};
 use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 
+mod folders;
+
 use types::*;
 /// For convenience we reexport all the api types the client uses.
 pub mod types {
@@ -130,13 +132,12 @@ pub struct PveListStoragesFilter {
 }
 
 impl<T: HttpApiClient> PdmClient<T> {
-    pub async fn list_remotes(&self) -> Result<Vec<Remote>, Error> {
-        Ok(self
-            .0
-            .get("/api2/extjs/remotes/remote")
-            .await?
-            .expect_json()?
-            .data)
+    /// List the remotes, optionally limited to a folder subtree.
+    pub async fn list_remotes(&self, folder: Option<&str>) -> Result<Vec<Remote>, Error> {
+        let path = ApiPathBuilder::new("/api2/extjs/remotes/remote")
+            .maybe_arg("folder", &folder)
+            .build();
+        Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
     pub async fn add_remote(
@@ -210,15 +211,18 @@ impl<T: HttpApiClient> PdmClient<T> {
     pub async fn remote_status(
         &self,
     ) -> Result<Vec<pdm_api_types::remotes::RemoteStatusSummary>, Error> {
-        self.remote_status_with_versions(false).await
+        self.remote_status_with_versions(None, false).await
     }
 
-    /// Get remote status, optionally querying the nodes for their installed product versions.
+    /// Get remote status, optionally limited to a folder subtree and querying the nodes for their
+    /// installed product versions.
     pub async fn remote_status_with_versions(
         &self,
+        folder: Option<&str>,
         refresh_versions: bool,
     ) -> Result<Vec<pdm_api_types::remotes::RemoteStatusSummary>, Error> {
         let path = ApiPathBuilder::new("/api2/extjs/remotes/status")
+            .maybe_arg("folder", &folder)
             .maybe_arg("refresh-versions", &refresh_versions.then_some(true))
             .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
@@ -494,8 +498,10 @@ impl<T: HttpApiClient> PdmClient<T> {
         node: Option<&str>,
         vmid: Option<u32>,
         view: Option<&str>,
+        folder: Option<&str>,
     ) -> Result<Vec<TaskListItem>, Error> {
         let path = remote_task_query("/api2/extjs/remotes/tasks/list", filters, remote, view)
+            .maybe_arg("folder", &folder)
             .maybe_arg("node", &node)
             .maybe_arg("vmid", &vmid)
             .build();
@@ -508,6 +514,7 @@ impl<T: HttpApiClient> PdmClient<T> {
         filters: &TaskFilters,
         remote: Option<&str>,
         view: Option<&str>,
+        folder: Option<&str>,
     ) -> Result<TaskStatistics, Error> {
         let path = remote_task_query(
             "/api2/extjs/remotes/tasks/statistics",
@@ -515,6 +522,7 @@ impl<T: HttpApiClient> PdmClient<T> {
             remote,
             view,
         )
+        .maybe_arg("folder", &folder)
         .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
@@ -556,9 +564,12 @@ impl<T: HttpApiClient> PdmClient<T> {
 
     pub async fn pve_get_firewall_status(
         &self,
+        folder: Option<&str>,
     ) -> Result<Vec<pdm_api_types::firewall::RemoteFirewallStatus>, Error> {
-        let path = "/api2/extjs/pve/firewall/status";
-        Ok(self.0.get(path).await?.expect_json()?.data)
+        let path = ApiPathBuilder::new("/api2/extjs/pve/firewall/status")
+            .maybe_arg("folder", &folder)
+            .build();
+        Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
     pub async fn pve_cluster_firewall_status(
@@ -1475,7 +1486,7 @@ impl<T: HttpApiClient> PdmClient<T> {
             .arg("exact", exact as u8)
             .maybe_arg("path", &path)
             .build();
-        decode_acl_list(self.0.get(&query).await?)
+        decode_with_digest(self.0.get(&query).await?)
     }
 
     pub async fn update_acl(
@@ -1667,8 +1678,9 @@ impl<T: HttpApiClient> PdmClient<T> {
         &self,
         max_age: Option<u64>,
         view: Option<&str>,
+        folder: Option<&str>,
     ) -> Result<Vec<RemoteResources>, Error> {
-        self.list_resources(max_age, None, view, None).await
+        self.list_resources(max_age, None, view, folder, None).await
     }
 
     pub async fn resources_by_type(
@@ -1676,28 +1688,42 @@ impl<T: HttpApiClient> PdmClient<T> {
         max_age: Option<u64>,
         resource_type: ResourceType,
         view: Option<&str>,
+        folder: Option<&str>,
         search: Option<&str>,
     ) -> Result<Vec<RemoteResources>, Error> {
-        self.list_resources(max_age, Some(resource_type), view, search)
+        self.list_resources(max_age, Some(resource_type), view, folder, search)
             .await
     }
 
-    /// List the resources of all remotes, optionally limited to a resource type, a view, or the
-    /// resources matching the search terms.
+    /// List the resources of all remotes, optionally limited to a resource type, a view, a folder
+    /// subtree, or the resources matching the search terms.
     pub async fn list_resources(
         &self,
         max_age: Option<u64>,
         resource_type: Option<ResourceType>,
         view: Option<&str>,
+        folder: Option<&str>,
         search: Option<&str>,
     ) -> Result<Vec<RemoteResources>, Error> {
         let path = ApiPathBuilder::new("/api2/extjs/resources/list")
+            .maybe_arg("folder", &folder)
             .maybe_arg("max-age", &max_age)
             .maybe_arg("resource-type", &resource_type)
             .maybe_arg("view", &view)
             .maybe_arg("search", &search)
             .build();
 
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// Get the aggregated resource status, optionally limited to a folder subtree.
+    pub async fn resources_status(
+        &self,
+        folder: Option<&str>,
+    ) -> Result<pdm_api_types::resource::ResourcesStatus, Error> {
+        let path = ApiPathBuilder::new("/api2/extjs/resources/status")
+            .maybe_arg("folder", &folder)
+            .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
@@ -2335,21 +2361,25 @@ impl<T: HttpApiClient> PdmClient<T> {
         Ok(self.0.post(&path, &params).await?.expect_json()?.data)
     }
 
-    /// Get remote update summary, optionally limited to the nodes of a view.
+    /// Get remote update summary, optionally limited to the nodes of a view or a folder subtree.
     pub async fn remote_update_summary(
         &self,
         view: Option<&str>,
+        folder: Option<&str>,
     ) -> Result<pdm_api_types::remote_updates::UpdateSummary, Error> {
-        self.remote_update_summary_with_kernel(view, false).await
+        self.remote_update_summary_with_kernel(view, folder, false)
+            .await
     }
 
     /// Get the update summary, optionally including the kernel comparison for audited nodes.
     pub async fn remote_update_summary_with_kernel(
         &self,
         view: Option<&str>,
+        folder: Option<&str>,
         include_kernel: bool,
     ) -> Result<pdm_api_types::remote_updates::UpdateSummary, Error> {
         let path = ApiPathBuilder::new("/api2/extjs/remotes/updates/summary")
+            .maybe_arg("folder", &folder)
             .maybe_arg("include-kernel", &include_kernel.then_some(true))
             .maybe_arg("view", &view)
             .build();
@@ -3041,9 +3071,9 @@ pub enum AclRecipient<'a> {
     Group(&'a str),
 }
 
-fn decode_acl_list(
+fn decode_with_digest<T: serde::de::DeserializeOwned>(
     response: proxmox_client::HttpApiResponse,
-) -> Result<(Vec<AclListItem>, Option<ConfigDigest>), Error> {
+) -> Result<(T, Option<ConfigDigest>), Error> {
     let mut res = response.expect_json()?;
     Ok((res.data, res.attribs.remove("digest").map(ConfigDigest)))
 }
@@ -3090,12 +3120,13 @@ mod tests {
         let entry = serde_json::json!({"path":"/", "ugid":"user@pdm", "ugid_type":"user",
             "propagate":true, "roleid":"CustomRole"});
         let body = serde_json::json!({"data":[entry], "digest":"revision", "success":true});
-        let (entries, digest) = super::decode_acl_list(proxmox_client::HttpApiResponse {
-            status: 200,
-            content_type: Some("application/json".into()),
-            body: serde_json::to_vec(&body).unwrap(),
-        })
-        .unwrap();
+        let (entries, digest) =
+            super::decode_with_digest::<Vec<super::AclListItem>>(proxmox_client::HttpApiResponse {
+                status: 200,
+                content_type: Some("application/json".into()),
+                body: serde_json::to_vec(&body).unwrap(),
+            })
+            .unwrap();
         assert_eq!(serde_json::to_value(entries).unwrap(), body["data"]);
         assert_eq!(digest.unwrap().0, body["digest"]);
     }

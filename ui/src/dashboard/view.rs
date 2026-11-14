@@ -601,7 +601,7 @@ impl ViewComp {
                             ..Default::default()
                         };
                         let res = pdm_client()
-                            .remote_task_statistics(&filters, None, view.as_deref())
+                            .remote_task_statistics(&filters, None, view.as_deref(), None)
                             .await
                             .map_err(Error::from);
                         link.send_message(Msg::LoadingResult(LoadingResult::TaskStatistics(res)));
@@ -620,6 +620,7 @@ impl ViewComp {
                                     None,
                                     None,
                                     view,
+                                    None,
                                 )
                                 .await
                                 .map_err(Error::from);
@@ -655,6 +656,7 @@ impl ViewComp {
                         let res = pdm_client()
                             .remote_update_summary_with_kernel(
                                 view.as_deref(),
+                                None,
                                 required.node_attention,
                             )
                             .await
@@ -676,7 +678,9 @@ impl ViewComp {
 
                 let inventory_future = async {
                     if let Some(view) = view.as_deref() {
-                        let mut res = pdm_client().resources(Some(max_age), Some(view)).await;
+                        let mut res = pdm_client()
+                            .resources(Some(max_age), Some(view), None)
+                            .await;
                         if required.node_attention {
                             let nodes = res
                                 .as_mut()
@@ -689,7 +693,7 @@ impl ViewComp {
                         )));
                     } else if required.node_attention {
                         let nodes = pdm_client()
-                            .resources_by_type(Some(max_age), ResourceType::Node, None, None)
+                            .resources_by_type(Some(max_age), ResourceType::Node, None, None, None)
                             .await
                             .map_err(Error::from);
                         link.send_message(Msg::LoadingResult(LoadingResult::Nodes(nodes)));

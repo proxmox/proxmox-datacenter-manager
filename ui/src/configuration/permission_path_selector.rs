@@ -70,7 +70,7 @@ impl PdmPermissionPathSelector {
     async fn get_paths() -> Result<Vec<String>, Error> {
         let mut paths = Self::get_view_paths().await?;
 
-        if let Ok(remotes) = pdm_client().list_remotes().await {
+        if let Ok(remotes) = pdm_client().list_remotes(None).await {
             paths.extend(
                 remotes
                     .into_iter()

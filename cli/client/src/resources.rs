@@ -11,6 +11,7 @@ use proxmox_router::cli::{
 use proxmox_schema::api;
 
 use pdm_api_types::VIEW_ID_SCHEMA;
+use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::resource::{self, Resource, ResourceType};
 
 use crate::{client, env};
@@ -40,6 +41,10 @@ pub fn cli() -> CommandLineInterface {
                 type: ResourceType,
                 optional: true,
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
             view: {
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
@@ -60,9 +65,16 @@ async fn get_resources(
     resource_type: Option<ResourceType>,
     view: Option<String>,
     search: Option<String>,
+    folder: Option<String>,
 ) -> Result<(), Error> {
     let mut resources = client()?
-        .list_resources(max_age, resource_type, view.as_deref(), search.as_deref())
+        .list_resources(
+            max_age,
+            resource_type,
+            view.as_deref(),
+            folder.as_deref(),
+            search.as_deref(),
+        )
         .await?;
     let output_format = env().format_args.output_format;
     if output_format == OutputFormat::Text {

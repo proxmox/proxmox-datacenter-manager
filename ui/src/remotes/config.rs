@@ -167,7 +167,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             let client = crate::pdm_client();
             let (remotes, status) = futures::join!(
                 load_remotes(),
-                client.remote_status_with_versions(refresh_versions)
+                client.remote_status_with_versions(None, refresh_versions)
             );
             // Errors are shown inline, as a failed load would replace an open dialog.
             link.send_message(Msg::Loaded(

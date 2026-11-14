@@ -460,7 +460,7 @@ impl LoadableComponent for UpdateTreeComponent {
             let client = pdm_client();
 
             let updates = client
-                .remote_update_summary(None)
+                .remote_update_summary(None, None)
                 .await
                 .map_err(crate::shown_error)?;
             link.send_message(Self::Message::LoadFinished(updates));

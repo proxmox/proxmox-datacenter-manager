@@ -104,7 +104,7 @@ impl PdmFilteredTasks {
         };
 
         Ok(crate::pdm_client()
-            .list_remote_tasks(&filters, remote, None, None, view.as_deref())
+            .list_remote_tasks(&filters, remote, None, None, view.as_deref(), None)
             .await?)
     }
 }
