@@ -20,6 +20,10 @@ pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
         .insert("list", CliCommand::new(&API_METHOD_LIST_REMOTES))
         .insert(
+            "show",
+            CliCommand::new(&API_METHOD_SHOW_REMOTE).arg_param(&["id"]),
+        )
+        .insert(
             "add",
             CliCommand::new(&API_METHOD_ADD_REMOTE).arg_param(&["type", "id"]),
         )
@@ -45,6 +49,25 @@ pub fn cli() -> CommandLineInterface {
             CliCommand::new(&API_METHOD_SET_FINGERPRINT).arg_param(&["id", "node", "fingerprint"]),
         )
         .into()
+}
+
+#[api(
+    input: {
+        properties: {
+            id: { schema: REMOTE_ID_SCHEMA },
+        }
+    }
+)]
+/// Show a remote's configuration.
+async fn show_remote(id: String) -> Result<(), Error> {
+    let remote = client()?.remote_config(&id).await?;
+    format_and_print_result_full(
+        &mut serde_json::to_value(remote)?,
+        &ReturnType::new(false, &Remote::API_SCHEMA),
+        &env().format_args.output_format.to_string(),
+        &Default::default(),
+    );
+    Ok(())
 }
 
 #[api]

@@ -13,10 +13,36 @@ use pdm_api_types::remotes::{
 };
 use pdm_api_types::subscription::{RemoteSubscriptionState, RemoteSubscriptions};
 use server::api as dc_api;
+use server::context::PdmApplication;
+
+#[api(input: {properties: {
+    id: {schema: REMOTE_ID_SCHEMA},
+    "output-format": {schema: OUTPUT_FORMAT, optional: true},
+}})]
+/// Show a remote's configuration.
+fn show_remote(
+    id: String,
+    param: Value,
+    rpcenv: &mut dyn RpcEnvironment,
+    #[state] app: PdmApplication,
+) -> Result<(), Error> {
+    let remote = dc_api::remotes::remote_config(id, rpcenv, app)?;
+    format_and_print_result_full(
+        &mut serde_json::to_value(remote)?,
+        &dc_api::remotes::API_METHOD_REMOTE_CONFIG.returns,
+        &get_output_format(&param),
+        &Default::default(),
+    );
+    Ok(())
+}
 
 pub fn cli() -> CommandLineInterface {
     CliCommandMap::new()
         .insert("list", CliCommand::new(&API_METHOD_LIST_REMOTES))
+        .insert(
+            "show",
+            CliCommand::new(&API_METHOD_SHOW_REMOTE).arg_param(&["id"]),
+        )
         .insert(
             "subscriptions",
             CliCommand::new(&API_METHOD_GET_REMOTE_SUBSCRIPTIONS),
