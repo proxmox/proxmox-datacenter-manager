@@ -601,45 +601,6 @@ pub fn more_actions_button(menu: Menu) -> MenuButton {
         .attribute("title", label)
 }
 
-/// An icon that opens the [`shutdown_menu`] of a guest, for placing next to its shutdown icon. It
-/// is disabled if none of the actions in the menu is enabled.
-pub fn shutdown_menu_icon(
-    guest: &ResourceView,
-    may_manage: bool,
-    on_action: impl Into<Callback<PowerAction>>,
-) -> Html {
-    let actions = guest
-        .guest_type()
-        .map(|guest_type| shutdown_menu_actions(guest_type.into()))
-        .unwrap_or_default();
-    let enabled = actions
-        .iter()
-        .any(|action| action.is_enabled(guest, may_manage));
-    let label = tr!("More Power Actions");
-    let button = MenuButton::new("")
-        .class("pwt-button-text")
-        .icon_class("fa fa-fw fa-caret-down")
-        .aria_label(label.clone())
-        .tabindex(-1)
-        .disabled(!enabled)
-        .menu(shutdown_menu(guest, may_manage, on_action.into()));
-    if enabled {
-        // A tooltip would cover the opened menu. The title of the button only shows when hovering
-        // the button itself.
-        return button.attribute("title", label).into();
-    }
-    let reason = shutdown_menu_unavailable_reason(guest, may_manage);
-    Tooltip::new(button)
-        .rich_tip(lines(std::iter::once(label).chain(reason)))
-        .into()
-}
-
-/// Returns why the whole [`shutdown_menu`] of a guest is not available. That is why a stop is not,
-/// which is in the menu of every guest type and, unlike a hibernation of a guest managed by HA, has
-/// no reason of its own.
-fn shutdown_menu_unavailable_reason(guest: &ResourceView, may_manage: bool) -> Option<String> {
-    PowerAction::Stop.unavailable_reason(guest, may_manage)
-}
 /// A dialog to confirm a power action on a guest. For a stop, it offers to abort active shutdown
 /// tasks of the guest first, like Proxmox VE does, where the guest allows that.
 #[derive(Clone, PartialEq, Properties)]
@@ -1284,18 +1245,6 @@ mod tests {
         );
         let ignored = with_ha_state(qemu("running", false), "ignored");
         assert!(possible_actions(&ignored).contains(&"hibernate"));
-    }
-
-    #[test]
-    fn shutdown_menu_blocked_only_by_reasons_for_all_actions() {
-        // the menu of a stopped VM is disabled by its state, not by HA blocking a hibernation
-        let stopped = with_ha_state(qemu("stopped", false), "stopped");
-        assert_eq!(
-            shutdown_menu_unavailable_reason(&stopped.as_resource_view(), true).as_deref(),
-            Some("Not possible in status 'Stopped'")
-        );
-        let running = qemu("running", false);
-        assert!(shutdown_menu_unavailable_reason(&running.as_resource_view(), false).is_some());
     }
 
     #[test]

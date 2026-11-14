@@ -238,8 +238,10 @@ action explains why it is unavailable, such as HA management or a missing
 privilege. Power actions disallowed by the guest's current status are omitted
 from the menu, while actions blocked for other reasons are shown disabled.
 
-The resource tree of a Proxmox VE remote offers the same power actions and
-Migrate. A selected guest's panel header offers Start or Resume, Shutdown with a menu of
+In a Proxmox VE remote's resource tree, each guest row has the same power
+action, Migrate, and a "More Actions" menu containing the other power actions
+and Open in PVE UI (a right click opens all of them in one menu).
+A selected guest's panel header offers Start or Resume, Shutdown with a menu of
 the other power actions, and Migrate (templates show only Migrate). If the
 guest's status does not allow a shutdown, such as a paused virtual machine, the
 Shutdown button offers the first available action from its menu instead, such as

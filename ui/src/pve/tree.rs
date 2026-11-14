@@ -20,15 +20,15 @@ use pwt::state::{
 };
 use pwt::widget::{
     ActionIcon, Column, Container, Fa, Row, Toolbar, Tooltip, Trigger,
-    data_table::{DataTable, DataTableColumn, DataTableHeader},
+    data_table::{DataTable, DataTableColumn, DataTableHeader, DataTableMouseEvent},
     form::Field,
     menu::MenuButton,
 };
 use pwt::{prelude::*, widget::Button};
 
 use pdm_api_types::{
-    PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid,
-    resource::{AsResourceView, PveNodeResource, PveResource, Resource, ResourceView},
+    RemoteUpid,
+    resource::{AsResourceView, PveNodeResource, PveResource, Resource},
 };
 use pdm_search::SearchTerm;
 
@@ -42,10 +42,7 @@ use crate::{
     widget::{BulkActionWindow, MigrateWindow, bulk_action_disabled_reason},
 };
 
-use super::{
-    ConfirmGuestAction, GuestInfo, GuestType, PowerAction, PowerActionExt, action_tooltip,
-    blocked_reason, check_guest_privs, shutdown_menu_icon, utils,
-};
+use super::{ConfirmGuestAction, GuestInfo, GuestRowActions, PowerAction, PowerActionExt, utils};
 
 #[derive(Clone, PartialEq)]
 pub enum PveTreeNode {
@@ -125,6 +122,8 @@ pub enum ViewState {
     /// Run a bulk action on the guests in scope (whole remote when the node is `None`, or one
     /// node).
     Bulk(BulkGuestAction, Rc<Vec<GuestEntry>>, Option<String>),
+    /// The menu of a right click on the guest with the given ID, at the given position.
+    RowMenu(String, (i32, i32)),
 }
 
 pub enum Msg {
@@ -135,6 +134,8 @@ pub enum Msg {
     UpdateAcl(AclContext),
     /// Choose a bulk action for the whole remote (`None`) or the guests of a node (`Some`).
     Bulk(BulkGuestAction, Option<String>),
+    /// Close the right-click menu if no other view replaced it.
+    CloseRowMenu(String, (i32, i32)),
 }
 
 pub struct PveTreeComp {
@@ -491,6 +492,12 @@ impl LoadableComponent for PveTreeComp {
                     });
                 }
             }
+            Msg::CloseRowMenu(id, position) => {
+                if self.dialog_state() == Some(&ViewState::RowMenu(id, position)) {
+                    ctx.link().change_view(None);
+                }
+                return false;
+            }
         }
         true
     }
@@ -532,11 +539,35 @@ impl LoadableComponent for PveTreeComp {
     }
 
     fn main_view(&self, ctx: &LoadableComponentContext<PveTreeComp>) -> Html {
+        let on_row_menu = {
+            let link = ctx.link().clone();
+            let store = self.store.clone();
+            move |event: &mut DataTableMouseEvent| {
+                let store = store.read();
+                let is_guest = store.lookup_node(&event.record_key).is_some_and(|node| {
+                    matches!(
+                        node.record(),
+                        PveTreeNode::Resource(PveResource::Qemu(_) | PveResource::Lxc(_))
+                    )
+                });
+                // the other rows keep the menu of the browser
+                if !is_guest {
+                    return;
+                }
+                event.prevent_default();
+                // a selection would open the panel of the guest
+                event.stop_propagation();
+                let position = (event.client_x(), event.client_y());
+                let id = event.record_key.to_string();
+                link.change_view(Some(ViewState::RowMenu(id, position)));
+            }
+        };
         let nav = DataTable::new(Rc::clone(&self.columns), self.store.clone())
             .selection(self.view_selection.clone())
             .striped(false)
             .borderless(true)
             .hover(true)
+            .on_row_context_click(on_row_menu)
             .class(FlexFit)
             .show_header(false);
 
@@ -650,6 +681,23 @@ impl LoadableComponent for PveTreeComp {
                     })
                     .into(),
             ),
+            ViewState::RowMenu(id, position) => {
+                let store = self.store.read();
+                let node = store.lookup_node(&Key::from(id.as_str()))?;
+                let PveTreeNode::Resource(resource) = node.record() else {
+                    return None;
+                };
+                let link = ctx.link();
+                let actions = tree_guest_actions(link, &self.acl_context, &props.remote, resource)?;
+                let menu = actions.menu(true);
+                let (x, y) = *position;
+                let id = id.clone();
+                Some(
+                    menu.at_position(x, y)
+                        .on_close(link.callback(move |_| Msg::CloseRowMenu(id.clone(), (x, y))))
+                        .into(),
+                )
+            }
         }
     }
 
@@ -764,128 +812,28 @@ fn columns(
             })
             .into(),
         DataTableColumn::new(tr!("Actions"))
-            .width("180px")
+            .width("118px")
             .render(move |entry: &PveTreeNode| {
-                let (id, local_id, guest_info, node) = match entry {
-                    PveTreeNode::Root => ("root", "root".to_string(), None, None),
-                    PveTreeNode::Resource(r) => match r {
-                        PveResource::Lxc(r) => {
-                            let guest_info = GuestInfo::new(GuestType::Lxc, r.vmid);
-                            let local_id = guest_info.local_id();
-                            (
-                                r.id.as_str(),
-                                local_id,
-                                Some((guest_info, r.template)),
-                                Some(r.node.clone()),
-                            )
+                let (node, local_id) = match entry {
+                    PveTreeNode::Root => (None, "root".to_string()),
+                    PveTreeNode::Resource(resource) => {
+                        if let Some(actions) = tree_guest_actions(&link, &acl, &remote, resource) {
+                            return actions.controls();
                         }
-                        PveResource::Qemu(r) => {
-                            let guest_info = GuestInfo::new(GuestType::Qemu, r.vmid);
-                            let local_id = guest_info.local_id();
-                            (
-                                r.id.as_str(),
-                                local_id,
-                                Some((guest_info, r.template)),
-                                Some(r.node.clone()),
-                            )
-                        }
-                        PveResource::Node(_)
-                        | PveResource::Storage(_)
-                        | PveResource::Network(_) => (
-                            r.as_resource_view().global_id(),
-                            r.as_resource_view().id(),
-                            None,
-                            r.as_resource_view().node().map(|n| n.to_string()),
-                        ),
-                    },
-                };
-
-                // the power actions are offered for guests but templates
-                let guest = match (entry, guest_info) {
-                    (PveTreeNode::Resource(resource), Some((_, false))) => {
-                        Some(resource.as_resource_view())
+                        let view = resource.as_resource_view();
+                        (view.node().map(str::to_string), view.id())
                     }
-                    _ => None,
                 };
-                let may = |privs| {
-                    guest_info
-                        .is_some_and(|(info, _)| check_guest_privs(&acl, &remote, info.vmid, privs))
-                };
-                let may_manage = may(PRIV_RESOURCE_MANAGE);
-                let may_migrate = may(PRIV_RESOURCE_MIGRATE);
-                let action_icon = |action: PowerAction, guest: &ResourceView| {
-                    let id = id.to_string();
-                    let link = link.clone();
-                    action.icon(guest, may_manage, move |_| {
-                        link.change_view(Some(ViewState::Confirm(action, id.clone())))
-                    })
-                };
+                let open_pve_ui = Tooltip::new(
+                    ActionIcon::new("fa fa-external-link")
+                        .aria_label(tr!("Open in PVE UI"))
+                        .on_activate(open_pve_ui(&link, &remote, node, local_id)),
+                )
+                .tip(tr!("Open in PVE UI"));
 
                 Row::new()
                     .class(JustifyContent::FlexEnd)
-                    .with_optional_child(
-                        guest
-                            .as_ref()
-                            .map(|guest| action_icon(PowerAction::Shutdown, guest)),
-                    )
-                    .with_optional_child(guest.as_ref().map(|guest| {
-                        let id = id.to_string();
-                        let link = link.clone();
-                        shutdown_menu_icon(guest, may_manage, move |action| {
-                            link.change_view(Some(ViewState::Confirm(action, id.clone())))
-                        })
-                    }))
-                    .with_optional_child(
-                        guest
-                            .as_ref()
-                            .map(|guest| action_icon(PowerAction::start_or_resume(guest), guest)),
-                    )
-                    .with_optional_child(guest_info.and_then(|(guest_info, _)| {
-                        let source_node = node.clone()?;
-                        let name = match entry {
-                            PveTreeNode::Resource(resource) => {
-                                resource.as_resource_view().name().to_string()
-                            }
-                            PveTreeNode::Root => String::new(),
-                        };
-                        let missing_privilege = (!may_migrate).then_some("Resource.Migrate");
-                        let blocked = blocked_reason(missing_privilege, None);
-                        Some(action_tooltip(
-                            ActionIcon::new("fa fa-fw fa-paper-plane-o")
-                                .disabled(blocked.is_some())
-                                .on_activate({
-                                    let link = link.clone();
-                                    move |_| {
-                                        link.change_view(Some(ViewState::MigrateWindow(
-                                            guest_info,
-                                            source_node.clone(),
-                                            name.clone(),
-                                        )))
-                                    }
-                                }),
-                            tr!("Migrate"),
-                            blocked,
-                        ))
-                    }))
-                    .with_child(
-                        Tooltip::new(
-                            ActionIcon::new("fa fa-external-link")
-                                .aria_label(tr!("Open in PVE UI"))
-                                .on_activate({
-                                    let link = link.clone();
-                                    let remote = remote.clone();
-                                    move |_| {
-                                        // there must be a remote with a connections config if were already here
-                                        if let Some(url) =
-                                            get_deep_url(&link, &remote, node.as_deref(), &local_id)
-                                        {
-                                            let _ = window().open_with_url(&url.href());
-                                        }
-                                    }
-                                }),
-                        )
-                        .tip(tr!("Open in PVE UI")),
-                    )
+                    .with_child(open_pve_ui)
                     .with_optional_child(match entry {
                         PveTreeNode::Root if !querying => {
                             let guests = {
@@ -931,6 +879,61 @@ fn columns(
             })
             .into(),
     ])
+}
+
+/// A callback that opens the resource in the web interface of the remote, in a new tab. It also
+/// closes the menu of a right click on a guest, which the other actions replace with a dialog.
+fn open_pve_ui<IN>(
+    link: &LoadableComponentScope<PveTreeComp>,
+    remote: &str,
+    node: Option<String>,
+    local_id: String,
+) -> Callback<IN> {
+    let link = link.clone();
+    let remote = remote.to_string();
+    Callback::from(move |_| {
+        link.change_view(None);
+        // there must be a remote with a connections config if were already here
+        if let Some(url) = get_deep_url(&link, &remote, node.as_deref(), &local_id) {
+            let _ = window().open_with_url(&url.href());
+        }
+    })
+}
+
+/// Builds the row actions for a guest resource, or `None` for non-guest resources.
+fn tree_guest_actions<'a>(
+    link: &LoadableComponentScope<PveTreeComp>,
+    acl: &AclContext,
+    remote: &str,
+    resource: &'a PveResource,
+) -> Option<GuestRowActions<'a>> {
+    let guest = resource.as_resource_view();
+    let guest_info = GuestInfo::new(guest.guest_type()?.into(), guest.vmid()?);
+    let node = guest.node().map(str::to_string);
+    let name = guest.name().to_string();
+    let id = guest.global_id().to_string();
+    let on_power = {
+        let link = link.clone();
+        Callback::from(move |action| link.change_view(Some(ViewState::Confirm(action, id.clone()))))
+    };
+    let on_migrate = {
+        let link = link.clone();
+        let node = node.clone().unwrap_or_default();
+        Callback::from(move |_| {
+            let view = ViewState::MigrateWindow(guest_info, node.clone(), name.clone());
+            link.change_view(Some(view))
+        })
+    };
+    let on_open_pve_ui = open_pve_ui(link, remote, node, guest_info.local_id());
+    Some(GuestRowActions::new(
+        guest,
+        acl,
+        remote,
+        guest_info.vmid,
+        on_power,
+        on_migrate,
+        on_open_pve_ui,
+    ))
 }
 
 #[cfg(test)]
