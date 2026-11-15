@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
-use proxmox_yew_comp::{AptHistory, AptPackageManager};
+use proxmox_yew_comp::{AclContext, AptHistory, AptPackageManager};
 use yew::{
     Context,
+    context::ContextHandle,
     virtual_dom::{VComp, VNode},
 };
 
@@ -19,7 +20,7 @@ use overview::PbsNodeOverviewPanel;
 
 use crate::{
     get_deep_url_low_level,
-    remotes::{RemoteNodePowerTools, RemoteTaskList},
+    remotes::{RemoteNodePowerTools, RemoteTaskList, render_update_list},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Properties)]
@@ -40,14 +41,29 @@ impl From<PbsNodePanel> for VNode {
     }
 }
 
-struct PbsNodePanelComp;
+struct PbsNodePanelComp {
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
+}
 
 impl yew::Component for PbsNodePanelComp {
-    type Message = ();
+    type Message = AclContext;
     type Properties = PbsNodePanel;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
-        Self
+    fn create(ctx: &yew::Context<Self>) -> Self {
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(|acl| acl))
+            .expect("acl context not present");
+        Self {
+            acl_context,
+            _acl_context_handle,
+        }
+    }
+
+    fn update(&mut self, _ctx: &Context<Self>, acl_context: Self::Message) -> bool {
+        self.acl_context = acl_context;
+        true
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
@@ -102,31 +118,35 @@ impl yew::Component for PbsNodePanelComp {
                 {
                     let remote = props.remote.clone();
                     let link = ctx.link().clone();
+                    let acl = self.acl_context.clone();
                     move |_| {
-                        let base_url = format!("/pbs/remotes/{remote}/nodes/localhost/apt");
-                        let task_base_url = format!("/pbs/remotes/{remote}/tasks");
-                        let sub_url = format!("/pbs/remotes/{remote}/nodes/localhost/subscription");
+                        render_update_list(&acl, &remote, "localhost", || {
+                            let base_url = format!("/pbs/remotes/{remote}/nodes/localhost/apt");
+                            let task_base_url = format!("/pbs/remotes/{remote}/tasks");
+                            let sub_url =
+                                format!("/pbs/remotes/{remote}/nodes/localhost/subscription");
 
-                        AptPackageManager::new()
-                            .base_url(base_url)
-                            .task_base_url(task_base_url)
-                            .subscription_url(sub_url)
-                            .enable_upgrade(true)
-                            .show_update_changelogs(true)
-                            .on_upgrade({
-                                let remote = remote.clone();
-                                let link = link.clone();
+                            AptPackageManager::new()
+                                .base_url(base_url)
+                                .task_base_url(task_base_url)
+                                .subscription_url(sub_url)
+                                .enable_upgrade(true)
+                                .show_update_changelogs(true)
+                                .on_upgrade({
+                                    let remote = remote.clone();
+                                    let link = link.clone();
 
-                                move |_| {
-                                    let hash = "#pbsServerAdministration:updates";
-                                    if let Some(url) =
-                                        get_deep_url_low_level(&link, &remote, None, hash)
-                                    {
-                                        let _ = gloo_utils::window().open_with_url(&url.href());
+                                    move |_| {
+                                        let hash = "#pbsServerAdministration:updates";
+                                        if let Some(url) =
+                                            get_deep_url_low_level(&link, &remote, None, hash)
+                                        {
+                                            let _ = gloo_utils::window().open_with_url(&url.href());
+                                        }
                                     }
-                                }
-                            })
-                            .into()
+                                })
+                                .into()
+                        })
                     }
                 },
             )

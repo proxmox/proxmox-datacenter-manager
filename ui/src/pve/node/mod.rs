@@ -2,7 +2,8 @@ use std::rc::Rc;
 
 use gloo_utils::window;
 use proxmox_deb_version::Version;
-use proxmox_yew_comp::{AptHistory, AptPackageManager, ConsoleType, XTermJs};
+use proxmox_yew_comp::{AclContext, AptHistory, AptPackageManager, ConsoleType, XTermJs};
+use yew::context::ContextHandle;
 use yew::virtual_dom::{Key, VComp, VNode};
 
 use pwt::{
@@ -23,7 +24,7 @@ use crate::pve::notes::NodeNotes;
 use crate::pve::utils::render_console;
 use crate::{
     get_deep_url,
-    remotes::{RemoteNodePowerTools, RemoteTaskList},
+    remotes::{RemoteNodePowerTools, RemoteTaskList, render_update_list},
     renderer::{render_panel_title, render_resource_extra_info},
 };
 
@@ -59,14 +60,29 @@ impl From<PveNodePanel> for VNode {
     }
 }
 
-struct PveNodePanelComp;
+struct PveNodePanelComp {
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
+}
 
 impl yew::Component for PveNodePanelComp {
-    type Message = ();
+    type Message = AclContext;
     type Properties = PveNodePanel;
 
-    fn create(_ctx: &yew::Context<Self>) -> Self {
-        Self
+    fn create(ctx: &yew::Context<Self>) -> Self {
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(|acl| acl))
+            .expect("acl context not present");
+        Self {
+            acl_context,
+            _acl_context_handle,
+        }
+    }
+
+    fn update(&mut self, _ctx: &yew::Context<Self>, acl_context: Self::Message) -> bool {
+        self.acl_context = acl_context;
+        true
     }
 
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
@@ -137,28 +153,32 @@ impl yew::Component for PveNodePanelComp {
                     let remote = props.remote.clone();
                     let node = props.node.clone();
                     let link = ctx.link().clone();
+                    let acl = self.acl_context.clone();
                     move |_| {
-                        let base_url = format!("/pve/remotes/{remote}/nodes/{node}/apt");
-                        let task_base_url = format!("/pve/remotes/{remote}/tasks");
-                        let sub_url = format!("/pve/remotes/{remote}/nodes/{node}/subscription");
+                        render_update_list(&acl, &remote, &node, || {
+                            let base_url = format!("/pve/remotes/{remote}/nodes/{node}/apt");
+                            let task_base_url = format!("/pve/remotes/{remote}/tasks");
+                            let sub_url =
+                                format!("/pve/remotes/{remote}/nodes/{node}/subscription");
 
-                        AptPackageManager::new()
-                            .base_url(base_url)
-                            .task_base_url(task_base_url)
-                            .subscription_url(sub_url)
-                            .enable_upgrade(true)
-                            .show_update_changelogs(true)
-                            .on_upgrade({
-                                let remote = remote.clone();
-                                let link = link.clone();
-                                let id = format!("node/{}::apt", node);
-                                move |_| {
-                                    if let Some(url) = get_deep_url(&link, &remote, None, &id) {
-                                        let _ = window().open_with_url(&url.href());
+                            AptPackageManager::new()
+                                .base_url(base_url)
+                                .task_base_url(task_base_url)
+                                .subscription_url(sub_url)
+                                .enable_upgrade(true)
+                                .show_update_changelogs(true)
+                                .on_upgrade({
+                                    let remote = remote.clone();
+                                    let link = link.clone();
+                                    let id = format!("node/{}::apt", node);
+                                    move |_| {
+                                        if let Some(url) = get_deep_url(&link, &remote, None, &id) {
+                                            let _ = window().open_with_url(&url.href());
+                                        }
                                     }
-                                }
-                            })
-                            .into()
+                                })
+                                .into()
+                        })
                     }
                 },
             )

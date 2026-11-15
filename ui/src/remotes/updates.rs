@@ -43,6 +43,29 @@ use crate::{
     pdm_client, pdm_subscription_alert,
 };
 
+/// Returns the list of the available updates of a node, or which privilege it needs if the user
+/// lacks it, instead of a permission error from loading it.
+pub(crate) fn render_update_list(
+    acl: &AclContext,
+    remote: &str,
+    node: &str,
+    list: impl FnOnce() -> Html,
+) -> Html {
+    if acl.check_privs(
+        &["resource", remote, "node", node, "system"],
+        PRIV_RESOURCE_MODIFY,
+    ) {
+        return list();
+    }
+    Container::new()
+        .padding(4)
+        .with_child(tr!(
+            "Listing and refreshing the available updates requires the {0} privilege.",
+            "Resource.Modify"
+        ))
+        .into()
+}
+
 #[derive(PartialEq, Properties)]
 pub struct UpdateTree {}
 
@@ -660,21 +683,7 @@ impl UpdateTreeComponent {
                     .base_url(base_url.clone()),
             );
 
-            let may_list_packages = self.acl_context.check_privs(
-                &["resource", remote, "node", node, "system"],
-                PRIV_RESOURCE_MODIFY,
-            );
-            let packages: Html = if may_list_packages {
-                apt.into()
-            } else {
-                Container::new()
-                    .padding(4)
-                    .with_child(tr!(
-                        "Listing and refreshing the available updates requires the {0} privilege.",
-                        "Resource.Modify"
-                    ))
-                    .into()
-            };
+            let packages = render_update_list(&self.acl_context, remote, node, || apt.into());
 
             // Both widgets load only once for their URL, so recreate them whenever the
             // node's update summary was refreshed.
