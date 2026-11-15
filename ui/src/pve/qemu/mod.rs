@@ -14,8 +14,8 @@ use pwt_macros::builder;
 use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::configuration::pve::{QemuHardwarePanel, QemuOptionsPanel};
 
-use pdm_api_types::PRIV_SYS_MODIFY;
 use pdm_api_types::resource::{PveQemuResource, PveResource};
+use pdm_api_types::{PRIV_SYS_CONSOLE, PRIV_SYS_MODIFY};
 
 use crate::pve::guest_tags::GuestTags;
 use crate::pve::notes::GuestNotes;
@@ -293,6 +293,17 @@ impl yew::Component for QemuPanelComp {
             );
         // a template cannot run, so like Proxmox VE, offer no console for it
         if !props.info.template {
+            let may_open = self.acl.as_ref().is_some_and(|acl| {
+                acl.check_privs(
+                    &[
+                        "resource",
+                        &props.remote,
+                        "guest",
+                        &props.info.vmid.to_string(),
+                    ],
+                    PRIV_SYS_CONSOLE,
+                )
+            });
             tabs.add_item_builder(
                 TabBarItem::new()
                     .key("novnc")
@@ -304,7 +315,7 @@ impl yew::Component for QemuPanelComp {
                     let version = props.pve_manager_version.clone();
                     let vmid = props.info.vmid;
                     move |_| {
-                        render_console(version.as_ref(), &node, || {
+                        render_console(may_open, version.as_ref(), &node, || {
                             let mut xtermjs = proxmox_yew_comp::XTermJs::new();
                             xtermjs.set_vnc(true);
                             xtermjs.set_node_name(node.clone());
@@ -328,7 +339,7 @@ impl yew::Component for QemuPanelComp {
                     let version = props.pve_manager_version.clone();
                     let vmid = props.info.vmid;
                     move |_| {
-                        render_console(version.as_ref(), &node, || {
+                        render_console(may_open, version.as_ref(), &node, || {
                             let mut xtermjs = proxmox_yew_comp::XTermJs::new();
                             xtermjs.set_node_name(node.clone());
                             xtermjs.set_console_type(proxmox_yew_comp::ConsoleType::RemotePveKVM(

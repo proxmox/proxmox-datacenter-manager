@@ -14,6 +14,7 @@ use pwt::{
 };
 use pwt_macros::builder;
 
+use pdm_api_types::PRIV_SYS_CONSOLE;
 use pdm_api_types::resource::{PveNodeResource, ResourceView};
 
 mod overview;
@@ -208,8 +209,12 @@ impl yew::Component for PveNodePanelComp {
                     let remote = props.remote.clone();
                     let node = props.node.clone();
                     let version = props.pve_manager_version.clone();
+                    let may_open = self.acl_context.check_privs(
+                        &["resource", &props.remote, "node", &props.node],
+                        PRIV_SYS_CONSOLE,
+                    );
                     move |_| {
-                        render_console(version.as_ref(), &node, || {
+                        render_console(may_open, version.as_ref(), &node, || {
                             let mut xtermjs = XTermJs::new();
                             xtermjs.set_node_name(node.clone());
                             xtermjs

@@ -15,6 +15,7 @@ use pwt::prelude::*;
 use pwt::widget::{Button, Column, Container, MiniScrollMode, TabBarItem, TabPanel, Tooltip};
 use pwt_macros::builder;
 
+use pdm_api_types::PRIV_SYS_CONSOLE;
 use pdm_api_types::resource::{PveLxcResource, PveResource};
 
 use crate::pve::guest_tags::GuestTags;
@@ -290,6 +291,17 @@ impl yew::Component for LxcPanelComp {
             );
         // a template cannot run, so like Proxmox VE, offer no console for it
         if !props.info.template {
+            let may_open = self.acl.as_ref().is_some_and(|acl| {
+                acl.check_privs(
+                    &[
+                        "resource",
+                        &props.remote,
+                        "guest",
+                        &props.info.vmid.to_string(),
+                    ],
+                    PRIV_SYS_CONSOLE,
+                )
+            });
             tabs.add_item_builder(
                 TabBarItem::new()
                     .key("shell_view")
@@ -301,7 +313,7 @@ impl yew::Component for LxcPanelComp {
                     let version = props.pve_manager_version.clone();
                     let vmid = props.info.vmid;
                     move |_| {
-                        render_console(version.as_ref(), &node, || {
+                        render_console(may_open, version.as_ref(), &node, || {
                             let mut xtermjs = proxmox_yew_comp::XTermJs::new();
                             xtermjs.set_node_name(node.clone());
                             xtermjs.set_console_type(proxmox_yew_comp::ConsoleType::RemotePveLXC(

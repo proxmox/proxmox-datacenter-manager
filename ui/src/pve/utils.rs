@@ -268,23 +268,34 @@ pub fn guest_status_label(status: &str) -> String {
     }
 }
 
-/// Returns `console`, or why it cannot be shown if `node` runs a version of Proxmox VE that is too
-/// old for it. An unknown version counts as new enough.
+/// Returns `console`, or why it cannot be shown if the user lacks `Sys.Console` or `node` runs a
+/// version of Proxmox VE that is too old for it. An unknown version counts as new enough.
 pub(crate) fn render_console(
+    may_open: bool,
     pve_manager_version: Option<&Version>,
     node: &str,
     console: impl FnOnce() -> Html,
 ) -> Html {
-    if pve_manager_version.is_some_and(|version| version < &Version::new("9.1.0", None)) {
+    let reason = if !may_open {
+        Some(tr!(
+            "The console requires the {0} privilege.",
+            "Sys.Console"
+        ))
+    } else if pve_manager_version.is_some_and(|version| version < &Version::new("9.1.0", None)) {
+        Some(tr!(
+            "The console requires Proxmox VE {0} or newer on node '{1}'.",
+            "9.1",
+            node
+        ))
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
         return Row::new()
             .class(FlexFit)
             .class(JustifyContent::Center)
             .class(AlignItems::Center)
-            .with_child(tr!(
-                "The console requires Proxmox VE {0} or newer on node '{1}'.",
-                "9.1",
-                node
-            ))
+            .with_child(reason)
             .into();
     }
     console()
