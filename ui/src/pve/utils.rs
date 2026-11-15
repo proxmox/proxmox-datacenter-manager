@@ -11,14 +11,15 @@ use pdm_client::types::{
 use pdm_search::SearchTerm;
 use proxmox_deb_version::Version;
 use proxmox_schema::property_string::PropertyString;
-use proxmox_yew_comp::{GuestState, NodeState, StorageState};
+use proxmox_yew_comp::{ConsoleType, GuestState, NodeState, StorageState, XTermJs};
 use pwt::{
     css::{AlignItems, ColorScheme, FlexFit, FlexWrap, JustifyContent, Opacity},
-    props::{ContainerBuilder, WidgetBuilder, WidgetStyleBuilder},
-    tr,
-    widget::{Badge, Container, Fa, Row, Tooltip},
+    prelude::*,
+    state::PersistentState,
+    widget::{Badge, Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip},
 };
-use yew::Html;
+use serde::{Deserialize, Serialize};
+use yew::virtual_dom::Key;
 
 /// Renders the display name for Virtual Machines, e.g. used for resource trees
 pub fn render_qemu_name(qemu: &PveQemuResource, vmid_first: bool) -> String {
@@ -299,6 +300,74 @@ pub(crate) fn render_console(
             .into();
     }
     console()
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum QemuConsoleType {
+    #[default]
+    NoVnc,
+    XtermJs,
+}
+
+#[derive(Clone, PartialEq, Properties)]
+pub(crate) struct QemuConsoleProps {
+    pub remote: String,
+    pub node: String,
+    pub vmid: u32,
+}
+
+/// QEMU guest console with a toolbar toggle between noVNC (default) and xterm.js.
+#[function_component(QemuConsole)]
+pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
+    const STORAGE_KEY: &str = "PveQemuConsoleType";
+    let selected = use_state(|| *PersistentState::<QemuConsoleType>::new(STORAGE_KEY));
+    let active = *selected;
+    let novnc = active == QemuConsoleType::NoVnc;
+
+    let button = |ty: QemuConsoleType, label: String, icon: &'static str| {
+        let pressed = active == ty;
+        let selected = selected.clone();
+        Button::new(label)
+            .icon_class(icon)
+            .class(pressed.then_some(ColorScheme::Primary))
+            .pressed(pressed)
+            .attribute("aria-pressed", if pressed { "true" } else { "false" })
+            .on_activate(move |_| {
+                PersistentState::<QemuConsoleType>::new(STORAGE_KEY).update(ty);
+                selected.set(ty);
+            })
+    };
+
+    let switcher = SegmentedButton::new()
+        .aria_label(tr!("Console type"))
+        .with_button(button(
+            QemuConsoleType::NoVnc,
+            tr!("noVNC"),
+            "fa fa-desktop",
+        ))
+        .with_button(button(
+            QemuConsoleType::XtermJs,
+            tr!("xterm.js"),
+            "fa fa-terminal",
+        ));
+
+    let mut console = XTermJs::new();
+    console.set_vnc(novnc);
+    console.set_node_name(props.node.clone());
+    console.set_console_type(ConsoleType::RemotePveKVM(
+        props.remote.clone(),
+        props.vmid as u64,
+    ));
+    // Remount the iframe cleanly when switching backends so iframe navigation does not pollute
+    // browser history.
+    console.key = Some(Key::from(if novnc { "novnc" } else { "xtermjs" }));
+
+    Column::new()
+        .class(FlexFit)
+        .with_child(Toolbar::new().border_bottom(true).with_child(switcher))
+        .with_child(console)
+        .into()
 }
 
 /// Represents a drive of a QEMU guest

@@ -304,8 +304,8 @@ impl yew::Component for LxcPanelComp {
             });
             tabs.add_item_builder(
                 TabBarItem::new()
-                    .key("shell_view")
-                    .label(tr!("Shell"))
+                    .key("console")
+                    .label(tr!("Console"))
                     .icon_class("fa fa-terminal"),
                 {
                     let remote = props.remote.clone();

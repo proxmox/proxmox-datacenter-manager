@@ -19,7 +19,7 @@ use pdm_api_types::{PRIV_SYS_CONSOLE, PRIV_SYS_MODIFY};
 
 use crate::pve::guest_tags::GuestTags;
 use crate::pve::notes::GuestNotes;
-use crate::pve::utils::{render_console, render_qemu_name};
+use crate::pve::utils::{QemuConsole, render_console, render_qemu_name};
 use crate::pve::{
     GuestInfo, GuestTools, GuestType, config_change_blocked, editable_properties,
     render_config_readonly_hint,
@@ -306,32 +306,8 @@ impl yew::Component for QemuPanelComp {
             });
             tabs.add_item_builder(
                 TabBarItem::new()
-                    .key("novnc")
-                    .label(tr!("noVNC"))
-                    .icon_class("fa fa-terminal"), // FIXME
-                {
-                    let remote = props.remote.clone();
-                    let node = props.node.clone();
-                    let version = props.pve_manager_version.clone();
-                    let vmid = props.info.vmid;
-                    move |_| {
-                        render_console(may_open, version.as_ref(), &node, || {
-                            let mut xtermjs = proxmox_yew_comp::XTermJs::new();
-                            xtermjs.set_vnc(true);
-                            xtermjs.set_node_name(node.clone());
-                            xtermjs.set_console_type(proxmox_yew_comp::ConsoleType::RemotePveKVM(
-                                remote.clone(),
-                                vmid as u64,
-                            ));
-                            xtermjs.into()
-                        })
-                    }
-                },
-            );
-            tabs.add_item_builder(
-                TabBarItem::new()
-                    .key("serial_console")
-                    .label(tr!("xterm.js"))
+                    .key("console")
+                    .label(tr!("Console"))
                     .icon_class("fa fa-terminal"),
                 {
                     let remote = props.remote.clone();
@@ -340,13 +316,9 @@ impl yew::Component for QemuPanelComp {
                     let vmid = props.info.vmid;
                     move |_| {
                         render_console(may_open, version.as_ref(), &node, || {
-                            let mut xtermjs = proxmox_yew_comp::XTermJs::new();
-                            xtermjs.set_node_name(node.clone());
-                            xtermjs.set_console_type(proxmox_yew_comp::ConsoleType::RemotePveKVM(
-                                remote.clone(),
-                                vmid as u64,
-                            ));
-                            xtermjs.into()
+                            html! {
+                                <QemuConsole remote={remote.clone()} node={node.clone()} {vmid} />
+                            }
                         })
                     }
                 },
