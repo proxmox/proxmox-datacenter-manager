@@ -10,7 +10,7 @@ use pwt::{
     css::ColorScheme,
     prelude::*,
     props::WidgetBuilder,
-    widget::{TabBarItem, TabPanel},
+    widget::{MiniScrollMode, TabBarItem, TabPanel},
 };
 use pwt_macros::builder;
 
@@ -96,6 +96,7 @@ impl yew::Component for PveNodePanelComp {
 
         TabPanel::new()
             .router(true)
+            .scroll_mode(MiniScrollMode::Arrow)
             .class(pwt::css::FlexFit)
             .title(title)
             .tool(html! {

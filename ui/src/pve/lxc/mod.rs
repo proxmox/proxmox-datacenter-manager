@@ -12,7 +12,7 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use proxmox_deb_version::Version;
 use pwt::css::FlexFit;
 use pwt::prelude::*;
-use pwt::widget::{Button, Column, Container, TabBarItem, TabPanel, Tooltip};
+use pwt::widget::{Button, Column, Container, MiniScrollMode, TabBarItem, TabPanel, Tooltip};
 use pwt_macros::builder;
 
 use pdm_api_types::resource::{PveLxcResource, PveResource};
@@ -130,6 +130,7 @@ impl yew::Component for LxcPanelComp {
 
         let mut tabs = TabPanel::new()
             .router(true)
+            .scroll_mode(MiniScrollMode::Arrow)
             .class(pwt::css::FlexFit)
             .title(title)
             .tool(GuestTools::new(
