@@ -16,16 +16,15 @@ use pbs_api_types::TaskListItem;
 use proxmox_login::Authentication;
 use proxmox_yew_comp::utils::init_task_descr_table_base;
 use proxmox_yew_comp::{
-    AclContextProvider, AuthObserver, LoginPanel, authentication_from_cookie, http_get,
-    register_auth_observer,
+    AuthObserver, LoginPanel, authentication_from_cookie, http_get, register_auth_observer,
 };
 
 //use pbs::MainMenu;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::views::ViewConfig;
 use pdm_ui::{
-    MainMenu, RemoteList, RemoteListCacheEntry, SearchProvider, TopNavBar, ViewListContext,
-    check_pdm_subscription, pdm_subscription_alert,
+    MainMenu, PermissionNotice, PermissionProvider, RemoteList, RemoteListCacheEntry,
+    SearchProvider, TopNavBar, ViewListContext, check_pdm_subscription, pdm_subscription_alert,
 };
 
 type MsgRemoteList = Result<Vec<Remote>, Error>;
@@ -46,6 +45,7 @@ enum Msg {
 struct DatacenterManagerApp {
     _auth_observer: AuthObserver,
     login_info: Option<Authentication>,
+    session_generation: u64,
     subscription_confirmed: bool,
     show_subscription_alert: Option<bool>,
     running_tasks: Loader<Vec<TaskListItem>>,
@@ -212,6 +212,7 @@ impl Component for DatacenterManagerApp {
         let mut this = Self {
             _auth_observer,
             login_info,
+            session_generation: 0,
             subscription_confirmed: false,
             show_subscription_alert: None,
             running_tasks,
@@ -271,6 +272,7 @@ impl Component for DatacenterManagerApp {
             }
             Msg::Login(info) => {
                 //log::info!("LOGIN");
+                self.session_generation += 1;
                 self.login_info = Some(info);
                 self.on_login(ctx, true);
                 true
@@ -327,6 +329,7 @@ impl Component for DatacenterManagerApp {
                     .username(username.clone())
                     .on_logout(ctx.link().callback(|_| Msg::Logout)),
             )
+            .with_child(html! { <PermissionNotice/> })
             .with_child({
                 let main_view: Html = if self.login_info.is_some() && !loading {
                     MainMenu::new()
@@ -347,8 +350,8 @@ impl Component for DatacenterManagerApp {
             .with_optional_child(subscription_alert)
             .into();
 
-        if self.login_info.is_some() && !loading {
-            body = html! { <AclContextProvider>{body}</AclContextProvider> };
+        if self.login_info.is_some() {
+            body = html! { <PermissionProvider key={self.session_generation}>{body}</PermissionProvider> };
         }
 
         let context = self.remote_list.clone();

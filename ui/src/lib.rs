@@ -61,6 +61,9 @@ pub mod renderer;
 mod load_result;
 pub use load_result::LoadResult;
 
+mod permissions;
+pub use permissions::{PermissionNotice, PermissionProvider, PermissionStatus};
+
 mod tasks;
 pub use tasks::register_tasks;
 
