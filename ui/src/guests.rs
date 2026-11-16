@@ -225,7 +225,7 @@ impl GuestEntry {
 #[derive(Clone, PartialEq)]
 enum GuestTreeNode {
     Root,
-    /// A remote group header, carrying its guest count for an at-a-glance summary.
+    /// A remote group header, with the number of its guests that match the filter.
     Remote(String, usize),
     Guest(GuestEntry),
 }
@@ -306,27 +306,47 @@ pub struct GuestPanelComp {
 pwt::impl_deref_mut_property!(GuestPanelComp, state, LoadableComponentState<ViewState>);
 
 impl GuestPanelComp {
-    fn apply_filter(&self) {
+    /// The terms of the filter, all of which must match, as the filter narrows the list.
+    fn filter_terms(&self) -> Vec<SearchTerm> {
+        self.filter
+            .split_whitespace()
+            .map(SearchTerm::from)
+            .collect()
+    }
+
+    fn apply_filter(&mut self) {
         if self.filter.is_empty() {
             self.store.set_filter(None);
             self.tree_store.set_filter(None);
-            return;
+        } else {
+            let terms = self.filter_terms();
+            let flat_terms = terms.clone();
+            self.store
+                .set_filter(move |entry: &GuestEntry| guest_matches(entry, &flat_terms));
+            self.tree_store
+                .set_filter(move |node: &GuestTreeNode| match node {
+                    GuestTreeNode::Guest(entry) => guest_matches(entry, &terms),
+                    // the groups count the matching guests
+                    GuestTreeNode::Remote(_, count) => *count > 0,
+                    GuestTreeNode::Root => true,
+                });
         }
-        // all terms must match, as the filter narrows the list
-        let terms: Vec<SearchTerm> = self
-            .filter
-            .split_whitespace()
-            .map(SearchTerm::from)
-            .collect();
-        let flat_terms = terms.clone();
-        self.store
-            .set_filter(move |entry: &GuestEntry| guest_matches(entry, &flat_terms));
-        self.tree_store
-            .set_filter(move |node: &GuestTreeNode| match node {
-                // keep remote group headers visible, filter only the guests
-                GuestTreeNode::Guest(entry) => guest_matches(entry, &terms),
-                _ => true,
-            });
+        if *self.view_mode == ViewMode::Tree {
+            self.build_tree();
+        }
+    }
+
+    /// Builds the tree, with the number of guests that match the filter in each group. The
+    /// first build expands all groups, later ones keep them as the user expanded or collapsed
+    /// them.
+    fn build_tree(&mut self) {
+        let tree = build_guest_tree(
+            self.store.read().data(),
+            &self.filter_terms(),
+            !self.tree_built,
+        );
+        self.tree_store.write().update_root_tree(tree);
+        self.tree_built = true;
     }
 }
 
@@ -397,17 +417,13 @@ impl LoadableComponent for GuestPanelComp {
                 }
                 self.has_migratable_remote = node_counts.values().any(|&count| count >= 2);
                 self.failed_remotes = failed;
-                // only (re)build the tree when it is the active view; in flat mode
-                // the work would be discarded. The filter is preserved across
-                // set_data / update_root_tree, so it need not be reinstalled here.
-                if *self.view_mode == ViewMode::Tree {
-                    let expand = !self.tree_built;
-                    self.tree_store
-                        .write()
-                        .update_root_tree(build_guest_tree(&entries, expand));
-                    self.tree_built = true;
-                }
+                // the filter is kept across set_data
                 self.store.set_data(entries);
+                // only (re)build the tree when it is the active view; in flat mode the work would
+                // be discarded
+                if *self.view_mode == ViewMode::Tree {
+                    self.build_tree();
+                }
             }
             Msg::Filter(text) => {
                 self.filter = text;
@@ -416,11 +432,7 @@ impl LoadableComponent for GuestPanelComp {
             Msg::SetViewMode(mode) => {
                 self.view_mode.update(mode);
                 if mode == ViewMode::Tree {
-                    // build the tree on demand from the current flat data
-                    let expand = !self.tree_built;
-                    let tree = build_guest_tree(self.store.read().data(), expand);
-                    self.tree_store.write().update_root_tree(tree);
-                    self.tree_built = true;
+                    self.build_tree();
                 }
             }
             Msg::UpdateAcl(acl_context) => {
@@ -814,11 +826,15 @@ fn failed_remotes_banner(failed: &[String]) -> Html {
         .into()
 }
 
-/// Build the Remote->Guest tree. `expand` should only be true on the first build;
-/// on rebuilds the remote nodes are left at their default so `update_root_tree`
-/// can restore the user's manual expand/collapse state (forcing them open every
-/// reload would otherwise undo a collapse).
-fn build_guest_tree(entries: &[GuestEntry], expand: bool) -> KeyedSlabTree<GuestTreeNode> {
+/// Build the Remote->Guest tree, each remote with the number of its guests that match `terms`.
+/// `expand` should only be true on the first build; on rebuilds the remote nodes are left at their
+/// default so `update_root_tree` can restore the user's manual expand/collapse state (forcing them
+/// open every reload would otherwise undo a collapse).
+fn build_guest_tree(
+    entries: &[GuestEntry],
+    terms: &[SearchTerm],
+    expand: bool,
+) -> KeyedSlabTree<GuestTreeNode> {
     let mut by_remote: BTreeMap<String, Vec<GuestEntry>> = BTreeMap::new();
     for entry in entries {
         by_remote
@@ -831,7 +847,11 @@ fn build_guest_tree(entries: &[GuestEntry], expand: bool) -> KeyedSlabTree<Guest
     let mut root = tree.set_root(GuestTreeNode::Root);
     for (remote, mut guests) in by_remote {
         guests.sort_by_key(|guest| guest.vmid());
-        let mut remote_node = root.append(GuestTreeNode::Remote(remote, guests.len()));
+        let matching = guests
+            .iter()
+            .filter(|guest| guest_matches(guest, terms))
+            .count();
+        let mut remote_node = root.append(GuestTreeNode::Remote(remote, matching));
         if expand {
             remote_node.set_expanded(true);
         }
