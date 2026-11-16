@@ -263,7 +263,12 @@ pub async fn cluster_status(
 ) -> Result<Vec<ClusterNodeStatus>, Error> {
     let (remotes, _) = pdm_config::remotes::config()?;
     let remote = get_remote(&remotes, &remote)?;
-    let client = connection::make_pve_client_with_endpoint(remote, target_endpoint.as_deref())?;
+    // without a target endpoint, any endpoint of the remote can answer, so a lost node does not
+    // keep the status from being read
+    let client = match target_endpoint.as_deref() {
+        Some(endpoint) => connection::make_pve_client_with_endpoint(remote, Some(endpoint))?,
+        None => connection::make_pve_client(remote)?,
+    };
     let status = client.cluster_status().await?;
     Ok(status)
 }
