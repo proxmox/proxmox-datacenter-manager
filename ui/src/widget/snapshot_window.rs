@@ -16,7 +16,7 @@ use yew::virtual_dom::{Key, VComp, VNode};
 
 use proxmox_client::ApiResponseData;
 use proxmox_yew_comp::{
-    EditWindow, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
+    AclContext, EditWindow, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
     LoadableComponentScope, LoadableComponentScopeExt, LoadableComponentState, utils::render_epoch,
 };
 use pwt::css::FlexFit;
@@ -31,9 +31,9 @@ use pwt::widget::{
 };
 use pwt_macros::builder;
 
-use pdm_api_types::RemoteUpid;
+use pdm_api_types::{PRIV_RESOURCE_MANAGE, RemoteUpid};
 
-use crate::pve::{GuestInfo, GuestType};
+use crate::pve::{GuestInfo, GuestType, action_tooltip, blocked_reason};
 
 /// A guest snapshot, unified across QEMU and LXC (LXC has no `vmstate`).
 #[derive(Clone, PartialEq)]
@@ -208,6 +208,7 @@ enum Msg {
         rollback: bool,
         start: bool,
     },
+    UpdateAcl(AclContext),
 }
 
 #[doc(hidden)]
@@ -215,11 +216,36 @@ struct PdmSnapshotWindow {
     state: LoadableComponentState<ViewState>,
     store: TreeStore<SnapshotTreeEntry>,
     columns: Rc<Vec<DataTableHeader<SnapshotTreeEntry>>>,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 pwt::impl_deref_mut_property!(PdmSnapshotWindow, state, LoadableComponentState<ViewState>);
 
 impl PdmSnapshotWindow {
+    fn may_manage(&self, ctx: &LoadableComponentContext<Self>) -> bool {
+        let props = ctx.props();
+        self.acl_context.check_privs(
+            &[
+                "resource",
+                &props.remote,
+                "guest",
+                &props.guest_info.vmid.to_string(),
+            ],
+            PRIV_RESOURCE_MANAGE,
+        )
+    }
+
+    fn rebuild_columns(&mut self, ctx: &LoadableComponentContext<Self>) {
+        let props = ctx.props();
+        self.columns = columns(
+            ctx.link().clone(),
+            &props.guest_info,
+            self.may_manage(ctx),
+            self.store.clone(),
+        );
+    }
+
     /// Derive the task base URL from the UPID's own remote, then show the auto-closing task
     /// progress (it dismisses on success and reloads the list).
     fn show_task(&mut self, ctx: &LoadableComponentContext<Self>, upid: RemoteUpid) {
@@ -393,11 +419,34 @@ impl LoadableComponent for PdmSnapshotWindow {
     fn create(ctx: &LoadableComponentContext<Self>) -> Self {
         // root stays hidden so the snapshots are the top-level rows
         let store = TreeStore::new().view_root(false);
-        Self {
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+        let mut this = Self {
             state: LoadableComponentState::new(),
-            columns: columns(ctx.link().clone(), &ctx.props().guest_info, store.clone()),
+            columns: Rc::new(Vec::new()),
             store,
+            acl_context,
+            _acl_context_handle,
+        };
+        this.rebuild_columns(ctx);
+        this
+    }
+
+    fn changed(
+        &mut self,
+        ctx: &LoadableComponentContext<Self>,
+        old_props: &Self::Properties,
+    ) -> bool {
+        let props = ctx.props();
+        let target_changed =
+            old_props.remote != props.remote || old_props.guest_info != props.guest_info;
+        if target_changed {
+            self.rebuild_columns(ctx);
+            ctx.link().send_reload();
         }
+        true
     }
 
     fn load(
@@ -469,19 +518,29 @@ impl LoadableComponent for PdmSnapshotWindow {
                     }
                 });
             }
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
+                self.rebuild_columns(ctx);
+            }
         }
         true
     }
 
     fn toolbar(&self, ctx: &LoadableComponentContext<Self>) -> Option<Html> {
         let link = ctx.link();
+        let create_blocked =
+            blocked_reason((!self.may_manage(ctx)).then_some("Resource.Manage"), None);
         Some(
             Toolbar::new()
                 .border_bottom(true)
                 .with_child(
-                    Button::new(tr!("Take Snapshot"))
-                        .icon_class("fa fa-camera")
-                        .on_activate(link.change_view_callback(|_| Some(ViewState::Create))),
+                    Tooltip::new(
+                        Button::new(tr!("Take Snapshot"))
+                            .icon_class("fa fa-camera")
+                            .disabled(create_blocked.is_some())
+                            .on_activate(link.change_view_callback(|_| Some(ViewState::Create))),
+                    )
+                    .tip(create_blocked),
                 )
                 .with_flex_spacer()
                 .with_child(Button::refresh(self.loading()).on_activate({
@@ -663,8 +722,11 @@ impl LoadableComponent for PdmSnapshotWindow {
 fn columns(
     link: LoadableComponentScope<PdmSnapshotWindow>,
     guest_info: &GuestInfo,
+    may_manage: bool,
     store: TreeStore<SnapshotTreeEntry>,
 ) -> Rc<Vec<DataTableHeader<SnapshotTreeEntry>>> {
+    let manage_blocked = blocked_reason((!may_manage).then_some("Resource.Manage"), None);
+
     // The Name and Date columns intentionally have no sorter: ordering is structural (each
     // snapshot nests under its parent, siblings sorted by snaptime in build_snapshot_tree).
     let mut cols: Vec<DataTableHeader<SnapshotTreeEntry>> = vec![
@@ -731,59 +793,52 @@ fn columns(
                 // Order edit -> rollback -> delete: least to most destructive, left to right.
                 Row::new()
                     .class(pwt::css::JustifyContent::Center)
-                    .with_child(
-                        Tooltip::new(
-                            ActionIcon::new("fa fa-fw fa-pencil")
-                                .tabindex(0)
-                                .aria_label(tr!("Edit Description"))
-                                .on_activate({
-                                    let link = link.clone();
-                                    let name = name.clone();
-                                    let description = description.clone();
-                                    move |_| {
-                                        link.change_view(Some(ViewState::EditDescription(
-                                            name.clone(),
-                                            description.clone(),
-                                        )))
-                                    }
-                                }),
-                        )
-                        .tip(tr!("Edit Description")),
-                    )
-                    .with_child(
-                        Tooltip::new(
-                            ActionIcon::new("fa fa-fw fa-undo")
-                                .tabindex(0)
-                                .aria_label(tr!("Rollback"))
-                                .on_activate({
-                                    let link = link.clone();
-                                    let name = name.clone();
-                                    move |_| {
-                                        link.change_view(Some(ViewState::ConfirmRollback(
-                                            name.clone(),
-                                        )))
-                                    }
-                                }),
-                        )
-                        .tip(tr!("Rollback")),
-                    )
-                    .with_child(
-                        Tooltip::new(
-                            ActionIcon::new("fa fa-fw fa-trash-o")
-                                .tabindex(0)
-                                .aria_label(tr!("Delete"))
-                                .on_activate({
-                                    let link = link.clone();
-                                    let name = name.clone();
-                                    move |_| {
-                                        link.change_view(Some(ViewState::ConfirmDelete(
-                                            name.clone(),
-                                        )))
-                                    }
-                                }),
-                        )
-                        .tip(tr!("Delete")),
-                    )
+                    .with_child(action_tooltip(
+                        ActionIcon::new("fa fa-fw fa-pencil")
+                            .tabindex(0)
+                            .disabled(manage_blocked.is_some())
+                            .on_activate({
+                                let link = link.clone();
+                                let name = name.clone();
+                                let description = description.clone();
+                                move |_| {
+                                    link.change_view(Some(ViewState::EditDescription(
+                                        name.clone(),
+                                        description.clone(),
+                                    )))
+                                }
+                            }),
+                        tr!("Edit Description"),
+                        manage_blocked.clone(),
+                    ))
+                    .with_child(action_tooltip(
+                        ActionIcon::new("fa fa-fw fa-undo")
+                            .tabindex(0)
+                            .disabled(manage_blocked.is_some())
+                            .on_activate({
+                                let link = link.clone();
+                                let name = name.clone();
+                                move |_| {
+                                    link.change_view(Some(ViewState::ConfirmRollback(name.clone())))
+                                }
+                            }),
+                        tr!("Rollback"),
+                        manage_blocked.clone(),
+                    ))
+                    .with_child(action_tooltip(
+                        ActionIcon::new("fa fa-fw fa-trash-o")
+                            .tabindex(0)
+                            .disabled(manage_blocked.is_some())
+                            .on_activate({
+                                let link = link.clone();
+                                let name = name.clone();
+                                move |_| {
+                                    link.change_view(Some(ViewState::ConfirmDelete(name.clone())))
+                                }
+                            }),
+                        tr!("Delete"),
+                        manage_blocked.clone(),
+                    ))
                     .into()
             })
             .into(),
