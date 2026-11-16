@@ -247,7 +247,7 @@ pub enum ViewState {
     Confirm(PowerAction, Key, String),
     /// Open the migration dialog for the given (remote, source-node, guest, guest name).
     Migrate(String, String, GuestInfo, String),
-    Snapshots(String, GuestInfo, String),
+    Snapshots(String, GuestInfo, String, bool),
     /// Run a bulk action on the guests in scope when it was chosen.
     Bulk(BulkGuestAction, Rc<Vec<GuestEntry>>),
     /// The menu of a right click on the row of the guest with the given key, at the given position.
@@ -463,7 +463,9 @@ impl LoadableComponent for GuestPanelComp {
                         entry.guest_info(),
                         name,
                     ),
-                    RowAction::Snapshots => ViewState::Snapshots(remote, entry.guest_info(), name),
+                    RowAction::Snapshots => {
+                        ViewState::Snapshots(remote, entry.guest_info(), name, entry.template())
+                    }
                     RowAction::OpenGuest => {
                         // closes the menu of a right click, which a dialog would replace
                         ctx.link().change_view(None);
@@ -753,8 +755,8 @@ impl LoadableComponent for GuestPanelComp {
                     })
                     .into(),
             ),
-            ViewState::Snapshots(remote, guest_info, name) => Some(
-                SnapshotWindow::dialog(remote.clone(), *guest_info, name.clone())
+            ViewState::Snapshots(remote, guest_info, name, template) => Some(
+                SnapshotWindow::dialog(remote.clone(), *guest_info, name.clone(), *template)
                     .on_close(ctx.link().change_view_callback(|_| None))
                     .into(),
             ),

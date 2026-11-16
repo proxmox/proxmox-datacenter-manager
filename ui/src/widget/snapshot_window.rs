@@ -137,6 +137,11 @@ pub struct SnapshotWindow {
 
     /// Which guest to manage snapshots for.
     pub guest_info: GuestInfo,
+
+    /// Whether the guest is a template (templates cannot take, roll back, or delete snapshots).
+    #[prop_or_default]
+    #[builder]
+    pub template: bool,
 }
 
 impl SnapshotWindow {
@@ -152,6 +157,7 @@ impl SnapshotWindow {
         remote: impl Into<AttrValue>,
         guest_info: GuestInfo,
         name: impl Into<AttrValue>,
+        template: bool,
     ) -> Dialog {
         let remote = remote.into();
         let name = name.into();
@@ -167,7 +173,7 @@ impl SnapshotWindow {
                 remote
             )
         };
-        let snapshot_comp = Self::new(remote.clone(), guest_info);
+        let snapshot_comp = Self::new(remote.clone(), guest_info).template(template);
 
         Dialog::new(title)
             .min_width(760)
@@ -241,6 +247,7 @@ impl PdmSnapshotWindow {
         self.columns = columns(
             ctx.link().clone(),
             &props.guest_info,
+            props.template,
             self.may_manage(ctx),
             self.store.clone(),
         );
@@ -442,8 +449,10 @@ impl LoadableComponent for PdmSnapshotWindow {
         let props = ctx.props();
         let target_changed =
             old_props.remote != props.remote || old_props.guest_info != props.guest_info;
-        if target_changed {
+        if target_changed || old_props.template != props.template {
             self.rebuild_columns(ctx);
+        }
+        if target_changed {
             ctx.link().send_reload();
         }
         true
@@ -528,8 +537,11 @@ impl LoadableComponent for PdmSnapshotWindow {
 
     fn toolbar(&self, ctx: &LoadableComponentContext<Self>) -> Option<Html> {
         let link = ctx.link();
-        let create_blocked =
-            blocked_reason((!self.may_manage(ctx)).then_some("Resource.Manage"), None);
+        let create_blocked = if ctx.props().template {
+            Some(tr!("Not possible for templates"))
+        } else {
+            blocked_reason((!self.may_manage(ctx)).then_some("Resource.Manage"), None)
+        };
         Some(
             Toolbar::new()
                 .border_bottom(true)
@@ -722,10 +734,16 @@ impl LoadableComponent for PdmSnapshotWindow {
 fn columns(
     link: LoadableComponentScope<PdmSnapshotWindow>,
     guest_info: &GuestInfo,
+    template: bool,
     may_manage: bool,
     store: TreeStore<SnapshotTreeEntry>,
 ) -> Rc<Vec<DataTableHeader<SnapshotTreeEntry>>> {
     let manage_blocked = blocked_reason((!may_manage).then_some("Resource.Manage"), None);
+    let template_blocked = if template {
+        Some(tr!("Not possible for templates"))
+    } else {
+        manage_blocked.clone()
+    };
 
     // The Name and Date columns intentionally have no sorter: ordering is structural (each
     // snapshot nests under its parent, siblings sorted by snaptime in build_snapshot_tree).
@@ -814,7 +832,7 @@ fn columns(
                     .with_child(action_tooltip(
                         ActionIcon::new("fa fa-fw fa-undo")
                             .tabindex(0)
-                            .disabled(manage_blocked.is_some())
+                            .disabled(template_blocked.is_some())
                             .on_activate({
                                 let link = link.clone();
                                 let name = name.clone();
@@ -823,12 +841,12 @@ fn columns(
                                 }
                             }),
                         tr!("Rollback"),
-                        manage_blocked.clone(),
+                        template_blocked.clone(),
                     ))
                     .with_child(action_tooltip(
                         ActionIcon::new("fa fa-fw fa-trash-o")
                             .tabindex(0)
-                            .disabled(manage_blocked.is_some())
+                            .disabled(template_blocked.is_some())
                             .on_activate({
                                 let link = link.clone();
                                 let name = name.clone();
@@ -837,7 +855,7 @@ fn columns(
                                 }
                             }),
                         tr!("Delete"),
-                        manage_blocked.clone(),
+                        template_blocked.clone(),
                     ))
                     .into()
             })

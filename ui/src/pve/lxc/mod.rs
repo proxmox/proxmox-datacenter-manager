@@ -277,6 +277,7 @@ impl yew::Component for LxcPanelComp {
                 {
                     let remote = props.remote.clone();
                     let vmid = props.info.vmid;
+                    let template = props.info.template;
                     move |_| {
                         SnapshotWindow::new(
                             remote.clone(),
@@ -285,6 +286,7 @@ impl yew::Component for LxcPanelComp {
                                 vmid,
                             },
                         )
+                        .template(template)
                         .into()
                     }
                 },

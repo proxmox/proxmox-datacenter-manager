@@ -279,6 +279,7 @@ impl yew::Component for QemuPanelComp {
                 {
                     let remote = props.remote.clone();
                     let vmid = props.info.vmid;
+                    let template = props.info.template;
                     move |_| {
                         SnapshotWindow::new(
                             remote.clone(),
@@ -287,6 +288,7 @@ impl yew::Component for QemuPanelComp {
                                 vmid,
                             },
                         )
+                        .template(template)
                         .into()
                     }
                 },
