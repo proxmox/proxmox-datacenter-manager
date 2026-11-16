@@ -895,11 +895,18 @@ fn status_html(entry: &GuestEntry) -> Html {
     guest_status_label(entry.resource.status()).into()
 }
 
+// Like Proxmox VE, show no usage for guests that do not run, as it would read as measured.
 fn cpu_html(entry: &GuestEntry) -> Html {
+    if entry.uptime() == 0 {
+        return html! {};
+    }
     rrd_value_renderer::render_cpu_usage(&entry.cpu()).into()
 }
 
 fn mem_html(entry: &GuestEntry) -> Html {
+    if entry.uptime() == 0 {
+        return html! {};
+    }
     tr!(
         "{0} of {1}",
         HumanByte::from(entry.mem()),
