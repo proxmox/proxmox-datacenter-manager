@@ -8,8 +8,13 @@ use proxmox_human_byte::HumanByte;
 
 use pdm_api_types::resource::{AsResourceView, PveNodeHaState, ResourceView};
 
-use crate::pve::utils::{render_guest_lock, render_guest_tags};
+use crate::pve::utils::{TagCount, render_guest_lock, render_guest_tags_limited};
 use crate::{pbs, pve};
+
+/// The number of tags a tree row shows next to the name of a guest, the others are counted.
+const TREE_TAGS: usize = 1;
+/// The width at which the tag of a tree row is cut, about eight characters.
+const TREE_TAG_MAX_WIDTH: &str = "calc(8ch + 2 * var(--pwt-spacer-2))";
 
 pub fn render_resource_name(resource: impl AsResourceView, vmid_first: bool) -> String {
     match resource.as_resource_view() {
@@ -37,7 +42,19 @@ pub fn render_resource_extra_info(resource: impl AsResourceView) -> Option<Html>
         guest @ (ResourceView::PveQemu(_) | ResourceView::PveLxc(_)) => {
             let lock: Option<Html> = guest.lock().map(|lock| render_guest_lock(lock).into());
             let tags = guest.tags();
-            let tags: Option<Html> = (!tags.is_empty()).then(|| render_guest_tags(tags).into());
+            let tags: Option<Html> = (!tags.is_empty()).then(|| {
+                // the tags give way first, so that the name stays readable
+                Container::new()
+                    .min_width(0)
+                    .style("flex-shrink", "100000")
+                    .with_child(render_guest_tags_limited(
+                        tags,
+                        TREE_TAGS,
+                        TREE_TAG_MAX_WIDTH,
+                        TagCount::Text,
+                    ))
+                    .into()
+            });
             (lock.is_some() || tags.is_some()).then(|| html! {<>{lock}{tags}</>})
         }
         _ => None,
