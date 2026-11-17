@@ -202,8 +202,8 @@ Templates have no power actions. The other icons are:
   its status, notes, configuration, and tasks.
 * **More Actions**: a menu with the other power actions that the status of the
   guest allows, in the order of the "Shutdown" menu of a guest in Proxmox VE,
-  then Snapshots and Open in PVE UI. For containers, it offers only Reboot and
-  Stop.
+  followed by Console, Snapshots, and Open in PVE UI. For containers, the power
+  actions are limited to Reboot and Stop, and Console offers only xterm.js.
 
   * **Reboot**: shut down a running guest and start it again, which applies
     pending configuration changes.
@@ -224,6 +224,11 @@ Templates have no power actions. The other icons are:
   * **Reset**: reset a QEMU virtual machine immediately, also one in a paused
     or failed state. This is like pressing the reset button of a computer and
     may cause data loss.
+  * **Console (noVNC)** / **Console (xterm.js)**: open the console of the
+    guest in a new browser window (virtual machines offer both noVNC and
+    xterm.js; containers offer only xterm.js). Disabled for templates, without
+    ``Sys.Console`` on the guest, and in the resource tree of a remote when the
+    guest's node runs a ``pve-manager`` version older than ``9.1``.
   * **Snapshots**: open the snapshot management dialog for the guest (see
     below).
   * **Open in PVE UI**: open the guest in the backing Proxmox VE web interface
@@ -239,8 +244,8 @@ privilege. Power actions disallowed by the guest's current status are omitted
 from the menu, while actions blocked for other reasons are shown disabled.
 
 In a Proxmox VE remote's resource tree, each guest row has the same power
-action, Migrate, and a "More Actions" menu containing the other power actions
-and Open in PVE UI (a right click opens all of them in one menu).
+action, Migrate, and a "More Actions" menu containing the other power actions,
+Console, and Open in PVE UI (a right click opens all of them in one menu).
 A selected guest's panel header offers Start or Resume, Shutdown with a menu of
 the other power actions, and Migrate (templates show only Migrate). If the
 guest's status does not allow a shutdown, such as a paused virtual machine, the
@@ -355,8 +360,9 @@ unless noted otherwise:
 * **Power actions**: ``Resource.Manage`` on the guest.
 * **Migration**: ``Resource.Migrate`` on the guest (and on the target remote for
   cross-remote migrations).
+* **Console**: ``Sys.Console`` on the guest.
 
-The guest list disable actions for which you lack the required
+The guest list and resource tree disable actions for which you lack the required
 privilege on the guest.
 
 A bulk start, shutdown, or hibernation requires ``Resource.Manage`` on every
