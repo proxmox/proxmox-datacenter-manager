@@ -38,6 +38,7 @@ use pwt::{
 };
 
 use super::PackageVersions;
+use crate::renderer::lines;
 use crate::{
     check_pdm_subscription, compare_package_versions, get_deep_url, get_deep_url_low_level,
     pdm_client, pdm_subscription_alert,
@@ -853,15 +854,15 @@ fn render_update_status_column(tree_entry: &UpdateTreeEntry, expanded: bool) -> 
         UpdateTreeEntry::Root => {
             html!()
         }
-        UpdateTreeEntry::Remote(remote_info) => {
-            render_remote_update_status(remote_info, expanded).into()
-        }
+        UpdateTreeEntry::Remote(remote_info) => render_remote_update_status(remote_info, expanded),
         UpdateTreeEntry::Node(node_info) => render_node_update_status(node_info).into(),
     }
 }
 
-fn render_remote_update_status(entry: &RemoteEntry, expanded: bool) -> Row {
+fn render_remote_update_status(entry: &RemoteEntry, expanded: bool) -> Html {
     let mut row = Row::new().class(css::AlignItems::Baseline).gap(2);
+    // the icons of a collapsed remote stand for its nodes, so the tooltip counts them
+    let mut tip = Vec::new();
     match entry.poll_status {
         RemoteUpdateStatus::Success => {
             if !expanded {
@@ -871,6 +872,7 @@ fn render_remote_update_status(entry: &RemoteEntry, expanded: bool) -> Row {
 
                 if entry.number_of_nodes == up_to_date_nodes {
                     row = row.with_child(render_status_icon(StatusIcon::Ok));
+                    tip.push(tr!("All nodes are up to date"));
                 } else if entry.number_of_updatable_nodes > 0 {
                     row = row.with_child(render_status_icon(StatusIcon::Updatable));
 
@@ -880,17 +882,34 @@ fn render_remote_update_status(entry: &RemoteEntry, expanded: bool) -> Row {
                 } else if entry.number_of_failed_nodes > 0 {
                     row = row.with_child(render_status_icon(StatusIcon::Error));
                 }
+                if entry.number_of_updatable_nodes > 0 {
+                    tip.push(tr!("One node has pending updates"
+                        | "{n} nodes have pending updates"
+                            % entry.number_of_updatable_nodes));
+                }
+                if entry.number_of_failed_nodes > 0 {
+                    tip.push(tr!("Failed to retrieve the update status of one node"
+                        | "Failed to retrieve the update status of {n} nodes"
+                            % entry.number_of_failed_nodes));
+                }
             }
         }
         RemoteUpdateStatus::Error => {
             row = row.with_child(render_status_icon(StatusIcon::Error));
+            if let Some(message) = &entry.poll_message {
+                tip.push(tr!("Failed to retrieve update status: {0}", message));
+            }
         }
         RemoteUpdateStatus::Unknown => {
             row = row.with_child(render_status_icon(StatusIcon::Unknown));
+            tip.push(tr!("The update status has not been fetched yet"));
         }
     }
 
-    row
+    if tip.is_empty() {
+        return row.into();
+    }
+    Tooltip::new(row).rich_tip(lines(tip)).into()
 }
 
 fn render_node_update_status(entry: &NodeEntry) -> Html {
