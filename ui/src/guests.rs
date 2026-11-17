@@ -44,7 +44,7 @@ use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid};
 use pdm_search::SearchTerm;
 
 use crate::pve::utils::{
-    TagCount, guest_status_label, render_guest_lock, render_guest_tags_limited,
+    TagCount, guest_status_label, open_guest_console, render_guest_lock, render_guest_tags_limited,
     resource_matches_filter,
 };
 use crate::pve::{
@@ -950,6 +950,16 @@ fn row_actions<'a>(
     let on_action = link.callback(move |action| Msg::RowAction(action, key.clone()));
     // Opened right in the click or key press: a window opened from a later update makes Firefox
     // run that update's task queue again while it is still running, which breaks all menus.
+    let on_console = {
+        let link = link.clone();
+        let remote = entry.remote.clone();
+        let node = entry.node().to_string();
+        let guest_info = entry.guest_info();
+        Callback::from(move |novnc| {
+            link.change_view(None);
+            open_guest_console(&remote, &node, guest_info, novnc);
+        })
+    };
     let on_open_pve_ui = {
         let link = link.clone();
         let remote = entry.remote.clone();
@@ -972,6 +982,7 @@ fn row_actions<'a>(
         on_open_pve_ui,
     )
     .with_open_guest(open_blocked, on_action.reform(|_| RowAction::OpenGuest))
+    .with_console(None, on_console)
     .with_snapshots(on_action.reform(|_| RowAction::Snapshots))
 }
 

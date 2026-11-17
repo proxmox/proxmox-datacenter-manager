@@ -21,6 +21,8 @@ use pwt::{
 use serde::{Deserialize, Serialize};
 use yew::virtual_dom::Key;
 
+use super::{GuestInfo, GuestType, guest_status};
+
 /// Renders the display name for Virtual Machines, e.g. used for resource trees
 pub fn render_qemu_name(qemu: &PveQemuResource, vmid_first: bool) -> String {
     render_guest_name(&qemu.name, qemu.vmid, vmid_first)
@@ -269,15 +271,14 @@ pub fn guest_status_label(status: &str) -> String {
     }
 }
 
-/// Returns `console`, or why it cannot be shown if the user lacks `Sys.Console` or `node` runs a
-/// version of Proxmox VE that is too old for it. An unknown version counts as new enough.
-pub(crate) fn render_console(
+/// Why a console cannot be opened on `node`, or `None` if `may_open` holds and `node` runs at
+/// least Proxmox VE 9.1. An unknown version counts as new enough so the console page can decide.
+pub(crate) fn console_unavailable_reason(
     may_open: bool,
     pve_manager_version: Option<&Version>,
     node: &str,
-    console: impl FnOnce() -> Html,
-) -> Html {
-    let reason = if !may_open {
+) -> Option<String> {
+    if !may_open {
         Some(tr!(
             "The console requires the {0} privilege.",
             "Sys.Console"
@@ -290,8 +291,52 @@ pub(crate) fn render_console(
         ))
     } else {
         None
+    }
+}
+
+/// Why the console of `guest` cannot be opened, or `None` if it is available. Templates have no
+/// console; non-templates use [`console_unavailable_reason`].
+pub(crate) fn guest_console_unavailable_reason(
+    guest: &ResourceView,
+    may_open: bool,
+    pve_manager_version: Option<&Version>,
+) -> Option<String> {
+    if guest_status(guest).is_some_and(|(_, template)| template) {
+        Some(tr!("Not possible for templates"))
+    } else {
+        console_unavailable_reason(
+            may_open,
+            pve_manager_version,
+            guest.node().unwrap_or_default(),
+        )
+    }
+}
+
+/// Opens the console of `guest` on `node` of `remote` in its own browser window. Containers
+/// always open xterm.js; virtual machines open noVNC when `novnc` is true and xterm.js otherwise.
+pub(crate) fn open_guest_console(remote: &str, node: &str, guest: GuestInfo, novnc: bool) {
+    let (console_type, use_vnc) = match guest.guest_type {
+        GuestType::Qemu => (
+            ConsoleType::RemotePveKVM(remote.to_string(), guest.vmid as u64),
+            novnc,
+        ),
+        GuestType::Lxc => (
+            ConsoleType::RemotePveLXC(remote.to_string(), guest.vmid as u64),
+            false,
+        ),
     };
-    if let Some(reason) = reason {
+    XTermJs::open_xterm_js_viewer(console_type, node, use_vnc);
+}
+
+/// Returns `console`, or why it cannot be shown if the user lacks `Sys.Console` or `node` runs a
+/// version of Proxmox VE that is too old for it. An unknown version counts as new enough.
+pub(crate) fn render_console(
+    may_open: bool,
+    pve_manager_version: Option<&Version>,
+    node: &str,
+    console: impl FnOnce() -> Html,
+) -> Html {
+    if let Some(reason) = console_unavailable_reason(may_open, pve_manager_version, node) {
         return Row::new()
             .class(FlexFit)
             .class(JustifyContent::Center)

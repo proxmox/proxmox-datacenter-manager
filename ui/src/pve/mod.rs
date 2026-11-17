@@ -1,4 +1,4 @@
-use std::{fmt::Display, rc::Rc};
+use std::{collections::BTreeMap, fmt::Display, rc::Rc};
 
 use anyhow::bail;
 use gloo_utils::window;
@@ -29,7 +29,7 @@ use proxmox_client::Error;
 
 use pdm_api_types::{
     PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY,
-    RemoteUpid,
+    PRIV_SYS_CONSOLE, RemoteUpid,
     remote_updates::RemoteUpdateSummary,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
@@ -449,9 +449,11 @@ const OPEN_GUEST_ICON: &str = "fa fa-fw fa-desktop";
 pub struct GuestRowActions<'a> {
     guest: ResourceView<'a>,
     may_manage: bool,
+    may_console: bool,
     migrate_blocked: Option<String>,
     on_power: Callback<PowerAction>,
     on_migrate: Callback<()>,
+    on_console: Option<(Option<String>, Callback<bool>)>,
     on_open_guest: Option<(Option<String>, Callback<()>)>,
     on_open_pve_ui: Callback<()>,
     on_snapshots: Option<Callback<()>>,
@@ -470,6 +472,7 @@ impl<'a> GuestRowActions<'a> {
         let may = |privs| check_guest_privs(acl, remote, vmid, privs);
         Self {
             may_manage: may(PRIV_RESOURCE_MANAGE),
+            may_console: may(PRIV_SYS_CONSOLE),
             migrate_blocked: blocked_reason(
                 (!may(PRIV_RESOURCE_MIGRATE)).then_some("Resource.Migrate"),
                 None,
@@ -477,6 +480,7 @@ impl<'a> GuestRowActions<'a> {
             guest,
             on_power,
             on_migrate,
+            on_console: None,
             on_open_guest: None,
             on_open_pve_ui,
             on_snapshots: None,
@@ -489,6 +493,20 @@ impl<'a> GuestRowActions<'a> {
         on_open_guest: Callback<()>,
     ) -> Self {
         self.on_open_guest = Some((open_blocked, on_open_guest));
+        self
+    }
+
+    pub fn with_console(
+        mut self,
+        pve_manager_version: Option<&Version>,
+        on_console: Callback<bool>,
+    ) -> Self {
+        let blocked = utils::guest_console_unavailable_reason(
+            &self.guest,
+            self.may_console,
+            pve_manager_version,
+        );
+        self.on_console = Some((blocked, on_console));
         self
     }
 
@@ -553,6 +571,20 @@ impl<'a> GuestRowActions<'a> {
         });
         let [orderly, may_lose_data] =
             power_menu_entries(&self.guest, self.may_manage, &self.on_power);
+        let console: Vec<MenuItem> = self
+            .on_console
+            .as_ref()
+            .map(|(blocked, on_console)| {
+                console_menu_specs(&self.guest)
+                    .into_iter()
+                    .map(|(label, icon, novnc)| {
+                        menu_entry(label, icon, blocked.clone())
+                            .disabled(blocked.is_some())
+                            .on_select(on_console.reform(move |_| novnc))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut extra = Vec::new();
         if let Some(on_snapshots) = &self.on_snapshots {
             extra.push(
@@ -570,8 +602,22 @@ impl<'a> GuestRowActions<'a> {
             row_entries.unwrap_or_default(),
             orderly,
             may_lose_data,
+            console,
             extra,
         ])
+    }
+}
+
+fn console_menu_specs(guest: &ResourceView) -> Vec<(String, &'static str, bool)> {
+    match guest {
+        ResourceView::PveQemu(_) => vec![
+            (tr!("Console (noVNC)"), "fa fa-fw fa-desktop", true),
+            (tr!("Console (xterm.js)"), "fa fa-fw fa-terminal", false),
+        ],
+        ResourceView::PveLxc(_) => {
+            vec![(tr!("Console (xterm.js)"), "fa fa-fw fa-terminal", false)]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -922,6 +968,25 @@ impl PveRemoteComp {
         extract_package_version(updates, node, "pve-manager")
     }
 
+    fn pve_manager_versions(&self) -> Rc<BTreeMap<String, Version>> {
+        let versions = self
+            .updates
+            .data
+            .as_ref()
+            .map(|updates| {
+                updates
+                    .nodes
+                    .keys()
+                    .filter_map(|node| {
+                        extract_package_version(updates, node, "pve-manager")
+                            .map(|version| (node.clone(), version))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Rc::new(versions)
+    }
+
     /// Look up the current record of the resource selected in the tree, which only passes the
     /// record from the time of selection; a migrated guest, for example, moves to another node.
     fn current_resource<'a>(&'a self, selected: &'a PveResource) -> &'a PveResource {
@@ -1081,16 +1146,19 @@ impl LoadableComponent for PveRemoteComp {
                                     )
                                 }))
                                 .with_child(html! {<hr/>})
-                                .with_child(tree::PveTree::new(
-                                    remote.to_string(),
-                                    self.resources.clone(),
-                                    self.loading(),
-                                    link.callback(Msg::SelectedView),
-                                    {
-                                        let link = link.clone();
-                                        move |_| link.send_reload()
-                                    },
-                                )),
+                                .with_child(
+                                    tree::PveTree::new(
+                                        remote.to_string(),
+                                        self.resources.clone(),
+                                        self.loading(),
+                                        link.callback(Msg::SelectedView),
+                                        {
+                                            let link = link.clone();
+                                            move |_| link.send_reload()
+                                        },
+                                    )
+                                    .pve_manager_versions(self.pve_manager_versions()),
+                                ),
                         ),
                 )
                 .with_child(
@@ -1377,5 +1445,57 @@ mod tests {
             let labels: Vec<String> = actions.iter().map(PowerAction::label).collect();
             assert_eq!(labels, expected, "{guest:?}");
         }
+    }
+
+    #[test]
+    fn console_menu_entries_by_guest_type() {
+        let vm = qemu("stopped", false);
+        let vm_entries: Vec<_> = console_menu_specs(&vm.as_resource_view())
+            .into_iter()
+            .map(|(label, _, novnc)| (label, novnc))
+            .collect();
+        assert_eq!(
+            vm_entries,
+            vec![
+                ("Console (noVNC)".to_string(), true),
+                ("Console (xterm.js)".to_string(), false),
+            ]
+        );
+
+        let ct = lxc("running");
+        let ct_entries: Vec<_> = console_menu_specs(&ct.as_resource_view())
+            .into_iter()
+            .map(|(label, _, novnc)| (label, novnc))
+            .collect();
+        assert_eq!(ct_entries, vec![("Console (xterm.js)".to_string(), false)]);
+
+        let old: super::Version = "9.0.15".parse().unwrap();
+        let supported: super::Version = "9.1.0".parse().unwrap();
+        let reason = |g: &PveResource, may, ver| {
+            super::utils::guest_console_unavailable_reason(&g.as_resource_view(), may, ver)
+        };
+        let vm_tpl = qemu("stopped", true);
+        let mut ct_tpl = lxc("stopped");
+        if let PveResource::Lxc(c) = &mut ct_tpl {
+            c.template = true;
+        }
+        assert_eq!(
+            reason(&vm_tpl, false, Some(&old)).as_deref(),
+            Some("Not possible for templates")
+        );
+        assert_eq!(
+            reason(&ct_tpl, true, Some(&supported)).as_deref(),
+            Some("Not possible for templates")
+        );
+        assert_eq!(
+            reason(&vm, false, Some(&supported)).as_deref(),
+            Some("The console requires the Sys.Console privilege.")
+        );
+        assert_eq!(
+            reason(&vm, true, Some(&old)).as_deref(),
+            Some("The console requires Proxmox VE 9.1 or newer on node 'node'.")
+        );
+        assert_eq!(reason(&vm, true, Some(&supported)), None);
+        assert_eq!(reason(&vm, true, None), None);
     }
 }

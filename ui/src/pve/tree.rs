@@ -1,7 +1,8 @@
 use core::convert::From;
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 use gloo_utils::window;
+use proxmox_deb_version::Version;
 use yew::{
     prelude::Html,
     virtual_dom::{Key, VComp, VNode},
@@ -87,6 +88,9 @@ pub struct PveTree {
     on_select: Callback<PveTreeNode>,
 
     on_reload_click: Callback<()>,
+
+    #[prop_or_default]
+    pve_manager_versions: Rc<BTreeMap<String, Version>>,
 }
 
 impl PveTree {
@@ -104,6 +108,11 @@ impl PveTree {
             on_select: on_select.into(),
             on_reload_click: on_reload_click.into(),
         })
+    }
+
+    pub fn pve_manager_versions(mut self, versions: Rc<BTreeMap<String, Version>>) -> Self {
+        self.pve_manager_versions = versions;
+        self
     }
 }
 
@@ -332,6 +341,7 @@ impl LoadableComponent for PveTreeComp {
                 true,
                 has_multiple_nodes,
                 acl_context.clone(),
+                Rc::clone(&ctx.props().pve_manager_versions),
             ),
             loaded: false,
             queried: false,
@@ -432,6 +442,7 @@ impl LoadableComponent for PveTreeComp {
                     !self.queried,
                     self.has_multiple_nodes,
                     self.acl_context.clone(),
+                    Rc::clone(&ctx.props().pve_manager_versions),
                 );
             }
             Msg::Bulk(action, node) => {
@@ -522,6 +533,7 @@ impl LoadableComponent for PveTreeComp {
         if finished_load
             || has_multiple_nodes != self.has_multiple_nodes
             || props.remote != old_props.remote
+            || props.pve_manager_versions != old_props.pve_manager_versions
         {
             self.queried |= finished_load;
             self.has_multiple_nodes = has_multiple_nodes;
@@ -532,6 +544,7 @@ impl LoadableComponent for PveTreeComp {
                 !self.queried,
                 self.has_multiple_nodes,
                 self.acl_context.clone(),
+                Rc::clone(&props.pve_manager_versions),
             );
         }
 
@@ -688,7 +701,13 @@ impl LoadableComponent for PveTreeComp {
                     return None;
                 };
                 let link = ctx.link();
-                let actions = tree_guest_actions(link, &self.acl_context, &props.remote, resource)?;
+                let actions = tree_guest_actions(
+                    link,
+                    &self.acl_context,
+                    &props.remote,
+                    resource,
+                    &props.pve_manager_versions,
+                )?;
                 let menu = actions.menu(true);
                 let (x, y) = *position;
                 let id = id.clone();
@@ -781,6 +800,7 @@ fn columns(
     querying: bool,
     has_multiple_nodes: bool,
     acl: AclContext,
+    pve_manager_versions: Rc<BTreeMap<String, Version>>,
 ) -> Rc<Vec<DataTableHeader<PveTreeNode>>> {
     let migrate_disabled =
         (!has_multiple_nodes).then(|| tr!("Migration requires at least two nodes"));
@@ -817,7 +837,13 @@ fn columns(
                 let (node, local_id) = match entry {
                     PveTreeNode::Root => (None, "root".to_string()),
                     PveTreeNode::Resource(resource) => {
-                        if let Some(actions) = tree_guest_actions(&link, &acl, &remote, resource) {
+                        if let Some(actions) = tree_guest_actions(
+                            &link,
+                            &acl,
+                            &remote,
+                            resource,
+                            &pve_manager_versions,
+                        ) {
                             return actions.controls();
                         }
                         let view = resource.as_resource_view();
@@ -906,6 +932,7 @@ fn tree_guest_actions<'a>(
     acl: &AclContext,
     remote: &str,
     resource: &'a PveResource,
+    pve_manager_versions: &BTreeMap<String, Version>,
 ) -> Option<GuestRowActions<'a>> {
     let guest = resource.as_resource_view();
     let guest_info = GuestInfo::new(guest.guest_type()?.into(), guest.vmid()?);
@@ -924,16 +951,29 @@ fn tree_guest_actions<'a>(
             link.change_view(Some(view))
         })
     };
+    let pve_manager_version = node.as_deref().and_then(|n| pve_manager_versions.get(n));
+    let on_console = {
+        let link = link.clone();
+        let remote = remote.to_string();
+        let node = node.clone().unwrap_or_default();
+        Callback::from(move |novnc| {
+            link.change_view(None);
+            utils::open_guest_console(&remote, &node, guest_info, novnc);
+        })
+    };
     let on_open_pve_ui = open_pve_ui(link, remote, node, guest_info.local_id());
-    Some(GuestRowActions::new(
-        guest,
-        acl,
-        remote,
-        guest_info.vmid,
-        on_power,
-        on_migrate,
-        on_open_pve_ui,
-    ))
+    Some(
+        GuestRowActions::new(
+            guest,
+            acl,
+            remote,
+            guest_info.vmid,
+            on_power,
+            on_migrate,
+            on_open_pve_ui,
+        )
+        .with_console(pve_manager_version, on_console),
+    )
 }
 
 #[cfg(test)]
