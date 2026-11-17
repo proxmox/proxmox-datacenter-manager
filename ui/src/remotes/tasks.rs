@@ -68,10 +68,16 @@ pub struct PbsRemoteTaskList {
 
 /// Returns the columns, without those that would show the same value in every row because of the
 /// remote or the fixed filter.
+///
+/// The list of a remote, node or guest is in a panel next to the resource tree, which leaves the
+/// columns about 455 pixels next to the scroll bar in a window 1280 pixels wide. There, the end
+/// time and the user are hidden until shown from the column menu, and the status gets less room,
+/// so that the description keeps some.
 fn columns(
     props: &RemoteTaskList,
     on_show_task: Callback<(String, Option<i64>)>,
 ) -> Rc<Vec<DataTableHeader<TaskListItem>>> {
+    let in_panel = props.remote.is_some();
     let mut columns = vec![
         DataTableColumn::new(tr!("Start Time"))
             .width("130px")
@@ -79,6 +85,7 @@ fn columns(
             .into(),
         DataTableColumn::new(tr!("End Time"))
             .width("130px")
+            .hidden(in_panel)
             .render(|item: &TaskListItem| match item.endtime {
                 Some(endtime) => render_epoch_short(endtime).into(),
                 None => Row::new()
@@ -88,7 +95,8 @@ fn columns(
             })
             .into(),
         DataTableColumn::new(tr!("User name"))
-            .width("minmax(150px, 1fr)")
+            .width("minmax(100px, 1fr)")
+            .hidden(in_panel)
             .render(|item: &TaskListItem| {
                 html! {&item.user}
             })
@@ -97,7 +105,7 @@ fn columns(
     if props.remote.is_none() {
         columns.push(
             DataTableColumn::new(tr!("Remote"))
-                .width("minmax(150px, 1fr)")
+                .width("minmax(100px, 1fr)")
                 .render(
                     |item: &TaskListItem| match item.upid.parse::<RemoteUpid>() {
                         Ok(remote) => html! {remote.remote()},
@@ -110,7 +118,7 @@ fn columns(
     if !matches!(&props.fixed_filter, Some((key, _)) if key == "node") {
         columns.push(
             DataTableColumn::new(tr!("Node"))
-                .width("minmax(150px, 1fr)")
+                .width("minmax(80px, 1fr)")
                 .render(|item: &TaskListItem| {
                     html! {&item.node}
                 })
@@ -119,13 +127,17 @@ fn columns(
     }
     columns.extend([
         DataTableColumn::new(tr!("Description"))
-            .flex(4)
+            .width("minmax(140px, 4fr)")
             .render(move |item: &TaskListItem| {
                 format_optional_remote_upid(&item.upid, false).into()
             })
             .into(),
         DataTableColumn::new(tr!("Status"))
-            .width("minmax(200px, 1fr)")
+            .width(if in_panel {
+                "minmax(70px, 1fr)"
+            } else {
+                "minmax(200px, 1fr)"
+            })
             .render(|item: &TaskListItem| match item.status.as_deref() {
                 Some("RUNNING") | None => Row::new()
                     .class(JustifyContent::Center)
