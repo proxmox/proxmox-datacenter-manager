@@ -91,16 +91,13 @@ fn register_view(
 fn register_submenu(
     menu: &mut Menu,
     view: &mut SelectionView,
-    text: impl Into<String>,
+    item: MenuItem,
     id: &str,
-    icon_class: Option<&'static str>,
     renderer: impl 'static + Fn(&SelectionViewRenderInfo) -> Html,
     submenu: Menu,
 ) {
     view.add_builder(id, renderer);
-    let mut item = MenuItem::new(text.into())
-        .key(id.to_string())
-        .icon_class(icon_class);
+    let mut item = item.key(id.to_string());
     // an empty submenu would still show an expander
     if !submenu.children.is_empty() {
         item.set_submenu(submenu);
@@ -204,9 +201,8 @@ impl Component for PdmMainMenu {
         register_submenu(
             &mut menu,
             &mut content,
-            tr!("Views"),
+            MenuItem::new(tr!("Views")).icon_class("fa fa-th-large"),
             "views",
-            Some("fa fa-th-large"),
             move |_| ViewGrid::new().into(),
             views,
         );
@@ -301,9 +297,8 @@ impl Component for PdmMainMenu {
         register_submenu(
             &mut menu,
             &mut content,
-            tr!("Configuration"),
+            MenuItem::new(tr!("Configuration")).icon_class("fa fa-gears"),
             "configuration",
-            Some("fa fa-gears"),
             |_| html! { <SystemConfiguration/> },
             config_submenu,
         );
@@ -339,9 +334,8 @@ impl Component for PdmMainMenu {
         register_submenu(
             &mut menu,
             &mut content,
-            tr!("Administration"),
+            MenuItem::new(tr!("Administration")).icon_class("fa fa-wrench"),
             "administration",
-            Some("fa fa-wrench"),
             move |_| {
                 ServerAdministration::new()
                     .username(username.clone())
@@ -372,9 +366,8 @@ impl Component for PdmMainMenu {
             register_submenu(
                 &mut menu,
                 &mut content,
-                tr!("SDN"),
+                MenuItem::new(tr!("SDN")).icon_class("fa fa-sdn"),
                 "sdn",
-                Some("fa fa-sdn"),
                 |_| ZoneTree::new().into(),
                 sdn_submenu,
             );
@@ -427,13 +420,12 @@ impl Component for PdmMainMenu {
         register_submenu(
             &mut menu,
             &mut content,
-            tr!("Remotes"),
-            "remotes",
-            Some(if props.remote_list_loading {
+            MenuItem::new(tr!("Remotes")).icon_class(if props.remote_list_loading {
                 "fa fa-refresh fa-spin"
             } else {
                 "fa fa-server"
             }),
+            "remotes",
             |_| {
                 Container::new()
                     .class("pwt-content-spacer")
