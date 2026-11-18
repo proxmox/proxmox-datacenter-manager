@@ -45,10 +45,6 @@ use crate::widget::{DetailsSection, details_action, details_dialog};
 /// Reload interval, so that the status and the time since the last collection stay current.
 const RELOAD_INTERVAL_MS: u32 = 30_000;
 
-async fn load_remotes() -> Result<Vec<Remote>, Error> {
-    proxmox_yew_comp::http_get("/remotes/remote", None).await
-}
-
 /// A configured remote with its status, if that could be loaded.
 #[derive(Clone, PartialEq)]
 struct RemoteEntry {
@@ -142,6 +138,8 @@ pub struct PbsRemoteConfigPanel {
     loaded: bool,
     refresh_versions: Cell<bool>,
     status_error: Option<String>,
+    /// The folder page that shows the list, which limits it to the folder's subtree.
+    folder: Option<String>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
 }
@@ -163,11 +161,13 @@ impl LoadableComponent for PbsRemoteConfigPanel {
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
         let link = ctx.link().clone();
         let refresh_versions = self.refresh_versions.take();
+        let folder = self.folder.clone();
         Box::pin(async move {
             let client = crate::pdm_client();
+            let folder = folder.as_deref();
             let (remotes, status) = futures::join!(
-                load_remotes(),
-                client.remote_status_with_versions(None, refresh_versions)
+                client.list_remotes(folder),
+                client.remote_status_with_versions(folder, refresh_versions)
             );
             // Errors are shown inline, as a failed load would replace an open dialog.
             link.send_message(Msg::Loaded(
@@ -189,6 +189,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             move |_| link.send_redraw()
         });
 
+        let folder = crate::folders::FolderScope::of(ctx.link());
         let remote_list_columns = remote_list_columns(ctx.link().clone());
 
         let (acl_context, _acl_context_handle) = ctx
@@ -201,6 +202,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             store,
             selection,
             remote_list_columns,
+            folder,
             load_error: None,
             loaded: false,
             refresh_versions: Cell::new(ctx.props().visible),
@@ -400,23 +402,27 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     .map(|err| error_message(err).padding(2)),
             )
             .with_optional_child(status_error)
-            .with_child(if self.loaded && self.store.read().is_empty() {
-                let hint = crate::renderer::no_remotes_hint(
-                    &self.acl_context,
-                    tr!("Add a Proxmox VE or Proxmox Backup Server remote to list it here."),
-                );
-                empty_state("server", tr!("No remotes available"), hint)
-            } else {
-                DataTable::new(columns, self.store.clone())
-                    .class(pwt::css::FlexFit)
-                    .selection(self.selection.clone())
-                    .on_row_dblclick(move |event: &mut DataTableMouseEvent| {
-                        if may_edit_remote(&acl_context, &event.record_key) {
-                            link.change_view(Some(ViewState::Edit));
-                        }
-                    })
-                    .into()
-            })
+            .with_child(
+                if self.loaded && self.store.read().is_empty() && self.folder.is_some() {
+                    empty_state("server", tr!("No remotes in this folder"), None)
+                } else if self.loaded && self.store.read().is_empty() {
+                    let hint = crate::renderer::no_remotes_hint(
+                        &self.acl_context,
+                        tr!("Add a Proxmox VE or Proxmox Backup Server remote to list it here."),
+                    );
+                    empty_state("server", tr!("No remotes available"), hint)
+                } else {
+                    DataTable::new(columns, self.store.clone())
+                        .class(pwt::css::FlexFit)
+                        .selection(self.selection.clone())
+                        .on_row_dblclick(move |event: &mut DataTableMouseEvent| {
+                            if may_edit_remote(&acl_context, &event.record_key) {
+                                link.change_view(Some(ViewState::Edit));
+                            }
+                        })
+                        .into()
+                },
+            )
             .into()
     }
 

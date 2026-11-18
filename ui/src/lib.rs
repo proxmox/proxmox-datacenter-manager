@@ -39,6 +39,7 @@ mod search_provider;
 pub use search_provider::SearchProvider;
 
 mod dashboard;
+pub mod folders;
 
 mod guests;
 
@@ -135,6 +136,7 @@ impl std::ops::Deref for RemoteList {
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct RemoteListCacheEntry {
+    pub folder: Option<String>,
     pub ty: RemoteType,
     pub id: String,
     #[serde(default)]

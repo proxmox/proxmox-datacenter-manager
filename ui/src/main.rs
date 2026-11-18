@@ -6,11 +6,11 @@ use web_sys::HtmlElement;
 
 use yew::prelude::*;
 
-use pwt::AsyncPool;
 use pwt::prelude::*;
 use pwt::props::RenderFn;
 use pwt::state::{Loader, PersistentState, SharedStateObserver};
 use pwt::widget::{Column, DesktopApp, Dialog, Mask};
+use pwt::{AsyncAbortGuard, AsyncPool};
 
 use pbs_api_types::TaskListItem;
 use proxmox_login::Authentication;
@@ -19,16 +19,21 @@ use proxmox_yew_comp::{
     AuthObserver, LoginPanel, authentication_from_cookie, http_get, register_auth_observer,
 };
 
-//use pbs::MainMenu;
+use pdm_api_types::folders::FolderListEntry;
 use pdm_api_types::remotes::Remote;
 use pdm_api_types::views::ViewConfig;
+use pdm_ui::folders::{CatalogCache, CatalogData, CatalogProvider, CatalogStatus, FolderCatalog};
 use pdm_ui::{
-    MainMenu, PermissionNotice, PermissionProvider, RemoteList, RemoteListCacheEntry,
-    SearchProvider, TopNavBar, ViewListContext, check_pdm_subscription, pdm_subscription_alert,
+    MainMenu, PermissionNotice, PermissionProvider, RemoteList, SearchProvider, TopNavBar,
+    ViewListContext, check_pdm_subscription, pdm_subscription_alert,
 };
 
-type MsgRemoteList = Result<Vec<Remote>, Error>;
+type MsgRemoteList = Result<Vec<Remote>, proxmox_client::Error>;
+type MsgFolderList = Result<Vec<FolderListEntry>, proxmox_client::Error>;
 type MsgViewList = Result<Vec<String>, Error>;
+
+/// How often the folders and remotes for the navigation are polled.
+const CATALOG_POLL_INTERVAL_MS: u32 = 5_000;
 
 enum Msg {
     ConfirmSubscription,
@@ -37,7 +42,8 @@ enum Msg {
     // SaveFingerprint(String), FIXME
     Logout,
     TaskChanged,
-    RemoteList(MsgRemoteList),
+    PollCatalog,
+    CatalogLoaded(MsgRemoteList, MsgFolderList),
     ViewList(MsgViewList),
     UpdateViewList,
 }
@@ -51,9 +57,10 @@ struct DatacenterManagerApp {
     running_tasks: Loader<Vec<TaskListItem>>,
     running_tasks_timeout: Option<Timeout>,
     remote_list: RemoteList,
-    remote_list_cache: PersistentState<Vec<RemoteListCacheEntry>>,
-    remote_list_error: Option<String>,
-    remote_list_timeout: Option<Timeout>,
+    catalog_cache: PersistentState<CatalogCache>,
+    catalog: FolderCatalog,
+    catalog_load: Option<AsyncAbortGuard>,
+    catalog_timeout: Option<Timeout>,
     search_provider: SearchProvider,
 
     view_list: Vec<String>,
@@ -74,6 +81,11 @@ async fn get_fingerprint() -> Option<Msg> {
 impl DatacenterManagerApp {
     fn on_login(&mut self, ctx: &Context<Self>, fresh_login: bool) {
         if let Some(info) = &self.login_info {
+            let cached = self.catalog_cache.for_user(&info.userid);
+            self.catalog.reset();
+            if cached.is_some() {
+                self.catalog.update(cached, CatalogStatus::Cached);
+            }
             self.running_tasks.load();
             if fresh_login {
                 if self.subscription_confirmed {
@@ -95,7 +107,7 @@ impl DatacenterManagerApp {
             }
             //ctx.link().send_future_batch(get_fingerprint());
             //
-            self.remote_list_timeout = self.poll_remote_list(ctx, true);
+            self.poll_catalog(ctx);
             self.update_views(ctx);
         }
     }
@@ -114,62 +126,57 @@ impl DatacenterManagerApp {
         });
     }
 
-    fn update_remotes(&mut self, ctx: &Context<Self>, result: MsgRemoteList) -> bool {
-        self.remote_list_timeout = self.poll_remote_list(ctx, false);
-        let mut changed = false;
-        match result {
-            Err(err) => {
-                if self.remote_list_error.is_none() {
-                    self.remote_list_error = Some(err.to_string());
-                    changed = true;
-                }
-                // do not touch remote_list data
-            }
-            Ok(list) => {
-                if self.remote_list_error.is_some() {
-                    self.remote_list_error = None;
-                    changed = true;
-                }
-                // the menu lists the disabled remotes too, the shared list only the enabled ones
-                let remote_list_cache: Vec<RemoteListCacheEntry> = list
-                    .iter()
-                    .map(|item| RemoteListCacheEntry {
-                        id: item.id.clone(),
-                        ty: item.ty,
-                        disabled: item.is_disabled(),
-                    })
-                    .collect();
-
-                let list = RemoteList::from(list);
-                if self.remote_list != list {
-                    self.remote_list = list;
-                    changed = true;
-                }
-
-                if *self.remote_list_cache != remote_list_cache {
-                    self.remote_list_cache.update(remote_list_cache);
-                    changed = true;
-                }
+    fn update_catalog(&mut self, remotes: MsgRemoteList, folders: MsgFolderList) -> bool {
+        let Some(info) = &self.login_info else {
+            return false;
+        };
+        let old = self.catalog.clone();
+        fn split<T>(result: Result<T, proxmox_client::Error>) -> (Option<T>, Option<String>) {
+            match result {
+                Ok(data) => (Some(data), None),
+                Err(err) => (None, Some(pdm_ui::shown_error(err).to_string())),
             }
         }
-        changed
+        let (remotes, remotes_error) = split(remotes);
+        let (folders, folders_error) = split(folders);
+        let mut changed = false;
+        if let Some(mut remotes) = remotes {
+            remotes.sort_by(|a, b| a.id.cmp(&b.id));
+            if let Some(folders) = folders {
+                let data = CatalogData::new(folders, &remotes);
+                let replacement =
+                    (self.catalog_cache.for_user(&info.userid) != Some(&data)).then_some(&data);
+                self.catalog.update(replacement, CatalogStatus::Ready);
+                if replacement.is_some() {
+                    self.catalog_cache
+                        .update(CatalogCache::new(info.userid.clone(), data));
+                }
+            }
+            let list = RemoteList::from(remotes);
+            changed = self.remote_list != list;
+            self.remote_list = list;
+        }
+        if remotes_error.is_some() || folders_error.is_some() {
+            let status = CatalogStatus::Failed {
+                folders: folders_error,
+                remotes: remotes_error,
+            };
+            self.catalog.update(None, status);
+        }
+        changed || old != self.catalog
     }
 
-    fn poll_remote_list(&self, ctx: &Context<Self>, first: bool) -> Option<Timeout> {
+    /// Poll the folders and remotes now. Replacing the guard drops a poll that is still running,
+    /// so that its older result cannot arrive after this one.
+    fn poll_catalog(&mut self, ctx: &Context<Self>) {
+        self.catalog_timeout = None;
         let link = ctx.link().clone();
-        let async_pool = self.async_pool.clone();
-        let timeout = Timeout::new(if first { 0 } else { 5_000 }, move || {
-            async_pool.send_future(link, async move {
-                Msg::RemoteList(Self::get_remote_list().await)
-            })
-        });
-        Some(timeout)
-    }
-
-    async fn get_remote_list() -> Result<Vec<Remote>, Error> {
-        let mut list = pdm_ui::pdm_client().list_remotes(None).await?;
-        list.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(list)
+        self.catalog_load = Some(AsyncAbortGuard::spawn(async move {
+            let client = pdm_ui::pdm_client();
+            let (remotes, folders) =
+                futures::join!(client.list_remotes(None), client.list_folders());
+            link.send_message(Msg::CatalogLoaded(remotes, folders.map(|(list, _)| list)));
+        }));
     }
 }
 
@@ -218,9 +225,12 @@ impl Component for DatacenterManagerApp {
             running_tasks,
             running_tasks_timeout: None,
             remote_list: Vec::new().into(),
-            remote_list_cache: PersistentState::new("PdmRemoteListCache"),
-            remote_list_error: None,
-            remote_list_timeout: None,
+            catalog_cache: PersistentState::new(pwt::props::StorageLocation::session(
+                "PdmFolderCatalog",
+            )),
+            catalog: FolderCatalog::new(ctx.link().callback(|_| Msg::PollCatalog)),
+            catalog_load: None,
+            catalog_timeout: None,
             search_provider: SearchProvider::new(),
             view_list: Vec::new(),
             view_list_context,
@@ -249,14 +259,15 @@ impl Component for DatacenterManagerApp {
                 // this will drop the pool and abort all current requests
                 self.async_pool = AsyncPool::new();
                 self.running_tasks.abort();
-                self.remote_list_timeout = None;
+                self.catalog_load = None;
+                self.catalog_timeout = None;
                 proxmox_yew_comp::http_clear_auth();
                 self.login_info = None;
                 self.running_tasks_timeout = None;
                 self.show_subscription_alert = None;
                 self.remote_list = Vec::new().into();
-                self.remote_list_cache.update(Vec::new());
-                self.remote_list_error = None;
+                self.catalog_cache.update(CatalogCache::default());
+                self.catalog.reset();
                 self.view_list.clear();
                 for state_id in [
                     "SystemConfigurationState",
@@ -295,11 +306,22 @@ impl Component for DatacenterManagerApp {
             false
             }
              */
-            Msg::RemoteList(remotes) => {
+            Msg::PollCatalog => {
                 if self.login_info.is_some() {
-                    return self.update_remotes(ctx, remotes);
+                    self.poll_catalog(ctx);
                 }
                 false
+            }
+            Msg::CatalogLoaded(remotes, folders) => {
+                if self.login_info.is_none() {
+                    return false;
+                }
+                self.catalog_load = None;
+                let link = ctx.link().clone();
+                self.catalog_timeout = Some(Timeout::new(CATALOG_POLL_INTERVAL_MS, move || {
+                    link.send_message(Msg::PollCatalog)
+                }));
+                self.update_catalog(remotes, folders)
             }
             Msg::ViewList(views) => {
                 self.view_list = views.ok().unwrap_or_default();
@@ -314,7 +336,10 @@ impl Component for DatacenterManagerApp {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let on_login = ctx.link().callback(Msg::Login);
-        let loading = self.login_info.is_some() && self.show_subscription_alert.is_none();
+        // The navigation resolves the route once, so it waits for the first catalog to keep a
+        // link to a folder page.
+        let loading = self.login_info.is_some()
+            && (self.show_subscription_alert.is_none() || self.catalog.is_loading());
         let subscription_alert = self.show_subscription_alert.and_then(|show| {
             (self.login_info.is_some() && show).then_some(pdm_subscription_alert(
                 ctx.link().callback(|_| Msg::ConfirmSubscription),
@@ -335,8 +360,7 @@ impl Component for DatacenterManagerApp {
                     MainMenu::new()
                         .view_list(self.view_list.clone())
                         .username(username.clone())
-                        .remote_list(self.remote_list_cache.clone())
-                        .remote_list_loading(self.remote_list_error.is_some())
+                        .catalog(self.catalog.clone())
                         .into()
                 } else {
                     Dialog::new(tr!("Proxmox Datacenter Manager Login"))
@@ -351,7 +375,11 @@ impl Component for DatacenterManagerApp {
             .into();
 
         if self.login_info.is_some() {
-            body = html! { <PermissionProvider key={self.session_generation}>{body}</PermissionProvider> };
+            body = html! {
+                <PermissionProvider key={self.session_generation}>
+                    <CatalogProvider catalog={self.catalog.clone()}>{body}</CatalogProvider>
+                </PermissionProvider>
+            };
         }
 
         let context = self.remote_list.clone();

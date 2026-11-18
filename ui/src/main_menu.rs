@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use html::IntoPropValue;
@@ -19,14 +20,12 @@ use crate::configuration::subscription_panel::SubscriptionPanel;
 use crate::configuration::subscription_registry::SubscriptionRegistryProps;
 use crate::configuration::views::ViewGrid;
 use crate::dashboard::view::View;
+use crate::folders::{FolderCatalog, FolderInventory, FolderUnavailable, folder_route_path};
 use crate::guests::GuestPanel;
 use crate::remotes::{DisabledRemote, RemotesPanel};
 use crate::sdn::ZoneTree;
 use crate::sdn::evpn::EvpnPanel;
-use crate::{
-    AccessControl, CertificatesPanel, RemoteListCacheEntry, ServerAdministration,
-    SystemConfiguration,
-};
+use crate::{AccessControl, CertificatesPanel, ServerAdministration, SystemConfiguration};
 
 use pwt_macros::builder;
 
@@ -37,17 +36,9 @@ pub struct MainMenu {
     #[prop_or_default]
     pub username: Option<AttrValue>,
 
-    /// If set, add a loading indicator to the remote menu.
-    ///
-    /// Just to indicate that the remote list may not be up to date.
-    #[builder(IntoPropValue, into_prop_value)]
-    #[prop_or_default]
-    pub remote_list_loading: bool,
-
-    /// Set the list of remotes
     #[builder]
     #[prop_or_default]
-    pub remote_list: Vec<RemoteListCacheEntry>,
+    pub catalog: FolderCatalog,
 
     #[builder]
     #[prop_or_default]
@@ -105,7 +96,77 @@ fn register_submenu(
     menu.add_item(item);
 }
 
-impl PdmMainMenu {}
+/// Collapse sibling folders by default in a fleet with more remotes than this.
+const COLLAPSE_FOLDERS_ABOVE_REMOTES: usize = 20;
+
+fn folder_menu(
+    parent: Option<&str>,
+    catalog: &FolderCatalog,
+    members: &mut BTreeMap<Option<String>, Menu>,
+    content: &mut SelectionView,
+) -> Menu {
+    let mut menu = Menu::new();
+    let mut sections = Vec::new();
+    let collapse = catalog.subfolders(parent).count() > 1
+        && catalog.remotes().len() > COLLAPSE_FOLDERS_ABOVE_REMOTES;
+    for folder in catalog.subfolders(parent) {
+        let children = folder_menu(Some(folder.path()), catalog, members, content);
+        if !folder.openable() {
+            sections.extend(children.children);
+            continue;
+        }
+        let route = folder.route();
+        let mut item = MenuItem::new(folder.name().to_owned())
+            .key(route.clone())
+            .icon_class("fa fa-folder")
+            .default_collapsed(collapse);
+        if !children.children.is_empty() {
+            item.set_submenu(children);
+        }
+        menu.add_item(item);
+        let path = folder.path().to_owned();
+        content.add_builder(route, move |info| {
+            if !info.visible {
+                return Html::default();
+            }
+            html! { <FolderInventory key={path.clone()} path={path.clone()} /> }
+        });
+    }
+    if let Some(remotes) = members.remove(&parent.map(str::to_owned)) {
+        menu.children.extend(remotes.children);
+    }
+    // A non-selectable submenu would navigate to its first child on activation.
+    if let Some(folder) = parent.and_then(|path| catalog.folder(path)) {
+        if !folder.openable() && !menu.children.is_empty() {
+            let mut section = Menu::new().with_section_header(folder.path().to_owned());
+            section.children.append(&mut menu.children);
+            menu = section;
+        }
+    }
+    menu.children.extend(sections);
+    menu
+}
+
+/// An entry for a folder route that has no menu entry, as the navigation would otherwise drop the
+/// route and open the dashboard instead of telling why the folder does not open.
+fn unavailable_folder(
+    route: &str,
+    catalog: &FolderCatalog,
+    content: &mut SelectionView,
+) -> Option<MenuItem> {
+    let path = folder_route_path(route)?;
+    if catalog.openable(&path) {
+        return None;
+    }
+    let item = MenuItem::new(path.clone())
+        .key(route.to_owned())
+        .icon_class("fa fa-folder-o");
+    content.add_builder(
+        route,
+        move |_| html! { <FolderUnavailable path={path.clone()} /> },
+    );
+    Some(item)
+}
 
 impl Component for PdmMainMenu {
     type Message = Msg;
@@ -391,11 +452,13 @@ impl Component for PdmMainMenu {
             );
         }
 
-        let mut remote_submenu = Menu::new();
-
-        for remote in props.remote_list.iter() {
+        let catalog = &props.catalog;
+        let mut members = BTreeMap::new();
+        for remote in catalog.remotes() {
             register_view(
-                &mut remote_submenu,
+                members
+                    .entry(remote.folder.clone())
+                    .or_insert_with(Menu::new),
                 &mut content,
                 &remote.id,
                 &format!("remote-{}", remote.id),
@@ -417,14 +480,18 @@ impl Component for PdmMainMenu {
             );
         }
 
+        let mut remote_submenu = folder_menu(None, catalog, &mut members, &mut content);
+        if let Some(nav) = ctx.link().nav_context() {
+            if let Some(item) = unavailable_folder(&nav.path(), catalog, &mut content) {
+                remote_submenu.add_item(item);
+            }
+        }
         register_submenu(
             &mut menu,
             &mut content,
-            MenuItem::new(tr!("Remotes")).icon_class(if props.remote_list_loading {
-                "fa fa-refresh fa-spin"
-            } else {
-                "fa fa-server"
-            }),
+            MenuItem::new(tr!("Remotes"))
+                .icon_class("fa fa-server")
+                .trailing(props.catalog.indicator()),
             "remotes",
             |_| {
                 Container::new()
@@ -459,6 +526,102 @@ impl Component for PdmMainMenu {
                     .with_child(content),
             )
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folders::test_catalog;
+    use pwt::widget::nav::MenuEntry;
+    use serde_json::json;
+
+    #[test]
+    fn navigation_only_ancestors_form_one_heading() {
+        let catalog = test_catalog(json!({
+            "folders": [
+                {"folder": "europe", "ancestor-only": true},
+                {"folder": "europe/austria", "ancestor-only": true},
+                {"folder": "europe/austria/vienna", "ancestor-only": false},
+            ],
+            "remotes": [],
+        }));
+        let menu = folder_menu(
+            None,
+            &catalog,
+            &mut Default::default(),
+            &mut SelectionView::new(),
+        );
+        assert!(matches!(
+            menu.children.as_slice(),
+            [MenuEntry::Component(_), MenuEntry::Item(item)] if item.selectable
+        ));
+    }
+
+    #[test]
+    fn no_folders_keeps_the_flat_remote_list() {
+        let mut members = BTreeMap::from([(None, Menu::new().with_item(MenuItem::new("pve")))]);
+        let menu = folder_menu(
+            None,
+            &FolderCatalog::default(),
+            &mut members,
+            &mut SelectionView::new(),
+        );
+        assert!(matches!(
+            menu.children.as_slice(),
+            [MenuEntry::Item(item)] if item.submenu.is_none()
+        ));
+    }
+
+    #[test]
+    fn equal_names_under_different_parents_keep_their_own_pages() {
+        let catalog = test_catalog(json!({
+            "folders": [
+                {"folder": "vienna", "ancestor-only": false},
+                {"folder": "vienna/test", "ancestor-only": false},
+                {"folder": "berlin", "ancestor-only": false},
+                {"folder": "berlin/test", "ancestor-only": false},
+            ],
+            "remotes": [],
+        }));
+        let mut content = SelectionView::new();
+        let menu = folder_menu(None, &catalog, &mut Default::default(), &mut content);
+        assert!(menu.children.iter().all(|entry| matches!(
+            entry,
+            MenuEntry::Item(item) if item.submenu.as_ref().is_some_and(|m| m.children.len() == 1)
+        )));
+        let routes: Vec<_> = content.builders.keys().map(|key| key.to_string()).collect();
+        assert_eq!(
+            routes,
+            [
+                "folder:berlin:test",
+                "folder:berlin",
+                "folder:vienna:test",
+                "folder:vienna"
+            ]
+        );
+        for route in &routes {
+            let path = folder_route_path(route).unwrap();
+            assert_eq!(catalog.folder(&path).unwrap().route(), *route);
+        }
+    }
+
+    #[test]
+    fn only_folder_routes_without_an_entry_get_a_status_entry() {
+        let catalog = test_catalog(json!({
+            "folders": [
+                {"folder": "europe", "ancestor-only": true},
+                {"folder": "europe/vienna", "ancestor-only": false},
+            ],
+            "remotes": [],
+        }));
+        let mut content = SelectionView::new();
+        let mut entry = |route| unavailable_folder(route, &catalog, &mut content).is_some();
+        assert!(entry("folder:europe"));
+        assert!(entry("folder:unknown"));
+        assert!(entry("folder:vienna"));
+        assert!(!entry("folder:europe:vienna"));
+        assert!(!entry("remote-vienna"));
     }
 }
 
