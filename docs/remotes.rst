@@ -5,6 +5,12 @@ Proxmox Datacenter Manager allows you to add arbitrary Proxmox VE nodes or clust
 Backup Server instances as remotes. This allows for a structured, unified overview of every host,
 VM, container, and datastore across different locations.
 
+To take a remote out of service without removing it, edit it under "Remotes > Configuration" and
+clear **Enable**. Proxmox Datacenter Manager stops collecting data from the remote and leaves it
+out of operational views. Its configuration, access permissions, and cached data are not deleted.
+You can still edit the remote and check its certificates. Select **Enable** again to resume normal
+operation.
+
 Resource Operation
 ------------------
 
