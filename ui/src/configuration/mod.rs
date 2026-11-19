@@ -74,9 +74,26 @@ pub fn system_configuration() -> Html {
     NavigationContainer::new().with_child(panel).into()
 }
 
+pub(crate) fn with_permission_editors(
+    view: AclView,
+    selector: impl pwt::props::FieldBuilder,
+    default_role: &'static str,
+) -> AclView {
+    let edit = AclEdit::new(tr!("Path"), selector).default_role(default_role);
+    view.with_acl_edit_menu_entry(
+        tr!("User Permission"),
+        "fa fa-fw fa-user",
+        edit.clone().use_tokens(false),
+    )
+    .with_acl_edit_menu_entry(
+        tr!("Token Permission"),
+        "fa fa-fw fa-user-o",
+        edit.use_tokens(true),
+    )
+}
+
 #[function_component(AccessControl)]
 pub fn access_control() -> Html {
-    let acl_edit = AclEdit::new(tr!("Path"), PermissionPathSelector::new()).default_role("Auditor");
     let user_management_revision = use_mut_ref(|| 0usize);
     let may_modify_users = use_context::<AclContext>()
         .is_some_and(|acl| acl.check_privs(&["access", "users"], PRIV_ACCESS_MODIFY));
@@ -148,19 +165,11 @@ pub fn access_control() -> Html {
                 Container::new()
                     .class("pwt-content-spacer")
                     .class(pwt::css::FlexFit)
-                    .with_child(
-                        AclView::new()
-                            .with_acl_edit_menu_entry(
-                                tr!("User Permission"),
-                                "fa fa-fw fa-user",
-                                acl_edit.clone().use_tokens(false),
-                            )
-                            .with_acl_edit_menu_entry(
-                                tr!("Token Permission"),
-                                "fa fa-fw fa-user-o",
-                                acl_edit.clone().use_tokens(true),
-                            ),
-                    )
+                    .with_child(with_permission_editors(
+                        AclView::new(),
+                        PermissionPathSelector::new(),
+                        "Auditor",
+                    ))
                     .into()
             },
         )
