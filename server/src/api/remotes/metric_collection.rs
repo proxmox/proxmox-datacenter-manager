@@ -10,7 +10,9 @@ use pdm_api_types::{
     remotes::REMOTE_ID_SCHEMA,
 };
 
-use crate::metric_collection;
+use crate::{connection::ensure_remote_enabled, metric_collection};
+
+use super::get_remote;
 
 pub const ROUTER: Router = Router::new().subdirs(SUBDIRS);
 
@@ -58,6 +60,8 @@ pub async fn trigger_metric_collection(
                 PRIV_RESOURCE_MODIFY,
                 false,
             )?;
+            let (config, _) = pdm_config::remotes::config()?;
+            ensure_remote_enabled(get_remote(&config, &remote)?)?;
             vec![remote]
         }
         None => {

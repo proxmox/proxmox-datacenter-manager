@@ -36,9 +36,7 @@ fn apt_auth_file_opts() -> CreateOptions {
 async fn get_all_subscription_infos(
     app: &PdmApplication,
 ) -> Result<HashMap<String, (RemoteType, HashMap<String, Option<NodeSubscriptionInfo>>)>, Error> {
-    let (remotes_config, _digest) = app.remote_config().read()?;
-
-    let remotes = remotes_config.into_iter().map(|(_, remote)| remote);
+    let remotes = crate::api::remotes::RemoteIterator::new(app.remote_config())?.into_remotes();
     let responses = ParallelFetcher::new(app.clone(), ())
         .do_for_all_remotes(remotes, |args| async move {
             get_subscription_info_for_remote(args.pdm_application(), args.remote(), 24 * 60 * 60)
@@ -229,6 +227,9 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
                         );
                         continue 'outer;
                     };
+                    if remote.is_disabled() {
+                        continue 'outer;
+                    }
                     let node_info =
                         match fetch_complete_subscription_info_for_remote(&app, remote).await {
                             Ok(node_info) => node_info,

@@ -264,6 +264,12 @@ impl RemoteMetricCollectionTask {
         let now = proxmox_time::epoch_i64();
 
         for remote_name in remotes_to_fetch {
+            let Some(remote) = remote_config
+                .get(remote_name)
+                .filter(|remote| !remote.is_disabled())
+            else {
+                continue;
+            };
             let status = self
                 .state
                 .get_status(remote_name)
@@ -281,18 +287,14 @@ impl RemoteMetricCollectionTask {
             // called on the semaphore.
             let permit = Arc::clone(&semaphore).acquire_owned().await.unwrap();
 
-            let app_clone = self.app.clone();
-
-            if let Some(remote) = remote_config.get(remote_name).cloned() {
-                log::debug!("fetching remote '{}'", remote.id);
-                handles.spawn(Self::fetch_single_remote(
-                    app_clone,
-                    remote,
-                    status,
-                    self.metric_data_tx.clone(),
-                    permit,
-                ));
-            }
+            log::debug!("fetching remote '{}'", remote.id);
+            handles.spawn(Self::fetch_single_remote(
+                self.app.clone(),
+                remote.clone(),
+                status,
+                self.metric_data_tx.clone(),
+                permit,
+            ));
         }
 
         while let Some(res) = handles.join_next().await {
@@ -321,7 +323,10 @@ impl RemoteMetricCollectionTask {
 
         let mut overdue = Vec::new();
 
-        for (remote, _) in remote_config.iter() {
+        for (remote, config) in remote_config.iter() {
+            if config.is_disabled() {
+                continue;
+            }
             let last_collection = self
                 .state
                 .get_status(remote)

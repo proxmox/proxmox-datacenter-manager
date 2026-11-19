@@ -10,13 +10,16 @@ use pdm_api_types::{
 use proxmox_access_control::CachedUserInfo;
 use proxmox_rest_server::WorkerTask;
 use proxmox_router::{
-    Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err, list_subdirs_api_method,
+    Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
 use proxmox_schema::{api, param_bail};
 use proxmox_sortable_macro::sortable;
 
 use crate::api::pve::tasks::may_read_task;
+use crate::connection::ensure_remote_enabled;
 use crate::remote_tasks::{self, TaskScope};
+
+use super::{get_remote, remotes_to_refresh};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -264,19 +267,13 @@ pub fn refresh_remote_tasks(
             {
                 http_bail!(FORBIDDEN, "user has no access to this remote");
             }
-            let remote = config
-                .get(remote)
-                .ok_or_else(|| http_err!(NOT_FOUND, "remote does not exist"))?;
-
+            let remote = get_remote(&config, remote)?;
+            ensure_remote_enabled(remote)?;
             configs.push(remote.clone());
         }
-
         configs
     } else {
-        // a refresh queries a remote as a whole, so a privilege below it is not enough
-        super::RemoteIterator::from_config(config)
-            .all_privs(&user_info, &auth_id, PRIV_RESOURCE_MODIFY)
-            .into_remotes_to_refresh()?
+        remotes_to_refresh(config, &user_info, &auth_id)?
     };
 
     let upid_str = WorkerTask::spawn(

@@ -67,6 +67,12 @@ fn connect_first(members: &[CephMember]) -> Result<CephMemberClient, Error> {
         let Some(remote_id) = member.remote.as_deref() else {
             continue;
         };
+        if remotes
+            .get(remote_id)
+            .is_some_and(|remote| remote.is_disabled())
+        {
+            continue;
+        }
         match crate::api::pve::get_remote(&remotes, remote_id).and_then(crate::api::pve::connect) {
             Ok(client) => {
                 return Ok(CephMemberClient {

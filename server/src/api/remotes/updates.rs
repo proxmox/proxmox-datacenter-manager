@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Error};
 
-use pdm_api_types::remotes::{Remote, RemoteType};
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::{
     APTRepositoriesResult, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, RemoteUpid, UPID,
     remote_updates::{NodePackageVersions, RemoteUpdateStatus, UpdateSummary},
@@ -20,11 +20,10 @@ use proxmox_router::{
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
-use crate::api::remotes::RemoteIterator;
 use crate::views::{self, View};
 use crate::{connection, remote_updates};
 
-use super::{get_remote, get_remote_for_node};
+use super::{get_remote, get_remote_for_node, remotes_to_refresh};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -126,9 +125,8 @@ pub fn refresh_remote_update_summaries(rpcenv: &mut dyn RpcEnvironment) -> Resul
         .parse()?;
     let user_info = CachedUserInfo::new()?;
 
-    let remotes: Vec<Remote> = RemoteIterator::new(pdm_config::remotes::instance())?
-        .all_privs(&user_info, &auth_id, PRIV_RESOURCE_MODIFY)
-        .into_remotes_to_refresh()?;
+    let (config, _) = pdm_config::remotes::config()?;
+    let remotes = remotes_to_refresh(config, &user_info, &auth_id)?;
 
     let upid_str = WorkerTask::spawn(
         "refresh-remote-updates",
@@ -179,6 +177,7 @@ pub async fn get_package_versions(
 
     let (config, _digest) = pdm_config::remotes::config()?;
     let remote = get_remote(&config, &id)?;
+    crate::connection::ensure_remote_enabled(remote)?;
 
     let mut versions = remote_updates::get_package_versions_for_remote(&remote.id).await?;
     versions.retain(|entry| {

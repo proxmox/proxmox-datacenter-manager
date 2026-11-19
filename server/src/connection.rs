@@ -323,12 +323,19 @@ pub trait ClientFactory {
         remote: &Remote,
     ) -> Result<Box<PbsClient<Client>>, Error>;
 
-    /// Create a new API client for raw access to the given remote
+    /// Create a raw API client, also used for onboarding disabled remotes.
     fn make_raw_client(&self, remote: &Remote) -> Result<Box<Client>, Error>;
 }
 
 /// Default production client factory
 pub struct DefaultClientFactory;
+
+pub(crate) fn ensure_remote_enabled(remote: &Remote) -> Result<(), Error> {
+    if remote.is_disabled() {
+        return Err(http_err!(FORBIDDEN, "remote '{}' is disabled", remote.id));
+    }
+    Ok(())
+}
 
 pub type PveClient = dyn pve_api_types::client::PveClient + Send + Sync;
 
@@ -424,6 +431,7 @@ impl ConnectionCache {
 #[async_trait::async_trait]
 impl ClientFactory for DefaultClientFactory {
     fn make_pve_client(&self, remote: &Remote) -> Result<Arc<PveClient>, Error> {
+        ensure_remote_enabled(remote)?;
         ConnectionCache::get().make_pve_client(remote)
     }
 
@@ -432,6 +440,7 @@ impl ClientFactory for DefaultClientFactory {
     }
 
     fn make_pbs_client(&self, remote: &Remote) -> Result<Box<PbsClient>, Error> {
+        ensure_remote_enabled(remote)?;
         let token = pdm_config::remotes::get_secret_token(remote)?;
         let client = crate::connection::multi_connect(remote, token)?;
         Ok(Box::new(PbsClient(client)))
@@ -442,6 +451,7 @@ impl ClientFactory for DefaultClientFactory {
         remote: &Remote,
         target_endpoint: Option<&str>,
     ) -> Result<Arc<PveClient>, Error> {
+        ensure_remote_enabled(remote)?;
         let client = crate::connection::connect(remote, target_endpoint)?;
         let endpoint = endpoint(
             &client,
@@ -511,6 +521,11 @@ pub fn make_pbs_client(remote: &Remote) -> Result<Box<PbsClient>, Error> {
 }
 
 pub fn make_raw_client(remote: &Remote) -> Result<Box<Client>, Error> {
+    ensure_remote_enabled(remote)?;
+    make_unchecked_raw_client(remote)
+}
+
+fn make_unchecked_raw_client(remote: &Remote) -> Result<Box<Client>, Error> {
     context::pdm_application()
         .client_factory()
         .make_raw_client(remote)
@@ -530,14 +545,14 @@ pub fn raw_client_endpoint(remote: &Remote, client: &Client) -> Result<Endpoint,
 /// Onboarding is bounded as a whole by [`ONBOARDING_TIMEOUT`], so these requests skip the regular
 /// 60-second request timeout, which would cut them off before that deadline.
 pub fn make_onboarding_pve_client(remote: &Remote) -> Result<Arc<PveClient>, Error> {
-    Ok(Arc::new(PveClientImpl(*make_raw_client(remote)?)))
+    Ok(Arc::new(PveClientImpl(*make_unchecked_raw_client(remote)?)))
 }
 
 /// Create a client for a PBS remote that is being onboarded.
 ///
 /// See [`make_onboarding_pve_client`] for why onboarding avoids the regular client.
 pub fn make_onboarding_pbs_client(remote: &Remote) -> Result<Box<PbsClient<Client>>, Error> {
-    Ok(Box::new(PbsClient(*make_raw_client(remote)?)))
+    Ok(Box::new(PbsClient(*make_unchecked_raw_client(remote)?)))
 }
 
 /// Create a new API client for PVE remotes.
@@ -1301,13 +1316,45 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Notify;
 
-    use pdm_api_types::remotes::{RemoteType, TlsProbeOutcome};
+    use pdm_api_types::remotes::{Remote, RemoteType, TlsProbeOutcome};
 
     use super::{
-        MultiClient, MultiClientEntry, ONBOARDING_TIMEOUT, RequestTimeoutClient,
-        make_single_endpoint_pve_client, probe_tls_connection, run_remote_operation,
+        ClientFactory, DefaultClientFactory, MultiClient, MultiClientEntry, ONBOARDING_TIMEOUT,
+        RequestTimeoutClient, make_raw_client, make_single_endpoint_pve_client,
+        probe_tls_connection, run_remote_operation,
     };
     use crate::remote_error::{Endpoint, Fingerprint};
+
+    #[test]
+    fn regular_clients_refuse_disabled_remote_before_client_setup() {
+        let remote = Remote {
+            id: "site-a".into(),
+            ty: RemoteType::Pve,
+            nodes: Vec::new(),
+            authid: "admin@test!token".parse().unwrap(),
+            token: "-".into(),
+            web_url: None,
+            disable: Some(true),
+        };
+        let factory = DefaultClientFactory;
+        for err in [
+            factory.make_pve_client(&remote).err(),
+            factory
+                .make_pve_client_with_endpoint(&remote, Some("missing"))
+                .err(),
+            factory
+                .make_pbs_client(&Remote {
+                    ty: RemoteType::Pbs,
+                    ..remote.clone()
+                })
+                .err(),
+            make_raw_client(&remote).err(),
+        ] {
+            let err = err.unwrap().downcast::<HttpError>().unwrap();
+            assert_eq!(err.code, http::StatusCode::FORBIDDEN);
+            assert_eq!(err.message, "remote 'site-a' is disabled");
+        }
+    }
 
     #[derive(Debug)]
     struct CompletedError;

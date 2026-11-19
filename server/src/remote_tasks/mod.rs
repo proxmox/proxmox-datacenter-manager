@@ -59,6 +59,7 @@ pub async fn get_tasks(
     let view = views::get_optional_view(view.as_deref())?;
 
     tokio::task::spawn_blocking(move || {
+        let (remotes, _) = pdm_config::remotes::config()?;
         let cache = get_cache().read()?;
 
         let which = match filters.since {
@@ -75,6 +76,12 @@ pub async fn get_tasks(
         let returned_tasks = cache
             .get_tasks(which)?
             .filter_map(|task| {
+                if remotes
+                    .get(task.upid.remote())
+                    .is_some_and(|remote| remote.is_disabled())
+                {
+                    return None;
+                }
                 if let Some(remote_filter) = &remote_filter {
                     if task.upid.remote() != remote_filter {
                         return None;

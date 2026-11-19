@@ -401,11 +401,12 @@ async fn fetch_tasks_from_single_node(
     }
 }
 
-/// Return all remotes from the given config.
+/// Return all enabled remotes from the given config.
 fn get_all_remotes(remote_config: &SectionConfigData<Remote>) -> Vec<Remote> {
     remote_config
         .into_iter()
-        .map(|(_, section)| section)
+        .map(|(_, remote)| remote)
+        .filter(|remote| !remote.is_disabled())
         .cloned()
         .collect()
 }
@@ -423,9 +424,7 @@ fn get_remotes_with_finished_tasks(
     remote_config
         .into_iter()
         .filter_map(|(name, remote)| {
-            remotes_with_finished_tasks
-                .contains(&name)
-                .then_some(remote)
+            (!remote.is_disabled() && remotes_with_finished_tasks.contains(&name)).then_some(remote)
         })
         .cloned()
         .collect()
@@ -515,12 +514,17 @@ async fn poll_tracked_tasks(
     let mut join_set = JoinSet::new();
 
     for task in tracked_tasks.cloned() {
+        let remote = remote_config.get(task.remote());
+        if remote.is_some_and(|remote| remote.is_disabled()) {
+            continue;
+        }
+
         let permit = Arc::clone(&total_connections_semaphore)
             .acquire_owned()
             .await
             .unwrap();
 
-        let remote = remote_config.get(task.remote()).cloned();
+        let remote = remote.cloned();
 
         join_set.spawn(async move {
             // Move permit into this async block.

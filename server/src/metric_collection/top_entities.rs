@@ -61,7 +61,7 @@ pub fn calculate_top(
     let mut storage_usage = Vec::new();
 
     for (remote_name, remote) in remotes {
-        if !check_remote_privs(remote_name) {
+        if remote.is_disabled() || !check_remote_privs(remote_name) {
             continue;
         }
 

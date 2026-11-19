@@ -121,7 +121,7 @@ pub fn get_remote_for_node<'a>(
 
 /// Builder for iterating over remotes with optional filtering.
 ///
-/// Loads the remote config once and provides chainable filter methods.
+/// Loads the remote config once, skips disabled remotes and provides chainable filter methods.
 /// Implements [`IntoIterator`] so it can be used directly in `for`
 /// loops or passed to iterator adapters.
 ///
@@ -165,18 +165,19 @@ pub struct RemoteIterator {
 }
 
 impl RemoteIterator {
-    /// Load the remote config and create an unfiltered iterator.
+    /// Load the remote config and iterate over enabled remotes.
     pub fn new(config_impl: &dyn RemoteConfig) -> Result<Self, Error> {
         let (config, _) = config_impl.read()?;
-        Ok(Self {
-            remotes: config.into_iter().collect(),
-        })
+        Ok(Self::from_config(config))
     }
 
-    /// Create an iterator from an existing [`SectionConfigData`].
+    /// Iterate over enabled remotes in an existing [`SectionConfigData`].
     pub fn from_config(config: SectionConfigData<Remote>) -> Self {
         Self {
-            remotes: config.into_iter().collect(),
+            remotes: config
+                .into_iter()
+                .filter(|(_, remote)| !remote.is_disabled())
+                .collect(),
         }
     }
 
@@ -229,15 +230,35 @@ impl RemoteIterator {
     pub fn into_names(self) -> impl Iterator<Item = String> {
         self.remotes.into_iter().map(|(name, _)| name)
     }
+}
 
-    /// Consume the builder and return the remotes for a refresh of their cached state. Fails if
-    /// there are none, as the refresh would then do nothing.
-    pub fn into_remotes_to_refresh(self) -> Result<Vec<Remote>, Error> {
-        if self.remotes.is_empty() {
-            http_bail!(FORBIDDEN, "no remote that the user may refresh");
-        }
-        Ok(self.into_remotes().collect())
+fn remotes_to_refresh(
+    config: SectionConfigData<Remote>,
+    user_info: &CachedUserInfo,
+    auth_id: &Authid,
+) -> Result<Vec<Remote>, Error> {
+    if config.is_empty() {
+        user_info.check_privs(auth_id, &["resource"], PRIV_RESOURCE_MODIFY, false)?;
+        http_bail!(BAD_REQUEST, "no remotes configured");
     }
+
+    // A refresh queries a remote as a whole, so a privilege below it is not enough.
+    let mut remotes: Vec<_> = config
+        .into_iter()
+        .filter(|(id, _)| {
+            user_info.lookup_privs(auth_id, &["resource", id]) & PRIV_RESOURCE_MODIFY != 0
+        })
+        .map(|(_, remote)| remote)
+        .collect();
+    if remotes.is_empty() {
+        http_bail!(FORBIDDEN, "no remote that the user may refresh");
+    }
+
+    remotes.retain(|remote| !remote.is_disabled());
+    if remotes.is_empty() {
+        http_bail!(BAD_REQUEST, "no enabled remotes available to refresh");
+    }
+    Ok(remotes)
 }
 
 /// Consuming iteration yields `(String, Remote)` pairs.
@@ -274,10 +295,12 @@ pub fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<Remote>, Erro
     let (remotes, digest) = pdm_config::remotes::config()?;
     rpcenv["digest"] = digest.to_hex().into();
 
-    Ok(RemoteIterator::from_config(remotes)
-        .any_privs(&user_info, &auth_id, PRIV_RESOURCE_AUDIT)
-        .into_remotes()
-        .map(|mut remote| {
+    Ok(remotes
+        .into_iter()
+        .filter(|(name, _)| {
+            user_info.lookup_privs(&auth_id, &["resource", name]) & PRIV_RESOURCE_AUDIT != 0
+        })
+        .map(|(_, mut remote)| {
             // FIXME: proper type here?
             remote.token = String::new(); // remove secret from api response
             remote
@@ -347,13 +370,19 @@ pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Resu
     };
 
     let name = entry.id.clone();
-    let is_pve = entry.ty == RemoteType::Pve;
+    let enabled = !entry.is_disabled();
+    let detect_ceph = enabled && entry.ty == RemoteType::Pve;
 
     if let Err(err) = insert_remote(entry.clone()) {
         // The per-remote lock excludes concurrent adds, so only an out-of-band edit or a failed
         // save gets here, but the token created for this attempt must not be orphaned either way.
         if created_token {
-            if let Err(cleanup_err) = delete_remote_token(&entry).await {
+            // A token created during onboarding needs cleanup even if the remote starts disabled.
+            let rollback = Remote {
+                disable: None,
+                ..entry
+            };
+            if let Err(cleanup_err) = delete_remote_token(&rollback).await {
                 return Err(format_err!(
                     "{err} - deleting the new token could not be confirmed ({cleanup_err}), check \
                      whether the token exists on the remote before retrying"
@@ -363,13 +392,14 @@ pub async fn add_remote(mut entry: Remote, create_token: Option<String>) -> Resu
         return Err(err);
     }
 
-    if let Err(e) = trigger_remote_metric_collection(vec![name.clone()], false).await {
-        log::error!("could not trigger metric collection after adding remote: {e}");
+    if enabled {
+        if let Err(e) = trigger_remote_metric_collection(vec![name.clone()], false).await {
+            log::error!("could not trigger metric collection after adding remote: {e}");
+        }
     }
 
-    // Fire-and-forget Ceph auto-detection for the new PVE remote so the registry
-    // picks up any Ceph cluster it backs. A periodic sweep is a later refinement.
-    if is_pve {
+    // Detect a new remote's Ceph cluster without waiting for the periodic sweep.
+    if detect_ceph {
         tokio::spawn(async move {
             if let Err(e) = crate::ceph::sweep::detect_and_upsert(std::slice::from_ref(&name)).await
             {
@@ -992,6 +1022,10 @@ fn get_per_remote_rrd_data(
     timeframe: RrdTimeframe,
     cf: RrdMode,
 ) -> Result<Vec<RemoteDatapoint>, Error> {
+    let (config, _) = pdm_config::remotes::config()?;
+    if let Some(remote) = config.get(&id) {
+        connection::ensure_remote_enabled(remote)?;
+    }
     let base = format!("remotes/{id}");
     rrd_common::create_datapoints_from_rrd(&base, timeframe, cf)
 }
@@ -1662,6 +1696,21 @@ pbs: pbs-offsite
             .collect();
 
         assert_eq!(names, ["pve-prod"]);
+    }
+
+    #[test]
+    fn iterator_skips_only_disabled_remotes() {
+        let mut config = parse_config(TEST_CONFIG);
+        config.get_mut("pve-staging").unwrap().disable = Some(true);
+        config.get_mut("pbs-offsite").unwrap().disable = Some(false);
+
+        let names: HashSet<String> = RemoteIterator::from_config(config).into_names().collect();
+        assert_eq!(
+            names,
+            ["pve-prod", "pbs-backup", "pbs-offsite"]
+                .map(String::from)
+                .into()
+        );
     }
 
     #[test]

@@ -236,8 +236,8 @@ fn update_remote(
             id: { schema: REMOTE_ID_SCHEMA },
             "delete-token": {
                 optional: true,
-                default: true,
-                description: "If set to false, token deletion on the remote is skipped."
+                default: false,
+                description: "If true, deletes the API token on the remote."
             }
         }
     }

@@ -33,8 +33,8 @@ impl RemoteUpdateRefreshTask {
 
     async fn do_refresh(&self) -> Result<(), Error> {
         let (config, _digest) = tokio::task::spawn_blocking(pdm_config::remotes::config).await??;
-        remote_updates::refresh_update_summary_cache(config.into_iter().map(|(_, r)| r).collect())
-            .await
+        let remotes = server::api::remotes::RemoteIterator::from_config(config).into_remotes();
+        remote_updates::refresh_update_summary_cache(remotes.collect()).await
     }
 
     async fn wait_for_refresh(&self) {

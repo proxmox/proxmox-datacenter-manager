@@ -38,6 +38,7 @@ use proxmox_subscription::SubscriptionStatus;
 use pve_api_types::{ClusterResource, ClusterResourceNetworkType, ClusterResourceType};
 use serde::{Deserialize, Serialize};
 
+use crate::api::remotes::RemoteIterator;
 use crate::api_cache::ApiCache;
 use crate::context::PdmApplication;
 use crate::metric_collection::top_entities;
@@ -374,7 +375,7 @@ pub(crate) async fn get_resources_impl(
 
     let remotes_only = is_remotes_only(&filters);
 
-    for (remote_name, remote) in remotes_config {
+    for (remote_name, remote) in RemoteIterator::from_config(remotes_config) {
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
@@ -686,7 +687,7 @@ pub async fn get_subscription_status(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteSubscriptions>, Error> {
-    let (remotes_config, _) = app.remote_config().read()?;
+    let remotes = RemoteIterator::new(app.remote_config())?;
 
     let mut futures = Vec::new();
 
@@ -700,7 +701,7 @@ pub async fn get_subscription_status(
 
     let view = views::get_optional_view(view.as_deref())?;
 
-    for (remote_name, remote) in remotes_config {
+    for (remote_name, remote) in remotes {
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
@@ -870,6 +871,7 @@ pub async fn get_subscription_info_for_remote(
     remote: &Remote,
     max_age: u64,
 ) -> Result<HashMap<String, Option<NodeSubscriptionInfo>>, Error> {
+    connection::ensure_remote_enabled(remote)?;
     if let Some(cached_subscription) =
         get_cached_subscription_info(app.api_cache(), &remote.id, max_age).await?
     {
@@ -1620,7 +1622,7 @@ async fn get_location_info(
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<HashMap<String, CachedLocationInfo>, Error> {
-    let (remotes_config, _) = pdm_config::remotes::config()?;
+    let remotes = RemoteIterator::new(pdm_config::remotes::instance())?;
 
     let mut futures = Vec::new();
 
@@ -1634,7 +1636,7 @@ async fn get_location_info(
 
     let view = views::get_optional_view(view.as_deref())?;
 
-    for (remote_name, remote) in remotes_config {
+    for (remote_name, remote) in remotes {
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;

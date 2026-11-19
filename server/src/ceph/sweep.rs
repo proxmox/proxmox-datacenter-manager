@@ -4,12 +4,12 @@
 //! remotes can see the same cluster), and upserts `ceph-clusters.cfg`. Runs as a one-shot probe
 //! when a remote is added and on a periodic sweep.
 //!
-//! A probe classifies each remote three ways: it `Found` a cluster (an fsid is present), the remote
-//! is `Reachable` but reports that Ceph is not set up, or it is `Unreachable` (the request failed
-//! otherwise, also when the cluster cannot answer, for example without monitor quorum). A found
-//! cluster is upserted as `Detected`. The full [`sweep`] additionally reconciles clusters it did
-//! *not* find this cycle, using the outcomes of the remotes backing their members: all reachable
-//! but none reporting the fsid means `Gone` (the cluster was removed); any member-remote
+//! A probe classifies each enabled remote three ways: it `Found` a cluster (an fsid is present),
+//! the remote is `Reachable` but reports that Ceph is not set up, or it is `Unreachable` (the
+//! request failed, even when the cluster cannot answer, for example without monitor quorum). A
+//! found cluster is upserted as `Detected`. The full [`sweep`] additionally reconciles clusters it
+//! did *not* find this cycle, using the outcomes of the remotes backing their members: all
+//! reachable but none reporting the fsid means `Gone` (the cluster was removed); any member-remote
 //! unreachable means `Unreachable` (a transient issue, not a removal). The one-shot
 //! [`detect_and_upsert`] used on remote-add only upserts - it lacks the full-fleet coverage needed
 //! to safely demote a cluster. A tombstoned (`forgotten`) cluster is never touched.
@@ -35,6 +35,8 @@ enum ProbeOutcome {
     /// The status of Ceph on the remote is not known: the request did not reach it, or failed for
     /// another reason, like a timeout of the Ceph status while the monitors have no quorum.
     Unreachable,
+    /// The remote was disabled, so it was not probed.
+    Skipped,
 }
 
 /// The outcome of a failed status request. Only the answer that Ceph is not installed or not
@@ -58,12 +60,22 @@ fn failed_probe(err: &proxmox_client::Error) -> ProbeOutcome {
 /// Infallible by design: a connection failure is a normal outcome ([`ProbeOutcome::Unreachable`]),
 /// not an error that should abort the sweep.
 async fn probe_remote(remote_id: &str) -> ProbeOutcome {
-    let client = match crate::api::pve::connect_to_remote_by_id(remote_id) {
-        Ok(client) => client,
-        // Cannot even build a client (e.g. the remote config is broken); treat it as unreachable
-        // rather than failing the whole sweep.
-        Err(_) => return ProbeOutcome::Unreachable,
+    let Ok((remotes, _)) = pdm_config::remotes::config() else {
+        return ProbeOutcome::Unreachable;
     };
+    if remotes
+        .get(remote_id)
+        .is_some_and(|remote| remote.is_disabled())
+    {
+        return ProbeOutcome::Skipped;
+    }
+    let client =
+        match crate::api::pve::get_remote(&remotes, remote_id).and_then(crate::api::pve::connect) {
+            Ok(client) => client,
+            // Cannot even build a client (e.g. the remote config is broken); treat it as
+            // unreachable rather than failing the whole sweep.
+            Err(_) => return ProbeOutcome::Unreachable,
+        };
 
     let status = match client.cluster_ceph_status().await {
         Ok(status) => status,
@@ -145,7 +157,7 @@ pub async fn detect_and_upsert(remote_ids: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Probe every PVE remote for Ceph, upsert what was found, and reconcile the state of registered
+/// Probe enabled PVE remotes for Ceph, upsert what was found, and reconcile the state of registered
 /// clusters that were not found this cycle.
 pub async fn sweep() -> Result<(), Error> {
     let (remotes, _) = pdm_config::remotes::config()?;
@@ -177,7 +189,7 @@ pub async fn sweep() -> Result<(), Error> {
 /// reachable yet none reported its fsid - it was removed. It goes `Unreachable` when at least one
 /// member-remote could not be reached - a transient issue, so `last_seen_missing` is left alone. A
 /// cluster with no probed member-remote this cycle (no coverage) and a tombstoned cluster are both
-/// left untouched.
+/// left untouched. Skipping a disabled member is not evidence that the cluster is gone.
 fn reconcile_unfound(
     config: &mut CephClustersConfig,
     found: &BTreeMap<String, Vec<(String, String)>>,
@@ -213,14 +225,11 @@ fn reconcile_unfound(
         let any_unreachable = probed
             .iter()
             .any(|o| matches!(o, ProbeOutcome::Unreachable));
-        updates.push((
-            fsid.clone(),
-            if any_unreachable {
-                CephClusterState::Unreachable
-            } else {
-                CephClusterState::Gone
-            },
-        ));
+        if any_unreachable {
+            updates.push((fsid.clone(), CephClusterState::Unreachable));
+        } else if !probed.iter().any(|o| matches!(o, ProbeOutcome::Skipped)) {
+            updates.push((fsid.clone(), CephClusterState::Gone));
+        }
     }
 
     let mut changed = false;
@@ -452,6 +461,23 @@ mod tests {
         let mut cfg = detected_cfg();
         // Only an unrelated remote was probed: no signal for this cluster.
         let outcomes = outcome_map(vec![("pve-west", ProbeOutcome::Reachable)]);
+        assert!(!reconcile_unfound(
+            &mut cfg,
+            &BTreeMap::new(),
+            &outcomes,
+            NOW
+        ));
+        assert_eq!(cfg.clusters[FSID].state, Some(CephClusterState::Detected));
+    }
+
+    #[test]
+    fn reconcile_does_not_mark_gone_when_a_member_remote_is_disabled() {
+        let mut cfg = detected_cfg();
+        upsert_cluster(&mut cfg, FSID, &[("pve-west".into(), "west-node".into())]);
+        let outcomes = outcome_map(vec![
+            ("pve-east", ProbeOutcome::Skipped),
+            ("pve-west", ProbeOutcome::Reachable),
+        ]);
         assert!(!reconcile_unfound(
             &mut cfg,
             &BTreeMap::new(),

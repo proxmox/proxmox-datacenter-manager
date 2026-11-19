@@ -13,12 +13,14 @@ use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
 use proxmox_schema::api;
+use proxmox_section_config::typed::SectionConfigData;
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::ceph::{
     CEPH_CLUSTER_ID_SCHEMA, CEPH_OSD_ID_SCHEMA, CephClusterListEntry, CephClusterMember,
     CephClusterStatus, CephMember, CephMemberKind,
 };
+use pdm_api_types::remotes::Remote;
 use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, PRIV_SYS_MODIFY, RemoteUpid, VIEW_ID_SCHEMA};
 
 use pve_api_types::{CephFlagInfo, CephFs, CephMds, CephMgr, CephMon, CephPool, SetCephFlags};
@@ -43,10 +45,34 @@ fn auth_id(rpcenv: &dyn RpcEnvironment) -> Result<Authid, Error> {
         .map_err(Error::from)
 }
 
-/// Enforce audit access on the cluster and return its members. Every cluster
-/// read goes through here, so the access check cannot be skipped.
+fn member_remote_disabled(member: &CephMember, remotes: &SectionConfigData<Remote>) -> bool {
+    member
+        .remote
+        .as_deref()
+        .and_then(|id| remotes.get(id))
+        .is_some_and(Remote::is_disabled)
+}
+
+/// Enforce audit access on the cluster and return its enabled members. Every cluster read goes
+/// through here, so the access check cannot be skipped.
 fn access_checked_members(auth_id: &Authid, cluster: &str) -> Result<Vec<CephMember>, Error> {
-    let (config, _) = pdm_config::ceph::config()?;
+    let (mut config, _) = pdm_config::ceph::config()?;
+    let (remotes, _) = pdm_config::remotes::config()?;
+    let all_disabled = {
+        let mut members = config.members_of(cluster).peekable();
+        members.peek().is_some() && members.all(|m| member_remote_disabled(m, &remotes))
+    };
+    if all_disabled {
+        registry::check_cluster_access(auth_id, &config, cluster, PRIV_RESOURCE_AUDIT)?;
+        http_bail!(
+            FORBIDDEN,
+            "all member remotes of ceph cluster {cluster:?} are disabled"
+        );
+    }
+
+    config
+        .members
+        .retain(|_, member| !member_remote_disabled(member, &remotes));
     let (_cluster, members) =
         registry::lookup_cluster(auth_id, &config, cluster, PRIV_RESOURCE_AUDIT)?;
     Ok(members)
@@ -104,7 +130,11 @@ pub async fn list_clusters(
     }
     let view = views::get_optional_view(view.as_deref())?;
 
-    let (config, _) = pdm_config::ceph::config()?;
+    let (mut config, _) = pdm_config::ceph::config()?;
+    let (remotes, _) = pdm_config::remotes::config()?;
+    config
+        .members
+        .retain(|_, member| !member_remote_disabled(member, &remotes));
     let accessible = registry::accessible_clusters(&auth_id, &config, PRIV_RESOURCE_AUDIT)?;
 
     let mut out = Vec::with_capacity(accessible.len());

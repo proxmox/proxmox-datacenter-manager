@@ -205,7 +205,7 @@ pub fn remote_metric_collection_status() -> Result<Vec<RemoteMetricCollectionSta
 
     let mut result = Vec::new();
 
-    for (remote, _) in remotes.into_iter() {
+    for remote in crate::api::remotes::RemoteIterator::from_config(remotes).into_names() {
         if let Some(status) = state.get_status(&remote) {
             result.push(RemoteMetricCollectionStatus {
                 remote,

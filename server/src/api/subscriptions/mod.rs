@@ -1859,7 +1859,8 @@ pub async fn apply_pending(
     config_digest.detect_modification(digest.as_ref())?;
 
     let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
-    let pending = compute_pending(&app, &user_info, &auth_id, &node_statuses)?;
+    let (remotes_config, _) = app.remote_config().read()?;
+    let pending = compute_pending(&app, &user_info, &auth_id, &node_statuses, &remotes_config)?;
 
     if pending.is_empty() {
         return Ok(None);
@@ -1887,7 +1888,7 @@ async fn run_apply_pending(app: &PdmApplication, auth_id: Authid) -> Result<(), 
     let (remotes_config, _) = app.remote_config().read()?;
 
     let node_statuses = collect_status_uncached(app, &remotes_config).await;
-    let pending = compute_pending(app, &user_info, &auth_id, &node_statuses)?;
+    let pending = compute_pending(app, &user_info, &auth_id, &node_statuses, &remotes_config)?;
 
     if pending.is_empty() {
         info!("apply-pending: nothing to do (state changed since the API call)");
@@ -2106,7 +2107,8 @@ async fn clear_pending(
     pre_digest.detect_modification(digest.as_ref())?;
 
     let node_statuses = collect_node_status(&app, FRESH_NODE_STATUS_MAX_AGE, rpcenv).await?;
-    let pending = compute_pending(&app, &user_info, &auth_id, &node_statuses)?;
+    let (remotes_config, _) = app.remote_config().read()?;
+    let pending = compute_pending(&app, &user_info, &auth_id, &node_statuses, &remotes_config)?;
 
     if pending.is_empty() {
         return Ok(ClearPendingResult { cleared: 0 });
@@ -2188,6 +2190,7 @@ fn compute_pending(
     user_info: &CachedUserInfo,
     auth_id: &Authid,
     node_statuses: &[RemoteNodeStatus],
+    remotes_config: &SectionConfigData<Remote>,
 ) -> Result<Vec<PendingEntry>, Error> {
     let (config, _) = app.subscription_key_config().read()?;
 
@@ -2198,6 +2201,13 @@ fn compute_pending(
             let node = entry.node.as_deref()?;
 
             if user_info.lookup_privs(auth_id, &["resource", remote]) & PRIV_RESOURCE_MODIFY == 0 {
+                return None;
+            }
+
+            if remotes_config
+                .get(remote)
+                .is_some_and(|remote| remote.is_disabled())
+            {
                 return None;
             }
 
@@ -2250,10 +2260,14 @@ async fn collect_status_uncached(
     app: &PdmApplication,
     remotes_config: &SectionConfigData<Remote>,
 ) -> Vec<RemoteNodeStatus> {
-    let fetch = remotes_config.iter().map(|(name, remote)| async move {
-        let res = get_subscription_info_for_remote(app, remote, FRESH_NODE_STATUS_MAX_AGE).await;
-        (name.to_string(), remote.ty, res)
-    });
+    let fetch = remotes_config
+        .iter()
+        .filter(|(_, remote)| !remote.is_disabled())
+        .map(|(name, remote)| async move {
+            let res =
+                get_subscription_info_for_remote(app, remote, FRESH_NODE_STATUS_MAX_AGE).await;
+            (name.to_string(), remote.ty, res)
+        });
     let results = join_all(fetch).await;
 
     let mut out = Vec::new();

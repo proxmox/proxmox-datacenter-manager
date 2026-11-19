@@ -115,7 +115,8 @@ pub(crate) async fn shell_ticket(
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Value, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    get_remote_for_node(&config, &remote, &node)?;
+    let entry = get_remote_for_node(&config, &remote, &node)?;
+    crate::connection::ensure_remote_enabled(entry)?;
 
     create_term_ticket(
         rpcenv,

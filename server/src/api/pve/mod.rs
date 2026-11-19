@@ -338,6 +338,7 @@ fn select_migration_target_node<'a>(
     remote: &'a Remote,
     target_endpoint: Option<&str>,
 ) -> Result<&'a NodeUrl, Error> {
+    connection::ensure_remote_enabled(remote)?;
     match target_endpoint {
         Some(hostname) => remote
             .nodes

@@ -175,8 +175,8 @@ impl CachingTask {
     }
 
     async fn query_node_names_for_remote(remote: &Remote) -> Result<(), Error> {
-        // Only PVE entries currently have a node cache, so skip non-PVE remotes:
-        if remote.ty != RemoteType::Pve {
+        // Only PVE entries have a node cache.
+        if remote.ty != RemoteType::Pve || remote.is_disabled() {
             return Ok(());
         }
 

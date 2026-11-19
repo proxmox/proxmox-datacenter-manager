@@ -893,6 +893,9 @@ fn lxc_shell_ticket(
     vmid: u32,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Value, Error> {
+    let (remotes, _) = pdm_config::remotes::config()?;
+    crate::connection::ensure_remote_enabled(get_remote(&remotes, &remote)?)?;
+
     crate::api::remotes::shell::create_term_ticket(
         rpcenv,
         move || encode_term_ticket_path(&remote, vmid),

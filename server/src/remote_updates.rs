@@ -320,6 +320,9 @@ pub async fn get_available_updates_summary() -> Result<UpdateSummary, Error> {
     let mut summary = UpdateSummary::default();
 
     for (remote_name, remote) in &config {
+        if remote.is_disabled() {
+            continue;
+        }
         match cache_content.remotes.get(remote_name) {
             Some(remote_summary) => {
                 summary
@@ -348,6 +351,7 @@ pub async fn get_available_updates_for_remote(remote: &str) -> Result<RemoteUpda
     let (config, _digest) = pdm_config::remotes::config()?;
 
     if let Some(remote) = config.get(remote) {
+        connection::ensure_remote_enabled(remote)?;
         let cache_content = get_cached_summary_or_default().await?;
         Ok(cache_content
             .remotes

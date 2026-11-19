@@ -69,6 +69,11 @@ pub async fn get_rrd_datapoints<T: DataPoint + Send + 'static>(
 ) -> Result<Vec<T>, Error> {
     const WAIT_FOR_NEWEST_METRIC_TIMEOUT: Duration = Duration::from_secs(5);
 
+    let (config, _) = pdm_config::remotes::config()?;
+    if let Some(remote) = config.get(&remote) {
+        crate::connection::ensure_remote_enabled(remote)?;
+    }
+
     if timeframe == RrdTimeframe::Hour {
         // Let's wait for a limited time for the most recent metrics. If the connection to the remote
         // is super slow or if the metric collection tasks currently busy with collecting other
