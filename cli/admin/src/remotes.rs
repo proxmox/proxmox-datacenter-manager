@@ -8,7 +8,9 @@ use proxmox_router::cli::{
 use proxmox_router::{ApiHandler, RpcEnvironment};
 use proxmox_schema::{api, property_string};
 
-use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater};
+use pdm_api_types::remotes::{
+    DeletableRemoteProperty, REMOTE_ID_SCHEMA, Remote, RemoteType, RemoteUpdater,
+};
 use pdm_api_types::subscription::{RemoteSubscriptionState, RemoteSubscriptions};
 use server::api as dc_api;
 
@@ -194,6 +196,14 @@ async fn add_remote(param: Value, rpcenv: &mut dyn RpcEnvironment) -> Result<(),
                 flatten: true,
                 type: RemoteUpdater,
             },
+            delete: {
+                description: "List of properties to delete.",
+                type: Array,
+                optional: true,
+                items: {
+                    type: DeletableRemoteProperty,
+                },
+            },
         }
     }
 )]
@@ -201,10 +211,14 @@ async fn add_remote(param: Value, rpcenv: &mut dyn RpcEnvironment) -> Result<(),
 fn update_remote(
     id: String,
     updater: RemoteUpdater,
+    delete: Option<Vec<DeletableRemoteProperty>>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
     let mut param = serde_json::to_value(updater)?;
     param["id"] = id.into();
+    if let Some(delete) = delete {
+        param["delete"] = serde_json::to_value(delete)?;
+    }
 
     let info = &dc_api::remotes::API_METHOD_UPDATE_REMOTE;
     match info.handler {
