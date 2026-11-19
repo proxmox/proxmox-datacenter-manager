@@ -15,6 +15,7 @@ use pwt_macros::builder;
 pub struct RemoveRemote {
     /// The ID of the remote to remove.
     remote: AttrValue,
+    disabled: bool,
 
     /// A callback for an action that needs to be confirmed by the user.
     #[prop_or_default]
@@ -28,9 +29,10 @@ pub struct RemoveRemote {
 }
 
 impl RemoveRemote {
-    pub fn new(remote: impl Into<AttrValue>) -> Self {
+    pub fn new(remote: impl Into<AttrValue>, disabled: bool) -> Self {
         yew::props!(Self {
-            remote: remote.into()
+            remote: remote.into(),
+            disabled,
         })
     }
 }
@@ -64,7 +66,7 @@ impl Component for PdmRemoveRemote {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
-        let keep_api_token = self.keep_api_token;
+        let keep_api_token = self.keep_api_token || props.disabled;
 
         let on_confirm = props.on_confirm.clone();
         let on_dismiss = props.on_dismiss.clone();
@@ -79,6 +81,7 @@ impl Component for PdmRemoveRemote {
                 Checkbox::new()
                     .box_label(tr!("Keep the API token on the remote"))
                     .checked(keep_api_token)
+                    .disabled(props.disabled)
                     .on_change(ctx.link().callback(Msg::SelectCheckBox)),
             );
 

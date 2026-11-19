@@ -111,10 +111,11 @@ pub fn shown_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct RemoteList(pub Vec<pdm_client::types::Remote>);
+pub struct RemoteList(Vec<pdm_client::types::Remote>);
 
 impl From<Vec<pdm_client::types::Remote>> for RemoteList {
-    fn from(value: Vec<pdm_client::types::Remote>) -> Self {
+    fn from(mut value: Vec<pdm_client::types::Remote>) -> Self {
+        value.retain(|remote| !remote.is_disabled());
         Self(value)
     }
 }

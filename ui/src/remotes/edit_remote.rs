@@ -7,7 +7,7 @@ use yew::virtual_dom::{VComp, VNode};
 
 use pwt::css::FlexFit;
 use pwt::prelude::*;
-use pwt::widget::form::{DisplayField, Field, FormContext, InputType};
+use pwt::widget::form::{Checkbox, DisplayField, Field, FormContext, InputType};
 use pwt::widget::{Container, InputPanel};
 
 use proxmox_yew_comp::form::delete_empty_values;
@@ -78,9 +78,11 @@ impl Component for PdmEditRemote {
                 move |form_ctx: FormContext| {
                     let url = url.clone();
                     async move {
-                        let data = form_ctx.get_submit_data();
-
-                        let data = delete_empty_values(&data, &["web-url"], true);
+                        let mut data = form_ctx.get_submit_data();
+                        if data["disable"] == Value::Bool(false) {
+                            data["disable"] = Value::Null;
+                        }
+                        let data = delete_empty_values(&data, &["web-url", "disable"], true);
 
                         proxmox_yew_comp::http_put(&url, Some(data))
                             .await
@@ -123,6 +125,14 @@ fn edit_remote_input_panel(_form_ctx: &FormContext, remote_id: &str) -> Html {
             Field::new()
                 .name("web-url")
                 .placeholder(tr!("Use first endpoint.")),
+        )
+        .with_field(
+            tr!("Enable"),
+            Checkbox::new()
+                .name("disable")
+                .default(true)
+                .submit_on_value(false)
+                .submit_off_value(true),
         )
         .with_custom_child(
             Container::new()

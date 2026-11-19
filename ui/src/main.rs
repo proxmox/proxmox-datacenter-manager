@@ -165,7 +165,7 @@ impl DatacenterManagerApp {
     async fn get_remote_list() -> Result<RemoteList, Error> {
         let mut list = pdm_ui::pdm_client().list_remotes().await?;
         list.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(RemoteList(list))
+        Ok(list.into())
     }
 }
 

@@ -8,7 +8,7 @@ use pwt::{AsyncPool, prelude::*};
 
 use pwt_macros::{builder, widget};
 
-use crate::{RemoteList, pdm_client};
+use crate::pdm_client;
 
 static PREDEFINED_PATHS: &[&str] = &[
     "/",
@@ -67,16 +67,15 @@ impl PdmPermissionPathSelector {
         Ok(paths)
     }
 
-    async fn get_paths(remote_list: Option<RemoteList>) -> Result<Vec<String>, Error> {
+    async fn get_paths() -> Result<Vec<String>, Error> {
         let mut paths = Self::get_view_paths().await?;
 
-        if let Some(remotes) = remote_list {
-            let mut remote_paths = remotes
-                .0
-                .iter()
-                .map(|remote| format!("/resource/{}", remote.id))
-                .collect();
-            paths.append(&mut remote_paths);
+        if let Ok(remotes) = pdm_client().list_remotes().await {
+            paths.extend(
+                remotes
+                    .into_iter()
+                    .map(|remote| format!("/resource/{}", remote.id)),
+            );
         }
 
         Ok(paths)
@@ -93,14 +92,11 @@ impl Component for PdmPermissionPathSelector {
             .map(|i| AttrValue::from(*i))
             .collect();
 
-        let result = ctx.link().context(Callback::from(|_: RemoteList| {}));
-        let remote_list = result.map(|(remote_list, _)| remote_list);
-
         let async_pool = AsyncPool::new();
         let link = ctx.link().clone();
 
         async_pool.spawn(async move {
-            let paths = Self::get_paths(remote_list).await;
+            let paths = Self::get_paths().await;
             match paths {
                 Ok(paths) => link.send_message(Msg::Prefetched(paths)),
                 Err(_) => link.send_message(Msg::PrefetchFailed),

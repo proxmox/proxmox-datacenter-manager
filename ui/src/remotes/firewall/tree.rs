@@ -131,7 +131,7 @@ pub enum Msg {
         generation: usize,
         data: Vec<pdm_api_types::firewall::RemoteFirewallStatus>,
     },
-    RemoteListChanged,
+    RemoteListChanged(RemoteList),
     Reload,
     FilterChanged(String),
     ScopeChanged(Scope),
@@ -473,7 +473,7 @@ impl LoadableComponent for FirewallTreeComponent {
 
         let (_, context_listener) = ctx
             .link()
-            .context(ctx.link().callback(|_: RemoteList| Msg::RemoteListChanged))
+            .context(ctx.link().callback(Msg::RemoteListChanged))
             .expect("No Remote list context provided");
 
         store.set_sorter(sort_entries);
@@ -546,7 +546,25 @@ impl LoadableComponent for FirewallTreeComponent {
                 self.load_state.finish_load();
                 true
             }
-            Msg::RemoteListChanged => true,
+            Msg::RemoteListChanged(remotes) => {
+                let available_remotes = pve_remote_names(&remotes);
+                if self.available_remotes == available_remotes {
+                    return false;
+                }
+                self.available_remotes = available_remotes;
+                self.options_loading = false;
+                let scope = if self
+                    .scope
+                    .remote_name()
+                    .is_some_and(|remote| !self.available_remotes.iter().any(|id| id == remote))
+                {
+                    Scope::All
+                } else {
+                    self.scope.clone()
+                };
+                self.handle_scope_change(ctx, scope);
+                true
+            }
             Msg::Reload => {
                 let _generation = self.load_state.start_data_load();
                 ctx.link().send_reload();
@@ -772,11 +790,17 @@ async fn load_remotes() -> Result<Vec<String>, FirewallError> {
         .await
         .map_err(|e| FirewallError::RemoteListLoadFailed(crate::error_text(&e)))?;
 
-    Ok(remotes
-        .into_iter()
+    Ok(pve_remote_names(&remotes.into()))
+}
+
+fn pve_remote_names(remotes: &RemoteList) -> Vec<String> {
+    let mut names: Vec<_> = remotes
+        .iter()
         .filter(|r| r.ty == RemoteType::Pve)
-        .map(|r| r.id)
-        .collect())
+        .map(|r| r.id.clone())
+        .collect();
+    names.sort();
+    names
 }
 
 async fn load_nodes_for_remote(remote: String) -> Result<(String, Vec<String>), FirewallError> {

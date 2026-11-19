@@ -434,7 +434,12 @@ impl PbsRemoteConfigPanel {
         let link = ctx.link().clone();
         let close = link.change_view_callback(|_| None);
 
-        RemoveRemote::new(key.to_string())
+        let disabled = self
+            .store
+            .read()
+            .lookup_record(&key)
+            .is_some_and(|entry| entry.remote.is_disabled());
+        RemoveRemote::new(key.to_string(), disabled)
             .on_dismiss(close.clone())
             .on_confirm(Callback::from(move |v| {
                 link.send_message(Msg::RemoveItem(v));
@@ -484,6 +489,13 @@ fn remote_list_columns(
             .render({
                 let link = link.clone();
                 move |item: &RemoteEntry| match &item.status {
+                    // a disabled remote is not queried, so it has no status of its own
+                    _ if item.remote.is_disabled() => Row::new()
+                        .gap(2)
+                        .class(pwt::css::AlignItems::Center)
+                        .with_child(Fa::new("ban"))
+                        .with_child(tr!("Disabled"))
+                        .into(),
                     Some(status) => {
                         let key = Key::from(item.remote.id.clone());
                         let on_details = link
