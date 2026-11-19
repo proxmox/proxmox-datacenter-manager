@@ -1047,6 +1047,7 @@ mod tests {
             authid: Authid::root_auth_id().clone(),
             token: String::new(),
             web_url: None,
+            disable: None,
         };
         let remote = |id: &str, hostnames: &[&str]| remote_of_type(RemoteType::Pve, id, hostnames);
         let mut config = SectionConfigData::default();

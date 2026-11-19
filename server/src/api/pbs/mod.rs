@@ -343,6 +343,7 @@ pub async fn scan_remote_pbs(
             authid: authid.clone(),
             token,
             web_url: None,
+            disable: None,
         };
 
         let client = connect_or_login(&remote).await.map_err(|err| {
@@ -408,6 +409,7 @@ pub async fn list_realm_remote_pbs(
             authid: "root@pam".parse()?,
             token: String::new(),
             web_url: None,
+            disable: None,
         };
 
         let client = connection::make_onboarding_pbs_client(&remote)?;

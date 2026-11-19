@@ -194,7 +194,30 @@ pub fn init(instance: Box<dyn RemoteConfig + Send + Sync>) {
 mod tests {
     use std::path::Path;
 
-    use super::{REMOTES_CFG_LOCKFILE, remote_lockfile_path};
+    use super::{ApiSectionDataEntry, REMOTES_CFG_LOCKFILE, Remote, remote_lockfile_path};
+
+    #[test]
+    fn disable_round_trips() -> Result<(), anyhow::Error> {
+        const CONFIG: &str =
+            "pve: site-1\n\tauthid admin@test!token\n\tnodes 10.0.0.1\n\ttoken -\n";
+
+        for (property, expected) in [
+            ("", None),
+            ("\tdisable false\n", Some(false)),
+            ("\tdisable true\n", Some(true)),
+        ] {
+            let config = Remote::parse_section_config("test", &format!("{CONFIG}{property}"))?;
+            let remote = config.get("site-1").unwrap();
+            assert_eq!(remote.disable, expected);
+            assert_eq!(remote.is_disabled(), expected == Some(true));
+
+            let written = Remote::write_section_config("test", &config)?;
+            assert_eq!(written.contains("\tdisable "), expected.is_some());
+            let read_back = Remote::parse_section_config("test", &written)?;
+            assert_eq!(read_back.get("site-1"), Some(remote));
+        }
+        Ok(())
+    }
 
     #[test]
     fn remote_lockfile_stays_in_config_directory() {

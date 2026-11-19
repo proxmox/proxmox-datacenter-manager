@@ -590,6 +590,7 @@ pub(super) mod tests {
                     authid: Authid::root_auth_id().clone(),
                     token: "".into(),
                     web_url: None,
+                    disable: None,
                 },
             );
         }

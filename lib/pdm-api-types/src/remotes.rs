@@ -137,6 +137,17 @@ pub struct Remote {
         skip_serializing_if = "Option::is_none"
     )]
     pub web_url: Option<Uri>,
+
+    /// Whether to disable this remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[updater(serde(skip_serializing_if = "Option::is_none"))]
+    pub disable: Option<bool>,
+}
+
+impl Remote {
+    pub fn is_disabled(&self) -> bool {
+        self.disable.unwrap_or(false)
+    }
 }
 
 #[api]
@@ -146,6 +157,8 @@ pub struct Remote {
 pub enum DeletableRemoteProperty {
     /// Delete the web-url property.
     WebUrl,
+    /// Delete the disable property.
+    Disable,
 }
 
 impl ApiSectionDataEntry for Remote {

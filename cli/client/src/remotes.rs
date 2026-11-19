@@ -65,6 +65,9 @@ async fn list_remotes() -> Result<(), Error> {
                 RemoteType::Pbs => println!("Proxmox Backup Server node {}:", entry.id),
             }
             println!("    auth id: {}", entry.authid);
+            if entry.is_disabled() {
+                println!("    disabled: true");
+            }
             if entry.nodes.len() == 1 {
                 println!("    node: {}", property_string::print(&*entry.nodes[0])?);
             } else {

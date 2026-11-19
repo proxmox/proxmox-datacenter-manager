@@ -742,6 +742,9 @@ pub fn update_remote(
                 DeletableRemoteProperty::WebUrl => {
                     entry.web_url = None;
                 }
+                DeletableRemoteProperty::Disable => {
+                    entry.disable = None;
+                }
             }
         }
     }
@@ -758,6 +761,9 @@ pub fn update_remote(
 
     if updater.web_url.is_some() {
         entry.web_url = updater.web_url;
+    }
+    if updater.disable.is_some() {
+        entry.disable = updater.disable;
     }
 
     pdm_config::remotes::save_config(remotes)?;
