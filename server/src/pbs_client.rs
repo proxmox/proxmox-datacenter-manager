@@ -275,9 +275,11 @@ impl<C: HttpApiClient<Body = proxmox_http::Body>> PbsClient<C> {
                 // remaining one otherwise. Either request may have succeeded with only its answer
                 // lost, so the message claims nothing certain.
                 Err(cleanup_err) => Error::Anyhow(anyhow::format_err!(
-                    "setting the ACL for the new token '{userid}!{}' failed ({err}), and deleting \
-                     the token could not be confirmed ({cleanup_err})",
-                    tokenid.as_str()
+                    "setting the ACL for the new token '{userid}!{}' failed ({}), and deleting \
+                     the token could not be confirmed ({})",
+                    tokenid.as_str(),
+                    crate::remote_error::describe(&err),
+                    crate::remote_error::describe(&cleanup_err),
                 )),
             });
         }

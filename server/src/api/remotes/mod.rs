@@ -1,7 +1,6 @@
 //! Manage remote configuration.
 
 use std::collections::HashSet;
-use std::error::Error as _;
 use std::future::Future;
 
 use anyhow::{Context, Error, bail, format_err};
@@ -29,7 +28,7 @@ use pdm_api_types::{Authid, ConfigDigest, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MOD
 use pve_api_types::ClusterOptionsTokenPolicy;
 
 use crate::metric_collection::trigger_remote_metric_collection;
-use crate::{connection, pbs_client};
+use crate::{connection, pbs_client, remote_error};
 
 use super::pve;
 use super::rrd_common;
@@ -416,7 +415,7 @@ async fn create_token_with_timeout<T>(
 fn short_create_err(err: proxmox_client::Error) -> Error {
     use http::StatusCode;
 
-    let detail = err.source().unwrap_or(&err).to_string();
+    let detail = remote_error::describe(&err);
     match err {
         proxmox_client::Error::Connect(_) => format_err!("error creating token: {detail}"),
         proxmox_client::Error::Unauthorized
@@ -448,7 +447,7 @@ fn unusable_token_id_err(err: impl std::fmt::Display, cleaned_up: bool) -> Error
 
 /// Granting privileges to a new token failed, so it got deleted again, or may remain without any.
 fn token_acl_err(err: proxmox_client::Error, cleaned_up: bool) -> Error {
-    let detail = err.source().unwrap_or(&err).to_string();
+    let detail = remote_error::describe(&err);
     if cleaned_up {
         format_err!(
             "error creating token: the token policy of the remote requires privilege separation, \
@@ -519,7 +518,12 @@ async fn pve_token_expire(
             let now = client
                 .node_time("localhost")
                 .await
-                .map_err(|err| format_err!("error reading the time of the remote: {err}"))?
+                .map_err(|err| {
+                    format_err!(
+                        "error reading the time of the remote: {}",
+                        remote_error::describe(&err)
+                    )
+                })?
                 .time;
             Ok(Some(now.saturating_add(max_lifetime)))
         }
@@ -633,9 +637,8 @@ async fn delete_remote_token(remote: &Remote) -> Result<(), Error> {
         .tokenname()
         .ok_or_else(|| format_err!("Unable to find the token for the remote {:?}", remote.id))?;
 
-    // With the `Client`'s error type the message gets a bit long, shorten it:
     let short_delete_err = |err: proxmox_client::Error| {
-        format_err!("error deleting token: {}", err.source().unwrap_or(&err))
+        format_err!("error deleting token: {}", remote_error::describe(&err))
     };
 
     match remote.ty {
@@ -1142,16 +1145,17 @@ pbs: pbs-offsite
 
     #[test]
     fn token_creation_errors_flag_uncertain_outcomes() {
-        assert_eq!(
-            short_create_err(ClientError::Unauthorized).to_string(),
-            "error creating token: unauthorized"
-        );
+        for error in [
+            ClientError::Unauthorized,
+            ClientError::Api(StatusCode::UNAUTHORIZED, "detail".into()),
+        ] {
+            assert_eq!(
+                short_create_err(error).to_string(),
+                "error creating token: authentication failed - the remote rejected the credentials"
+            );
+        }
         for (error, uncertain) in [
             (ClientError::Connect("detail".into()), false),
-            (
-                ClientError::Api(StatusCode::UNAUTHORIZED, "detail".into()),
-                false,
-            ),
             (
                 ClientError::Api(StatusCode::FORBIDDEN, "detail".into()),
                 false,
