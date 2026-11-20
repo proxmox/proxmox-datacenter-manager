@@ -20,7 +20,7 @@ use crate::configuration::subscription_registry::SubscriptionRegistryProps;
 use crate::configuration::views::ViewGrid;
 use crate::dashboard::view::View;
 use crate::guests::GuestPanel;
-use crate::remotes::RemotesPanel;
+use crate::remotes::{DisabledRemote, RemotesPanel};
 use crate::sdn::ZoneTree;
 use crate::sdn::evpn::EvpnPanel;
 use crate::{
@@ -403,10 +403,17 @@ impl Component for PdmMainMenu {
                 &mut content,
                 &remote.id,
                 &format!("remote-{}", remote.id),
-                Some("fa fa-server"),
+                Some(if remote.disabled {
+                    "fa fa-ban"
+                } else {
+                    "fa fa-server"
+                }),
                 {
                     let remote = remote.clone();
                     move |_| match remote.ty {
+                        _ if remote.disabled => html! {
+                            <DisabledRemote remote={remote.id.clone()} />
+                        },
                         RemoteType::Pve => crate::pve::PveRemote::new(remote.id.clone()).into(),
                         RemoteType::Pbs => crate::pbs::PbsRemote::new(remote.id.clone()).into(),
                     }

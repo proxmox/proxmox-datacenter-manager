@@ -53,14 +53,18 @@ use pwt::{
     css::ColorScheme,
     props::StorageLocation,
     state::NavigationContainer,
-    widget::{AlertDialog, MessageBox, MiniScrollMode, TabBarItem, TabPanel, Tooltip},
+    widget::{
+        AlertDialog, Button, Column, Container, MessageBox, MiniScrollMode, TabBarItem, TabPanel,
+        Tooltip,
+    },
 };
 
 use proxmox_yew_comp::{AclContext, ConfirmButton, Status};
 
 use pdm_api_types::resource::RemoteStatus;
 use pdm_api_types::{
-    NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_SYS_AUDIT, PRIV_SYS_POWER_MANAGEMENT,
+    NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_AUDIT,
+    PRIV_SYS_POWER_MANAGEMENT,
 };
 
 #[derive(Clone, PartialEq, Properties)]
@@ -208,6 +212,48 @@ pub(crate) fn RemoteNodePowerTools(props: &NodePowerProps) -> Html {
     });
 
     html! { <>{button(NodePowerCommand::Reboot)}{button(NodePowerCommand::Shutdown)}{dialog_view}</> }
+}
+
+#[derive(Clone, PartialEq, Properties)]
+pub(crate) struct DisabledRemoteProps {
+    pub remote: AttrValue,
+}
+
+/// The panel of a disabled remote, which is not queried and so has nothing else to show.
+#[function_component]
+pub(crate) fn DisabledRemote(props: &DisabledRemoteProps) -> Html {
+    let editing = use_state(|| false);
+    let acl = use_context::<AclContext>();
+    let may_edit = acl
+        .as_ref()
+        .is_some_and(|acl| acl.check_privs(&["resource", &props.remote], PRIV_RESOURCE_MODIFY));
+
+    let dialog = (*editing).then(|| {
+        let editing = editing.clone();
+        edit_remote::EditRemote::new(&props.remote).on_done(move |_| editing.set(false))
+    });
+
+    Column::new()
+        .class(pwt::css::FlexFit)
+        .class(pwt::css::AlignItems::Center)
+        .class(pwt::css::JustifyContent::Center)
+        .gap(2)
+        .with_child(Container::new().with_child(crate::renderer::empty_state(
+            "ban",
+            tr!("Remote '{0}' is disabled.", props.remote),
+            None,
+        )))
+        .with_child(
+            Tooltip::new(
+                Button::new(tr!("Edit"))
+                    .class(ColorScheme::Primary)
+                    .disabled(!may_edit)
+                    .on_activate(move |_| editing.set(true)),
+            )
+            .tip((!may_edit).then(|| tr!("Requires the {0} privilege", "Resource.Modify"))),
+        )
+        .with_optional_child(dialog)
+        .into()
 }
 
 /// Icon status and label for a remote's state, shared across the dashboard map and remote list.

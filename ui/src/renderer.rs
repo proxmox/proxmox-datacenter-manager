@@ -299,8 +299,8 @@ pub(crate) fn no_remotes_hint(acl: &proxmox_yew_comp::AclContext, add: String) -
     }
 }
 
-/// A centered, large-icon empty state with a title and an explanatory hint.
-pub(crate) fn empty_state(icon: &str, title: String, hint: String) -> Html {
+/// A centered, large-icon empty state with a title and an optional explanatory hint.
+pub(crate) fn empty_state(icon: &str, title: String, hint: impl Into<Option<String>>) -> Html {
     Column::new()
         .class(FlexFit)
         .class(JustifyContent::Center)
@@ -314,11 +314,11 @@ pub(crate) fn empty_state(icon: &str, title: String, hint: String) -> Html {
                 .class(FontStyle::TitleMedium)
                 .with_child(title),
         )
-        .with_child(
+        .with_optional_child(hint.into().map(|hint| {
             Container::from_tag("span")
                 .style("max-width", "60ch")
-                .with_child(hint),
-        )
+                .with_child(hint)
+        }))
         .into()
 }
 

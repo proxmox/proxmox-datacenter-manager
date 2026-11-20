@@ -21,13 +21,14 @@ use proxmox_yew_comp::{
 };
 
 //use pbs::MainMenu;
+use pdm_api_types::remotes::Remote;
 use pdm_api_types::views::ViewConfig;
 use pdm_ui::{
     MainMenu, RemoteList, RemoteListCacheEntry, SearchProvider, TopNavBar, ViewListContext,
     check_pdm_subscription, pdm_subscription_alert,
 };
 
-type MsgRemoteList = Result<RemoteList, Error>;
+type MsgRemoteList = Result<Vec<Remote>, Error>;
 type MsgViewList = Result<Vec<String>, Error>;
 
 enum Msg {
@@ -129,18 +130,21 @@ impl DatacenterManagerApp {
                     self.remote_list_error = None;
                     changed = true;
                 }
-                if self.remote_list != list {
-                    self.remote_list = list.clone();
-                    changed = true;
-                }
-
+                // the menu lists the disabled remotes too, the shared list only the enabled ones
                 let remote_list_cache: Vec<RemoteListCacheEntry> = list
                     .iter()
                     .map(|item| RemoteListCacheEntry {
                         id: item.id.clone(),
                         ty: item.ty,
+                        disabled: item.is_disabled(),
                     })
                     .collect();
+
+                let list = RemoteList::from(list);
+                if self.remote_list != list {
+                    self.remote_list = list;
+                    changed = true;
+                }
 
                 if *self.remote_list_cache != remote_list_cache {
                     self.remote_list_cache.update(remote_list_cache);
@@ -162,10 +166,10 @@ impl DatacenterManagerApp {
         Some(timeout)
     }
 
-    async fn get_remote_list() -> Result<RemoteList, Error> {
+    async fn get_remote_list() -> Result<Vec<Remote>, Error> {
         let mut list = pdm_ui::pdm_client().list_remotes().await?;
         list.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(list.into())
+        Ok(list)
     }
 }
 

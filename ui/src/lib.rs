@@ -132,6 +132,8 @@ impl std::ops::Deref for RemoteList {
 pub struct RemoteListCacheEntry {
     pub ty: RemoteType,
     pub id: String,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 /// Get the global remote list if loaded
