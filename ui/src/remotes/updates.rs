@@ -131,7 +131,7 @@ struct UpdateTreeComponent {
     state: LoadableComponentState<ViewState>,
     store: TreeStore<UpdateTreeEntry>,
     selection: Selection,
-    selected_entry: Option<UpdateTreeEntry>,
+    selected_key: Option<Key>,
     refreshing: bool,
 }
 
@@ -345,7 +345,7 @@ impl LoadableComponent for UpdateTreeComponent {
             state: LoadableComponentState::new(),
             store: store.clone(),
             selection,
-            selected_entry: None,
+            selected_key: None,
             refreshing: false,
         }
     }
@@ -397,15 +397,8 @@ impl LoadableComponent for UpdateTreeComponent {
                 return true;
             }
             Self::Message::KeySelected(key) => {
-                if let Some(key) = key {
-                    let read_guard = self.store.read();
-                    let node_ref = read_guard.lookup_node(&key).unwrap();
-                    let record = node_ref.record();
-
-                    self.selected_entry = Some(record.clone());
-
-                    return true;
-                }
+                self.selected_key = key;
+                return true;
             }
             Self::Message::CheckSubscription => {
                 let link = ctx.link().clone();
@@ -508,7 +501,13 @@ impl UpdateTreeComponent {
             .min_width(500)
             .style("flex", "1 1 0");
 
-        match &self.selected_entry {
+        // look the entry up on every render, the periodic reload replaces the records
+        let selected_entry = self.selected_key.as_ref().and_then(|key| {
+            let store = self.store.read();
+            store.lookup_node(key).map(|node| node.record().clone())
+        });
+
+        match &selected_entry {
             Some(UpdateTreeEntry::Node(NodeEntry {
                 remote,
                 node,
@@ -579,7 +578,10 @@ impl UpdateTreeComponent {
                             .base_url(base_url.clone()),
                     );
 
+                    // Both widgets load only once for their URL, so recreate them whenever the
+                    // node's update summary was refreshed.
                     Column::new()
+                        .key(format!("{remote}/{node}/{}", summary.last_refresh))
                         .class(FlexFit)
                         .with_child(repo_status)
                         .with_child(
