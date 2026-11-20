@@ -10,7 +10,7 @@ use pwt::state::{NavigationContextExt, Selection};
 use pwt::widget::nav::{Menu, MenuItem, NavigationDrawer};
 use pwt::widget::{Container, Panel, Row, SelectionView, SelectionViewRenderInfo};
 
-use proxmox_yew_comp::{AclContext, NotesView, XTermJs};
+use proxmox_yew_comp::{AclContext, XTermJs};
 
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_AUDIT, PRIV_SYS_CONSOLE, PRIV_SYS_MODIFY};
@@ -283,30 +283,14 @@ impl Component for PdmMainMenu {
                 "notes",
                 Some("fa fa-sticky-note-o"),
                 move |_| {
-                    let mut notes = NotesView::new((
-                        |url: AttrValue| async move {
-                            proxmox_yew_comp::http_get_full(&*url, None)
-                                .await
-                                .map_err(crate::shown_error)
-                        },
-                        "/config/notes",
-                    ));
-
-                    if allow_editing {
-                        notes.set_on_submit(|notes| async move {
-                            proxmox_yew_comp::http_put(
-                                "/config/notes",
-                                Some(serde_json::to_value(&notes)?),
-                            )
-                            .await
-                            .map_err(crate::shown_error)
-                        });
-                    }
-
                     Container::new()
                         .class("pwt-content-spacer")
                         .class(pwt::css::FlexFit)
-                        .with_child(notes)
+                        .with_child(crate::widget::config_notes(
+                            "/config/notes".into(),
+                            None,
+                            allow_editing,
+                        ))
                         .into()
                 },
             )

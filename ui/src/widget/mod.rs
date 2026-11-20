@@ -22,6 +22,9 @@ pub use pve_storage_selector::PveStorageSelector;
 mod pve_migrate_mapping;
 pub use pve_migrate_mapping::PveMigrateMap;
 
+mod config_notes;
+pub(crate) use config_notes::config_notes;
+
 mod details;
 pub use details::{DetailsSection, details_action, details_dialog};
 
