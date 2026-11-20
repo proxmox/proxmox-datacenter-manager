@@ -259,7 +259,7 @@ impl From<CephClusterListPanel> for VNode {
 fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
     Rc::new(vec![
         DataTableColumn::new(tr!("Health"))
-            .width("minmax(80px,2fr)")
+            .width("minmax(130px,2fr)")
             .render(|item: &CephClusterListEntry| {
                 let (status, label) = health_cell(item);
                 // Fold the number of active health checks into the label rather than a separate
@@ -291,17 +291,17 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
             .sort_order(false)
             .into(),
         DataTableColumn::new(tr!("Name"))
-            .width("minmax(125px,3fr)")
+            .width("minmax(115px,3fr)")
             .get_property(|item: &CephClusterListEntry| &item.display_name)
             .into(),
         DataTableColumn::new(tr!("Remote"))
-            .width("minmax(100px,3fr)")
+            .width("minmax(80px,2fr)")
             .render(|item: &CephClusterListEntry| {
                 html! { { item.remote.clone().unwrap_or_default() } }
             })
             .into(),
         DataTableColumn::new(tr!("Capacity"))
-            .width("minmax(75px,1fr)")
+            .width("minmax(90px,1fr)")
             .justify("right")
             .render(|item: &CephClusterListEntry| match item.bytes_total {
                 Some(total) if total > 0 => {
@@ -313,8 +313,10 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
                 a.bytes_total.unwrap_or(0).cmp(&b.bytes_total.unwrap_or(0))
             })
             .into(),
+        // follows from the capacity and the usage, hidden by default to leave room for the others
         DataTableColumn::new(tr!("Available"))
-            .width("minmax(75px,1fr)")
+            .width("minmax(90px,1fr)")
+            .hidden(true)
             .justify("right")
             .render(|item: &CephClusterListEntry| match item.bytes_avail {
                 Some(avail) => html! { { format!("{:.1}", HumanByte::from(avail.max(0) as u64)) } },
@@ -325,7 +327,7 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
             })
             .into(),
         DataTableColumn::new(tr!("Usage"))
-            .width("minmax(100px,3fr)")
+            .width("minmax(110px,2fr)")
             .vertical_align("middle")
             .render(
                 |item: &CephClusterListEntry| match (item.bytes_used, item.bytes_total) {
@@ -338,7 +340,7 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
             })
             .into(),
         DataTableColumn::new(tr!("OSDs"))
-            .width("minmax(100px,2fr)")
+            .width("minmax(130px,2fr)")
             .justify("right")
             .render(|item: &CephClusterListEntry| {
                 osd_cell(item.osds_up, item.osds_in, item.osds_total)
@@ -348,7 +350,7 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
             })
             .into(),
         DataTableColumn::new(tr!("Monitors"))
-            .width("minmax(75px,2fr)")
+            .width("minmax(85px,1fr)")
             .justify("right")
             .render(|item: &CephClusterListEntry| daemon_cell(item.mons_in_quorum, item.mons_total))
             .sorter(|a: &CephClusterListEntry, b: &CephClusterListEntry| {
@@ -358,7 +360,7 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
             })
             .into(),
         DataTableColumn::new(tr!("Activity"))
-            .width("minmax(50px,2fr)")
+            .width("minmax(80px,2fr)")
             .render(activity_cell)
             .into(),
     ])
