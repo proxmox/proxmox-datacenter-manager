@@ -23,7 +23,7 @@ use proxmox_yew_comp::{
     Tasks,
 };
 
-use pdm_api_types::PRIV_SYS_AUDIT;
+use pdm_api_types::{PRIV_SYS_AUDIT, PRIV_SYS_MODIFY};
 
 use crate::pdm_subscription_title_and_message;
 
@@ -124,6 +124,8 @@ impl Component for PdmServerAdministration {
 
         // the package, repository and update history API is checked on the root path
         if self.acl_context.check_privs(&[], PRIV_SYS_AUDIT) {
+            // the changelogs of the pending updates need System.Modify, as they are downloaded
+            let show_update_changelogs = self.acl_context.check_privs(&[], PRIV_SYS_MODIFY);
             panel.add_item_builder(
                 TabBarItem::new()
                     .key("updates")
@@ -136,7 +138,7 @@ impl Component for PdmServerAdministration {
                         .with_child(
                             AptPackageManager::new()
                                 .enable_upgrade(enable_upgrade)
-                                .show_update_changelogs(true)
+                                .show_update_changelogs(show_update_changelogs)
                                 .subscription_url("/nodes/localhost/subscription")
                                 .subscription_message(pdm_subscription_title_and_message()),
                         )
