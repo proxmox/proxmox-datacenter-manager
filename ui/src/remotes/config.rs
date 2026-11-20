@@ -26,7 +26,7 @@ use pwt::prelude::*;
 use pwt::state::{Selection, Store};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader, DataTableMouseEvent};
 use pwt::widget::{
-    Button, Column, Fa, Row, Toolbar, Tooltip, error_message,
+    Button, Column, Container, Fa, Row, Toolbar, Tooltip, error_message,
     menu::{Menu, MenuButton, MenuItem},
 };
 
@@ -490,12 +490,9 @@ fn remote_list_columns(
                 let link = link.clone();
                 move |item: &RemoteEntry| match &item.status {
                     // a disabled remote is not queried, so it has no status of its own
-                    _ if item.remote.is_disabled() => Row::new()
-                        .gap(2)
-                        .class(pwt::css::AlignItems::Center)
-                        .with_child(Fa::new("ban"))
-                        .with_child(tr!("Disabled"))
-                        .into(),
+                    _ if item.remote.is_disabled() => {
+                        render_connection(Fa::new("ban"), tr!("Disabled"), None)
+                    }
                     Some(status) => {
                         let key = Key::from(item.remote.id.clone());
                         let on_details = link
@@ -583,13 +580,30 @@ fn remote_list_columns(
 
 fn render_status(status: &RemoteStatusSummary, on_details: Callback<()>) -> Html {
     let (icon, text) = remote_status_display(&status.status);
+    render_connection(Fa::from(icon), text, Some(on_details))
+}
+
+/// A connection state with the action for its details at the end of the column, so that the
+/// actions line up. Without details the room of the action stays, so all rows keep their height.
+fn render_connection(icon: Fa, text: String, on_details: Option<Callback<()>>) -> Html {
+    let action: Html = match on_details {
+        Some(on_details) => details_action(tr!("Details"), None, on_details).into(),
+        None => Container::from_tag("i")
+            .class("pwt-action-icon")
+            .style("visibility", "hidden")
+            .into(),
+    };
 
     Row::new()
         .gap(2)
         .class(pwt::css::AlignItems::Center)
-        .with_child(Fa::from(icon))
-        .with_child(text)
-        .with_child(details_action(tr!("Details"), None, on_details))
+        .with_child(icon)
+        .with_child(
+            Container::new()
+                .class(pwt::css::Flex::Fill)
+                .with_child(text),
+        )
+        .with_child(action)
         .into()
 }
 
