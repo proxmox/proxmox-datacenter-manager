@@ -16,7 +16,7 @@ use pdm_api_types::firewall::{
 };
 use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, Remote};
 use pdm_api_types::{NODE_SCHEMA, VMID_SCHEMA};
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_MODIFY};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
 
 use super::{connect_to_remote_by_id, find_node_for_vm};
 use crate::api::remotes::RemoteIterator;
@@ -563,7 +563,7 @@ pub async fn lxc_firewall_options(
         },
     },
     access: {
-        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_SYS_MODIFY, false),
+        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_MODIFY, false),
     },
 )]
 /// Update cluster firewall configuration
