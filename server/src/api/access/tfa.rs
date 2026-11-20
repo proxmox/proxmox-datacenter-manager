@@ -63,7 +63,7 @@ fn list_tfa(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<methods::TfaUser>, Er
     },
     access: {
         permission: &Permission::Or(&[
-            &Permission::Privilege(&["access", "users"], PRIV_ACCESS_MODIFY, false),
+            &Permission::Privilege(&["access", "users"], PRIV_ACCESS_AUDIT, false),
             &Permission::UserParam("userid"),
         ]),
     },
@@ -92,7 +92,7 @@ fn list_user_tfa(userid: Userid) -> Result<Vec<methods::TypedTfaInfo>, Error> {
     },
     access: {
         permission: &Permission::Or(&[
-            &Permission::Privilege(&["access", "users"], PRIV_ACCESS_MODIFY, false),
+            &Permission::Privilege(&["access", "users"], PRIV_ACCESS_AUDIT, false),
             &Permission::UserParam("userid"),
         ]),
     },
