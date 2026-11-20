@@ -24,7 +24,7 @@ use pdm_api_types::{
     remotes::{REMOTE_ID_SCHEMA, Remote, RemoteType},
 };
 
-use crate::api::remotes::get_remote;
+use crate::api::remotes::{get_remote, get_remote_for_node};
 
 fn encode_term_ticket_path(remote: &str, node: &str) -> String {
     format!("/shell/{remote}/{node}")
@@ -114,6 +114,9 @@ pub(crate) async fn shell_ticket(
     node: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Value, Error> {
+    let (config, _digest) = pdm_config::remotes::config()?;
+    get_remote_for_node(&config, &remote, &node)?;
+
     create_term_ticket(
         rpcenv,
         move || encode_term_ticket_path(&remote, &node),

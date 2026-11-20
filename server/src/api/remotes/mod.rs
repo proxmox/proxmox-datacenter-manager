@@ -86,6 +86,28 @@ pub fn get_remote<'a>(
         .ok_or_else(|| http_err!(NOT_FOUND, "no such node '{id}'"))
 }
 
+/// Look up a remote for an API call on one of its nodes, refusing aliases of a node.
+///
+/// The privileges of such calls are checked on an ACL path with the node name, which must be the
+/// node the call acts on. The single node of a PBS remote is called "localhost", and the remote
+/// ignores the name, so any other name would reach the same node. A PVE remote runs a call for
+/// "localhost" on whichever node received it.
+pub fn get_remote_for_node<'a>(
+    config: &'a SectionConfigData<Remote>,
+    id: &str,
+    node: &str,
+) -> Result<&'a Remote, Error> {
+    let remote = get_remote(config, id)?;
+    let alias = match remote.ty {
+        RemoteType::Pbs => node != "localhost",
+        RemoteType::Pve => node == "localhost",
+    };
+    if alias {
+        http_bail!(NOT_FOUND, "no such node '{node}'");
+    }
+    Ok(remote)
+}
+
 /// Builder for iterating over remotes with optional filtering.
 ///
 /// Loads the remote config once and provides chainable filter methods.
@@ -1530,5 +1552,38 @@ pbs: pbs-offsite
             .count();
 
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn get_remote_for_node_refuses_aliases() {
+        let config = parse_config(TEST_CONFIG);
+
+        let pve = super::get_remote_for_node(&config, "pve-prod", "pve1").unwrap();
+        assert_eq!(pve.id, "pve-prod");
+
+        let err = super::get_remote_for_node(&config, "pve-prod", "localhost")
+            .unwrap_err()
+            .downcast::<HttpError>()
+            .unwrap();
+        assert_eq!(err.code, StatusCode::NOT_FOUND);
+        assert_eq!(err.message, "no such node 'localhost'");
+
+        let pbs = super::get_remote_for_node(&config, "pbs-backup", "localhost").unwrap();
+        assert_eq!(pbs.id, "pbs-backup");
+
+        let err = super::get_remote_for_node(&config, "pbs-backup", "pbs1")
+            .unwrap_err()
+            .downcast::<HttpError>()
+            .unwrap();
+        assert_eq!(err.code, StatusCode::NOT_FOUND);
+        assert_eq!(err.message, "no such node 'pbs1'");
+
+        for node in ["pve1", "localhost"] {
+            let err = super::get_remote_for_node(&config, "no-such-remote", node)
+                .unwrap_err()
+                .downcast::<HttpError>()
+                .unwrap();
+            assert_eq!(err.code, StatusCode::NOT_FOUND);
+        }
     }
 }

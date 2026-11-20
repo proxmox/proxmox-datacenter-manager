@@ -22,7 +22,7 @@ use proxmox_sortable_macro::sortable;
 use crate::api::remotes::RemoteIterator;
 use crate::{connection, remote_updates};
 
-use super::get_remote;
+use super::get_remote_for_node;
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -137,7 +137,7 @@ pub fn refresh_remote_update_summaries(rpcenv: &mut dyn RpcEnvironment) -> Resul
 /// List available APT updates for a remote PVE node.
 async fn apt_update_available(remote: String, node: String) -> Result<Vec<APTUpdateInfo>, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     let updates = remote_updates::list_available_updates(remote.clone(), node).await?;
 
@@ -163,7 +163,7 @@ async fn apt_update_available(remote: String, node: String) -> Result<Vec<APTUpd
 /// Update the APT database of a remote PVE node.
 pub async fn apt_update_database(remote: String, node: String) -> Result<RemoteUpid, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     let upid = remote_updates::update_apt_database(remote, &node).await?;
 
@@ -200,7 +200,7 @@ async fn apt_get_changelog(
     options: APTGetChangelogOptions,
 ) -> Result<String, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     remote_updates::get_changelog(remote, &node, options.name).await
 }
@@ -233,7 +233,7 @@ async fn apt_update_changelogs(
     node: String,
 ) -> Result<Vec<TransactionChangelog>, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     remote_updates::get_update_changelogs(remote, &node).await
 }
@@ -259,7 +259,7 @@ async fn get_apt_repositories(
     node: String,
 ) -> Result<APTRepositoriesResult, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     Ok(match remote.ty {
         RemoteType::Pve => {
@@ -306,7 +306,7 @@ async fn apt_history(
     options: HistoryListOptions,
 ) -> Result<Vec<HistoryEntry>, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     remote_updates::list_history(remote, &node, options).await
 }
@@ -351,7 +351,7 @@ async fn apt_term_log(
     format: Option<TermLogFormat>,
 ) -> Result<String, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     remote_updates::get_term_log(remote, &node, start_time, start_index, format).await
 }
@@ -394,7 +394,7 @@ async fn apt_transaction_changelogs(
     start_index: Option<u32>,
 ) -> Result<Vec<TransactionChangelog>, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     remote_updates::get_transaction_changelogs(remote, &node, start_time, start_index).await
 }
@@ -447,7 +447,7 @@ async fn apt_installed_changelog(
     to_version: Option<String>,
 ) -> Result<Vec<ChangelogEntry>, Error> {
     let (config, _digest) = pdm_config::remotes::config()?;
-    let remote = get_remote(&config, &remote)?;
+    let remote = get_remote_for_node(&config, &remote, &node)?;
 
     remote_updates::get_installed_changelog(remote, &node, name, since_version, to_version).await
 }
