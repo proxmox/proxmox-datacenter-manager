@@ -174,20 +174,23 @@ impl ZoneTreeComponent {
                     let mut row = Row::new().class(css::AlignItems::Baseline).gap(2);
 
                     if let ZoneTreeEntry::NetworkResource(r) = entry {
-                        row = match r.status {
-                            SdnStatus::Available => {
-                                row.with_child(Fa::new("check").class(FontColor::Success))
-                            }
-                            SdnStatus::Pending => {
-                                row.with_child(Fa::new("refresh").class(FontColor::Warning))
-                            }
-                            SdnStatus::Error => {
-                                row.with_child(Fa::new("times-circle").class(FontColor::Error))
-                            }
-                            _ => row,
+                        let (icon, text) = match r.status {
+                            SdnStatus::Available => (
+                                Some(Fa::new("check").class(FontColor::Success)),
+                                tr!("Available"),
+                            ),
+                            SdnStatus::Pending => (
+                                Some(Fa::new("refresh").class(FontColor::Warning)),
+                                tr!("Pending"),
+                            ),
+                            SdnStatus::Error => (
+                                Some(Fa::new("times-circle").class(FontColor::Error)),
+                                tr!("Error"),
+                            ),
+                            SdnStatus::Unknown => (None, tr!("Unknown")),
                         };
 
-                        row = row.with_child(r.status);
+                        row = row.with_optional_child(icon).with_child(text);
                     } else {
                         row = row.with_child("");
                     }
