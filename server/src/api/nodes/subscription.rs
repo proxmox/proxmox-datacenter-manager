@@ -145,7 +145,7 @@ fn definitely_ineligible(
         },
     },
     returns: {
-        type: SubscriptionInfo,
+        type: PdmSubscriptionInfo,
     }
 )]
 /// Return subscription status
