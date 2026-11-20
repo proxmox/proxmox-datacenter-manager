@@ -18,7 +18,7 @@ use pwt::css::{AlignItems, FontColor};
 use pwt::prelude::*;
 use pwt::state::{Selection, Store};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
-use pwt::widget::{Button, Container, Fa, Meter, Row, Toolbar};
+use pwt::widget::{Button, Container, Fa, Meter, Panel, Row};
 
 use proxmox_yew_comp::{
     LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
@@ -227,23 +227,19 @@ impl LoadableComponent for PdmCephClusterListPanel {
         })
     }
 
-    fn toolbar(&self, ctx: &LoadableComponentContext<Self>) -> Option<Html> {
+    fn main_view(&self, ctx: &LoadableComponentContext<Self>) -> Html {
         let link = ctx.link().clone();
-        let loading = self.loading();
-        Some(
-            Toolbar::new()
-                .class("pwt-overflow-hidden")
-                .class("pwt-border-bottom")
-                .with_flex_spacer()
-                .with_child(Button::refresh(loading).onclick(move |_| link.send_reload()))
-                .into(),
-        )
-    }
+        let title = crate::renderer::render_panel_title("ceph", tr!("Ceph Clusters"), None);
 
-    fn main_view(&self, _ctx: &LoadableComponentContext<Self>) -> Html {
-        DataTable::new(Rc::clone(&self.columns), self.store.clone())
+        Panel::new()
             .class(pwt::css::FlexFit)
-            .selection(self.selection.clone())
+            .title(title)
+            .with_tool(Button::refresh(self.loading()).onclick(move |_| link.send_reload()))
+            .with_child(
+                DataTable::new(Rc::clone(&self.columns), self.store.clone())
+                    .class(pwt::css::FlexFit)
+                    .selection(self.selection.clone()),
+            )
             .into()
     }
 }

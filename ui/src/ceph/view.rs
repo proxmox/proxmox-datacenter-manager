@@ -11,7 +11,7 @@ use yew::virtual_dom::{VComp, VNode};
 use pwt::css::{AlignItems, FlexFit, JustifyContent};
 use pwt::prelude::*;
 use pwt::state::NavigationContainer;
-use pwt::widget::{Column, Container, Fa, Panel, Row};
+use pwt::widget::{Column, Container, Fa, Panel};
 
 use pdm_api_types::ceph::CephClusterListEntry;
 
@@ -59,22 +59,14 @@ impl yew::Component for PdmCephView {
     fn view(&self, ctx: &yew::Context<Self>) -> Html {
         let link = ctx.link();
 
-        let list_title: Html = Row::new()
-            .gap(2)
-            .class(AlignItems::Center)
-            .with_child(Fa::new("ceph"))
-            .with_child(tr!("Ceph Clusters"))
-            .into();
-
-        let list = Panel::new()
+        // the list renders its own panel, so that its refresh can sit in the header
+        let list = Column::new()
             .min_width(360)
             // The sum of the minimum column widths, so that a 1920 px wide window fits all columns
             // and all tabs of the details, unless the list needs a vertical scrollbar; wider
             // windows share the extra width evenly.
             .style("flex", "1 1 820px")
             .class(FlexFit)
-            .border(true)
-            .title(list_title)
             .with_child(CephClusterListPanel::new().on_select(link.callback(Msg::Select)));
 
         let detail_content: Html = match &self.selected {
