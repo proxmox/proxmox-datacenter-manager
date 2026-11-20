@@ -113,7 +113,10 @@ pub async fn list_controllers(
                 )
             }
             Err(error) => {
-                log::error!("could not fetch controllers from remote {remote}: {error:#}")
+                log::error!(
+                    "could not fetch controllers from remote {remote}: {}",
+                    crate::remote_error::describe_error(&error)
+                )
             }
         }
     }

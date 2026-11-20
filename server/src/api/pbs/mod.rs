@@ -195,7 +195,10 @@ async fn list_snapshots(
             .await?;
         while let Some(elem) = snapshots.next().await {
             if let Err(err) = &elem {
-                log::error!("got an error in a record: {err:?}");
+                log::error!(
+                    "got an error in a record: {}",
+                    crate::remote_error::describe_error(err)
+                );
             }
             yield elem?.into();
         }

@@ -235,7 +235,8 @@ pub async fn check_subscription(#[state] app: PdmApplication) -> Result<(), Erro
                             Err(err) => {
                                 let err = format_err!(
                                     "failed to fetch subscription info of remote \
-                                    '{remote_name}' - {err}"
+                                    '{remote_name}' - {}",
+                                    crate::remote_error::describe_error(&err)
                                 );
                                 log::warn!("{err}");
                                 query_error = Some(err);

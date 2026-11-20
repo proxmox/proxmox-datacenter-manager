@@ -327,14 +327,18 @@ async fn fetch_remotes(
                         }
                         Err(err) => {
                             log::error!(
-                                "could not fetch tasks from remote '{remote}', node {node_name}: {err:#}",
+                                "could not fetch tasks from remote '{remote}', node {node_name}: {}",
+                                crate::remote_error::describe_error(&err)
                             );
                         }
                     }
                 }
             }
             Err(err) => {
-                log::error!("could not fetch tasks from remote '{remote}': {err:#}");
+                log::error!(
+                    "could not fetch tasks from remote '{remote}': {}",
+                    crate::remote_error::describe_error(&err)
+                );
             }
         }
     }
@@ -526,7 +530,10 @@ async fn poll_single_tracked_task(remote: Remote, task: RemoteUpid) -> (RemoteUp
             .await
             {
                 Ok(status) => status,
-                Err(err) => return (task, PollResult::RequestError(format!("{err:#}"))),
+                Err(err) => {
+                    let err = crate::remote_error::describe_error(&err);
+                    return (task, PollResult::RequestError(err));
+                }
             };
 
             let result = if status.exitstatus.is_some() {
@@ -546,7 +553,10 @@ async fn poll_single_tracked_task(remote: Remote, task: RemoteUpid) -> (RemoteUp
             .await
             {
                 Ok(status) => status,
-                Err(err) => return (task, PollResult::RequestError(format!("{err:#}"))),
+                Err(err) => {
+                    let err = crate::remote_error::describe_error(&err);
+                    return (task, PollResult::RequestError(err));
+                }
             };
 
             let result = if status.exitstatus.is_some() {

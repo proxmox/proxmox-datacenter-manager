@@ -112,7 +112,10 @@ pub async fn list_zones(
                 zone,
             })),
             Err(error) => {
-                log::error!("could not fetch zones from remote {remote}: {error:#}")
+                log::error!(
+                    "could not fetch zones from remote {remote}: {}",
+                    crate::remote_error::describe_error(&error)
+                )
             }
         }
     }

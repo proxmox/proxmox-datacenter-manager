@@ -443,7 +443,10 @@ where
                 any_succeeded = true;
             }
             Err(err) => {
-                log::warn!("failed to query node '{node}' of remote '{remote}' - {err}");
+                log::warn!(
+                    "failed to query node '{node}' of remote '{remote}' - {}",
+                    crate::remote_error::describe(&err)
+                );
                 last_error = Some(err);
             }
         }

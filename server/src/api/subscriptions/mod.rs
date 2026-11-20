@@ -1118,7 +1118,10 @@ async fn check_subscription(
 
     check_subscription_on_remote(&app, remote_entry, product_type, &node)
         .await
-        .map_err(|err| http_err!(BAD_REQUEST, "check failed on {remote}/{node}: {err}"))?;
+        .map_err(|err| {
+            let err = crate::remote_error::describe_error(&err);
+            http_err!(BAD_REQUEST, "check failed on {remote}/{node}: {err}")
+        })?;
     invalidate_subscription_info_for_remote(app.api_cache(), &remote).await;
     Ok(())
 }
@@ -1188,6 +1191,7 @@ async fn adopt_key(
     let live = get_subscription_info_for_remote(&app, remote_entry, FRESH_NODE_STATUS_MAX_AGE)
         .await
         .map_err(|err| {
+            let err = crate::remote_error::describe_error(&err);
             http_err!(
                 BAD_REQUEST,
                 "could not read subscription on {remote}/{node}: {err}"
@@ -1503,7 +1507,10 @@ async fn collect_node_status(
         let node_infos = match result {
             Ok(info) => info,
             Err(err) => {
-                warn!("failed to query subscription for remote {remote_name}: {err}");
+                warn!(
+                    "failed to query subscription for remote {remote_name}: {}",
+                    crate::remote_error::describe_error(&err)
+                );
                 continue;
             }
         };
@@ -1941,6 +1948,7 @@ async fn run_apply_pending(app: &PdmApplication, auth_id: Authid) -> Result<(), 
                 };
                 info!("pushing {redacted} to {}/{}...", entry.remote, entry.node);
                 if let Err(err) = push_key_to_remote(app, remote, &entry.key, &entry.node).await {
+                    let err = crate::remote_error::describe_error(&err);
                     warn!(
                         "push of {redacted} to {}/{} failed: {err}",
                         entry.remote, entry.node
@@ -1971,6 +1979,7 @@ async fn run_apply_pending(app: &PdmApplication, auth_id: Authid) -> Result<(), 
                     if let Err(err) =
                         delete_subscription_on_remote(app, remote, product_type, &entry.node).await
                     {
+                        let err = crate::remote_error::describe_error(&err);
                         warn!(
                             "clear of {redacted} on {}/{} failed: {err}",
                             entry.remote, entry.node

@@ -494,7 +494,10 @@ async fn pve_token_policy(client: &connection::PveClient) -> Option<ClusterOptio
     match client.cluster_options().await {
         Ok(options) => options.token_policy,
         Err(err) => {
-            log::warn!("could not read the token policy of the remote, assuming none: {err}");
+            log::warn!(
+                "could not read the token policy of the remote, assuming none: {}",
+                remote_error::describe(&err)
+            );
             None
         }
     }

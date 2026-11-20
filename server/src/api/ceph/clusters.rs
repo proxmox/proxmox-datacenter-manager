@@ -153,7 +153,12 @@ async fn cached_or_fetch_status(
         .client
         .cluster_ceph_status()
         .await
-        .map_err(|err| format_err!("ceph cluster {cluster}: failed to read status - {err}"))?;
+        .map_err(|err| {
+            format_err!(
+                "ceph cluster {cluster}: failed to read status - {}",
+                crate::remote_error::describe(&err)
+            )
+        })?;
     cache::store_status(cluster, &status).await?;
     Ok(status)
 }
@@ -257,7 +262,10 @@ async fn enrich_summary(cluster: &str, members: &[CephMember], summary: &mut Cep
                 summary.fullest_pool_used = Some(used);
             }
         }
-        Err(e) => log::warn!("ceph cluster {cluster}: fullest-pool lookup failed: {e}"),
+        Err(err) => log::warn!(
+            "ceph cluster {cluster}: fullest-pool lookup failed: {}",
+            crate::remote_error::describe(&err)
+        ),
     }
 
     match conn.client.list_ceph_mon(node).await {
@@ -269,7 +277,10 @@ async fn enrich_summary(cluster: &str, members: &[CephMember], summary: &mut Cep
             summary.version_mixed = versions.len() > 1;
             summary.version = versions.into_iter().next_back();
         }
-        Err(e) => log::warn!("ceph cluster {cluster}: version lookup failed: {e}"),
+        Err(err) => log::warn!(
+            "ceph cluster {cluster}: version lookup failed: {}",
+            crate::remote_error::describe(&err)
+        ),
     }
 }
 
@@ -288,10 +299,12 @@ pub async fn list_flags(
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephFlagInfo>, Error> {
     let conn = connect(&auth_id(rpcenv)?, &cluster)?;
-    conn.client
-        .cluster_ceph_flags()
-        .await
-        .map_err(|err| format_err!("ceph cluster {cluster}: failed to read flags - {err}"))
+    conn.client.cluster_ceph_flags().await.map_err(|err| {
+        format_err!(
+            "ceph cluster {cluster}: failed to read flags - {}",
+            crate::remote_error::describe(&err)
+        )
+    })
 }
 
 #[api(
@@ -314,10 +327,12 @@ pub async fn list_mon(
         .node
         .as_deref()
         .context("pve ceph member has no node")?;
-    conn.client
-        .list_ceph_mon(node)
-        .await
-        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list monitors - {err}"))
+    conn.client.list_ceph_mon(node).await.map_err(|err| {
+        format_err!(
+            "ceph cluster {cluster}: failed to list monitors - {}",
+            crate::remote_error::describe(&err)
+        )
+    })
 }
 
 #[api(
@@ -340,10 +355,12 @@ pub async fn list_mgr(
         .node
         .as_deref()
         .context("pve ceph member has no node")?;
-    conn.client
-        .list_ceph_mgr(node)
-        .await
-        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list managers - {err}"))
+    conn.client.list_ceph_mgr(node).await.map_err(|err| {
+        format_err!(
+            "ceph cluster {cluster}: failed to list managers - {}",
+            crate::remote_error::describe(&err)
+        )
+    })
 }
 
 #[api(
@@ -367,7 +384,10 @@ pub async fn list_mds(
         .as_deref()
         .context("pve ceph member has no node")?;
     conn.client.list_ceph_mds(node).await.map_err(|err| {
-        format_err!("ceph cluster {cluster}: failed to list metadata servers - {err}")
+        format_err!(
+            "ceph cluster {cluster}: failed to list metadata servers - {}",
+            crate::remote_error::describe(&err)
+        )
     })
 }
 
@@ -391,10 +411,12 @@ pub async fn list_fs(
         .node
         .as_deref()
         .context("pve ceph member has no node")?;
-    conn.client
-        .list_ceph_fs(node)
-        .await
-        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list file systems - {err}"))
+    conn.client.list_ceph_fs(node).await.map_err(|err| {
+        format_err!(
+            "ceph cluster {cluster}: failed to list file systems - {}",
+            crate::remote_error::describe(&err)
+        )
+    })
 }
 
 #[api(
@@ -417,10 +439,12 @@ pub async fn list_pools(
         .node
         .as_deref()
         .context("pve ceph member has no node")?;
-    conn.client
-        .list_ceph_pools(node)
-        .await
-        .map_err(|err| format_err!("ceph cluster {cluster}: failed to list pools - {err}"))
+    conn.client.list_ceph_pools(node).await.map_err(|err| {
+        format_err!(
+            "ceph cluster {cluster}: failed to list pools - {}",
+            crate::remote_error::describe(&err)
+        )
+    })
 }
 
 #[api(
@@ -439,10 +463,12 @@ pub async fn get_osd_tree(
         .node
         .as_deref()
         .context("pve ceph member has no node")?;
-    conn.client
-        .get_ceph_osd_tree(node)
-        .await
-        .map_err(|err| format_err!("ceph cluster {cluster}: failed to read OSD tree - {err}"))
+    conn.client.get_ceph_osd_tree(node).await.map_err(|err| {
+        format_err!(
+            "ceph cluster {cluster}: failed to read OSD tree - {}",
+            crate::remote_error::describe(&err)
+        )
+    })
 }
 
 #[sortable]

@@ -498,6 +498,15 @@ pub fn make_raw_client(remote: &Remote) -> Result<Box<Client>, Error> {
         .make_raw_client(remote)
 }
 
+/// The endpoint a client of [`make_raw_client`] connects to, to describe its failed requests with.
+pub fn raw_client_endpoint(remote: &Remote, client: &Client) -> Result<Endpoint, Error> {
+    Ok(endpoint(
+        client,
+        find_node(remote, None)?,
+        Fingerprint::Stored,
+    ))
+}
+
 /// Create a client for a PVE remote that is being onboarded.
 ///
 /// Onboarding is bounded as a whole by [`ONBOARDING_TIMEOUT`], so these requests skip the regular
@@ -972,7 +981,10 @@ macro_rules! try_request {
 
                 if let Some(err) = last_err.take() {
                     let path = $path_and_query;
-                    log::error!("client error on request {path}, trying another remote - {err:?}");
+                    log::error!(
+                        "client error on request {path}, trying another remote - {}",
+                        remote_error::describe(&err)
+                    );
                 }
                 if timed_out.take().is_some() {
                     let path = $path_and_query;
@@ -1084,7 +1096,10 @@ macro_rules! try_request {
 
             if let Some(err) = last_err {
                 let path = $path_and_query;
-                log::error!("client error on request {path}, giving up - {err:?}");
+                log::error!(
+                    "client error on request {path}, giving up - {}",
+                    remote_error::describe(&err)
+                );
                 Err(err)
             } else if let Some(endpoint) = timed_out {
                 let path = $path_and_query;

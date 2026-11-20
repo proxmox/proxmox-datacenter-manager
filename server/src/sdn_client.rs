@@ -2,7 +2,7 @@ use std::error::Error as StdError;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{self, Context, bail};
+use anyhow::{self, bail};
 
 use futures::{StreamExt, TryFutureExt, future::join_all, stream::FuturesUnordered};
 use pdm_api_types::{RemoteUpid, remotes::Remote};
@@ -212,13 +212,14 @@ impl<C> LockedSdnClients<C> {
 
                         if let Err(error) = client.release(false).await {
                             proxmox_log::error!(
-                                "could not release lock for remote {}: {error:#}",
-                                remote.id
+                                "could not release lock for remote {}: {}",
+                                remote.id,
+                                crate::remote_error::describe(&error)
                             )
                         }
                     }
 
-                    return match &error {
+                    let reason = match &error {
                         LockedSdnClientError::Client(proxmox_client::Error::Api(status, _msg))
                             if *status == 501 =>
                         {
@@ -227,10 +228,15 @@ impl<C> LockedSdnClients<C> {
                                 remote.id
                             )
                         }
-                        _ => Err(error).with_context(|| {
-                            format!("could not lock sdn configuration for remote {}", remote.id)
-                        }),
+                        LockedSdnClientError::Client(error) => crate::remote_error::describe(error),
+                        LockedSdnClientError::Other(error) => {
+                            crate::remote_error::describe_error(error)
+                        }
                     };
+                    bail!(
+                        "could not lock sdn configuration for remote {}: {reason}",
+                        remote.id
+                    );
                 }
             };
         }
@@ -267,7 +273,8 @@ impl<C> LockedSdnClients<C> {
                 }
                 Err((error, remote_id)) => {
                     proxmox_log::error!(
-                        "failed to execute transaction on remote {remote_id}: {error:#}",
+                        "failed to execute transaction on remote {remote_id}: {}",
+                        crate::remote_error::describe(&error)
                     );
                     errors = true;
                 }
@@ -314,8 +321,9 @@ impl<C> LockedSdnClients<C> {
                 }
                 Err((error, ctx)) => {
                     proxmox_log::error!(
-                        "could not roll back and unlock the sdn configuration of remote {}: {error:#} - if it is still locked, check its pending changes and unlock it via 'pvesh delete /cluster/sdn/lock --force 1'",
-                        ctx.remote_id()
+                        "could not roll back and unlock the sdn configuration of remote {}: {} - if it is still locked, check its pending changes and unlock it via 'pvesh delete /cluster/sdn/lock --force 1'",
+                        ctx.remote_id(),
+                        crate::remote_error::describe(&error)
                     )
                 }
             }
@@ -386,8 +394,9 @@ impl<C> LockedSdnClients<C> {
                 Ok(upid) => upid,
                 Err(error) => {
                     proxmox_log::error!(
-                        "failed to apply sdn configuration on remote {}: {error:#}, not reloading",
-                        ctx.remote_id()
+                        "failed to apply sdn configuration on remote {}: {}, not reloading",
+                        ctx.remote_id(),
+                        crate::remote_error::describe(&error)
                     );
                     failed_clients.push((client, ctx));
                     continue;
@@ -405,8 +414,9 @@ impl<C> LockedSdnClients<C> {
                 Ok(_) | Err(proxmox_client::Error::BadApi(_, _)) => {}
                 Err(error) => {
                     proxmox_log::error!(
-                        "could not release the sdn lock on remote {}: {error:#} - if it is still locked, unlock it via 'pvesh delete /cluster/sdn/lock --force 1'",
-                        ctx.remote_id()
+                        "could not release the sdn lock on remote {}: {} - if it is still locked, unlock it via 'pvesh delete /cluster/sdn/lock --force 1'",
+                        ctx.remote_id(),
+                        crate::remote_error::describe(&error)
                     );
                     errors = true;
                 }
@@ -445,8 +455,9 @@ impl<C> LockedSdnClients<C> {
                 }
                 Err((error, ctx)) => {
                     proxmox_log::error!(
-                        "could not reload configuration on remote {}: {error:#}",
-                        ctx.remote_id()
+                        "could not reload configuration on remote {}: {}",
+                        ctx.remote_id(),
+                        crate::remote_error::describe_error(&error)
                     );
 
                     errors = true;

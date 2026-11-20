@@ -411,8 +411,9 @@ impl RemoteMetricCollectionTask {
                 status.error = None;
             }
             Err(err) => {
-                status.error = Some(remote_error::describe_error(&err));
+                let err = remote_error::describe_error(&err);
                 log::error!("could not fetch metrics from '{}': {err}", remote.id);
+                status.error = Some(err);
             }
         }
         status.last_attempt = Some(proxmox_time::epoch_i64());

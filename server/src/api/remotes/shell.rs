@@ -209,7 +209,7 @@ where
 {
     let mut ws = WebSocketWriter::new(None, &mut *stream);
 
-    let msg = format!("{err:#}").replace('\n', "\r\n");
+    let msg = crate::remote_error::describe_error(err).replace('\n', "\r\n");
     let msg = format!("OK\r\nfailed to open the terminal on the remote: {msg}\r\n");
 
     if let Err(err) = ws.write_all(msg.as_bytes()).await {
@@ -365,7 +365,11 @@ macro_rules! upgrade_to_websocket_impl {
 
                     let req = auth.set_auth_headers(req).body(Body::empty())?;
 
-                    let res = raw_client.http_client().request(req).await?;
+                    let endpoint = crate::connection::raw_client_endpoint(remote, &raw_client)?;
+                    let res = raw_client.http_client().request(req).await.map_err(|err| {
+                        let err = crate::remote_error::http_client_error(err);
+                        endpoint.annotate(err, None)
+                    })?;
                     if res.status() != http::StatusCode::SWITCHING_PROTOCOLS {
                         bail!("server didn't upgrade: {}", res.status());
                     }
@@ -393,7 +397,10 @@ macro_rules! upgrade_to_websocket_impl {
                 let (pve_ws, preamble) = match connect_remote.await {
                     Ok(connection) => connection,
                     Err(err) => {
-                        log::warn!("could not open console on remote '{remote}': {err:#}");
+                        log::warn!(
+                            "could not open console on remote '{remote}': {}",
+                            crate::remote_error::describe_error(&err)
+                        );
                         if is_terminal {
                             crate::api::remotes::shell::send_setup_error(&mut incoming_ws, &err)
                                 .await;

@@ -109,7 +109,11 @@ pub async fn list_vnets(
                 }))
             }
             Err(error) => {
-                log::error!("could not fetch vnets from remote {}: {error:#}", remote)
+                log::error!(
+                    "could not fetch vnets from remote {}: {}",
+                    remote,
+                    crate::remote_error::describe_error(&error)
+                )
             }
         }
     }
