@@ -2,8 +2,11 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Error};
 
-use pbs_api_types::REMOTE_ID_SCHEMA;
-use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, remotes::RemoteType, sdn::ListController};
+use pdm_api_types::{
+    Authid, PRIV_RESOURCE_AUDIT,
+    remotes::{REMOTE_ID_SCHEMA, RemoteType},
+    sdn::ListController,
+};
 use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{Permission, Router, RpcEnvironment, http_bail};
 use proxmox_schema::api;

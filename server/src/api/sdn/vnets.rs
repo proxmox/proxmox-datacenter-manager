@@ -2,10 +2,9 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Error};
 
-use pbs_api_types::REMOTE_ID_SCHEMA;
 use pdm_api_types::{
     Authid, PRIV_RESOURCE_AUDIT,
-    remotes::RemoteType,
+    remotes::{REMOTE_ID_SCHEMA, RemoteType},
     sdn::{CreateVnetRemote, ListVnet, SDN_ID_SCHEMA, VXLAN_ID_SCHEMA},
 };
 use proxmox_access_control::CachedUserInfo;
