@@ -391,12 +391,12 @@ impl LoadableComponent for ZoneTreeComponent {
             .striped(false)
             .class(css::FlexFit);
 
-        let mut column = Column::new().class(pwt::css::FlexFit).with_child(table);
+        let mut column = Column::new().class(pwt::css::FlexFit);
 
         for remote_error in &self.remote_errors {
             column.add_child(error_message(remote_error));
         }
 
-        column.into()
+        column.with_child(table).into()
     }
 }
