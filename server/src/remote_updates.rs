@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use anyhow::{Error, bail};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -6,6 +8,7 @@ use proxmox_apt_api_types::{APTRepositoriesResult, APTStandardRepoSummary, APTUp
 use proxmox_apt_history::{HistoryEntry, HistoryListOptions, TermLogFormat, TransactionChangelog};
 use proxmox_deb_changelog::ChangelogEntry;
 use proxmox_router::http_err;
+use proxmox_section_config::typed::SectionConfigData;
 
 use pdm_api_types::RemoteUpid;
 use pdm_api_types::remote_updates::{
@@ -368,6 +371,18 @@ async fn get_cached_summary_or_default() -> Result<UpdateSummary, Error> {
     Ok(summary)
 }
 
+/// Drop the cached update summary of a removed remote, which a new remote with the same ID would
+/// otherwise show until the next refresh.
+pub async fn forget_remote(remote: &str) -> Result<(), Error> {
+    let cache = api_cache::write_global().await?;
+    let mut summary =
+        summary_or_default(cache.get::<UpdateSummary>(UPDATE_SUMMARY_CACHE_KEY).await);
+    if summary.remotes.remove(remote).is_some() {
+        cache.set(UPDATE_SUMMARY_CACHE_KEY, summary).await?;
+    }
+    Ok(())
+}
+
 async fn update_cached_summary_for_node(
     remote: Remote,
     node: String,
@@ -400,6 +415,10 @@ async fn update_cached_summary_for_node(
 /// delays its own entry. The final pass records whole-remote failures and prunes vanished
 /// remotes and nodes.
 pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Error> {
+    let queried: HashMap<String, Remote> = remotes
+        .iter()
+        .map(|remote| (remote.id.clone(), remote.clone()))
+        .collect();
     let fetcher = ParallelFetcher::new(context::pdm_application(), ());
 
     let fetch_response = fetcher
@@ -488,13 +507,38 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
     // remotes the caller may modify, and remotes may have been removed while it ran.
     content
         .remotes
-        .retain(|remote, _| config.contains_key(remote));
+        .retain(|remote, _| keep_summary(&config, &queried, remote));
 
     cache.set(UPDATE_SUMMARY_CACHE_KEY, content).await?;
 
     cleanup_old_cachefile().await?;
 
     Ok(())
+}
+
+/// Whether to keep the cached summary of `remote` after a refresh that queried the remotes in
+/// `queried`: if it is still configured, and with the endpoints the refresh queried. A remote that
+/// was removed and added again with other endpoints while the refresh ran would otherwise show the
+/// updates of the old ones until the next refresh.
+fn keep_summary(
+    config: &SectionConfigData<Remote>,
+    queried: &HashMap<String, Remote>,
+    remote: &str,
+) -> bool {
+    match (config.get(remote), queried.get(remote)) {
+        (None, _) => false,
+        (Some(configured), Some(queried)) => {
+            fn hostnames(remote: &Remote) -> HashSet<&str> {
+                remote
+                    .nodes
+                    .iter()
+                    .map(|node| node.hostname.as_str())
+                    .collect()
+            }
+            configured.ty == queried.ty && hostnames(configured) == hostnames(queried)
+        }
+        (Some(_), None) => true,
+    }
 }
 
 // FIXME: We can remove this pretty soon.
@@ -713,5 +757,64 @@ mod tests {
             let r = repos_result(&enabled);
             assert_eq!(check_repository_status(&r, sub), want, "{label}");
         }
+    }
+
+    #[test]
+    fn summaries_of_remotes_changed_during_a_refresh() {
+        use proxmox_schema::property_string::PropertyString;
+
+        use pdm_api_types::Authid;
+        use pdm_api_types::remotes::NodeUrl;
+
+        let remote_of_type = |ty: RemoteType, id: &str, hostnames: &[&str]| Remote {
+            ty,
+            id: id.into(),
+            nodes: hostnames
+                .iter()
+                .map(|hostname| {
+                    PropertyString::new(NodeUrl {
+                        hostname: hostname.to_string(),
+                        fingerprint: None,
+                    })
+                })
+                .collect(),
+            authid: Authid::root_auth_id().clone(),
+            token: String::new(),
+            web_url: None,
+        };
+        let remote = |id: &str, hostnames: &[&str]| remote_of_type(RemoteType::Pve, id, hostnames);
+        let mut config = SectionConfigData::default();
+        for remote in [
+            remote("same", &["a", "b"]),
+            remote("reordered", &["b", "a"]),
+            remote("readded", &["c"]),
+            remote("added", &["a", "b", "c"]),
+            remote("dropped", &["a"]),
+            remote_of_type(RemoteType::Pbs, "type-changed", &["a"]),
+            remote("unqueried", &["e"]),
+        ] {
+            config.insert(remote.id.clone(), remote);
+        }
+        let queried: HashMap<String, Remote> = [
+            remote("same", &["a", "b"]),
+            remote("reordered", &["a", "b"]),
+            remote("readded", &["d"]),
+            remote("added", &["a", "b"]),
+            remote("dropped", &["a", "b"]),
+            remote("type-changed", &["a"]),
+            remote("removed", &["f"]),
+        ]
+        .into_iter()
+        .map(|remote| (remote.id.clone(), remote))
+        .collect();
+
+        assert!(keep_summary(&config, &queried, "same"));
+        assert!(keep_summary(&config, &queried, "reordered"));
+        assert!(!keep_summary(&config, &queried, "readded"));
+        assert!(!keep_summary(&config, &queried, "added"));
+        assert!(!keep_summary(&config, &queried, "dropped"));
+        assert!(!keep_summary(&config, &queried, "type-changed"));
+        assert!(keep_summary(&config, &queried, "unqueried"));
+        assert!(!keep_summary(&config, &queried, "removed"));
     }
 }
