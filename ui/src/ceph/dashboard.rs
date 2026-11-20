@@ -198,13 +198,11 @@ impl LoadableComponent for PdmCephDashboardPanel {
             col = member_rows.into_iter().fold(col, |c, r| c.with_child(r));
         }
 
-        // Performance: only when the cluster actually reports client/recovery activity, so an idle
-        // cluster is not padded with zeros.
-        if let Some(rows) = perf_rows(status) {
-            col = col.with_child(separator());
-            col = col.with_child(render_title_row(tr!("Performance"), "exchange"));
-            col = rows.into_iter().fold(col, |c, r| c.with_child(r));
-        }
+        col = col.with_child(separator());
+        col = col.with_child(render_title_row(tr!("Performance"), "exchange"));
+        col = perf_rows(status)
+            .into_iter()
+            .fold(col, |c, r| c.with_child(r));
 
         Container::new()
             .class(FlexFit)
@@ -437,26 +435,22 @@ fn pg_summary(status: &CephClusterStatus) -> String {
     }
 }
 
-fn perf_rows(status: &CephClusterStatus) -> Option<Vec<Row>> {
-    let mut rows: Vec<Row> = Vec::new();
-    if let Some(v) = status.client_read_bytes_sec {
-        rows.push(kv(
-            tr!("Client read"),
-            format!("{}/s", HumanByte::from(v.max(0) as u64)),
-        ));
-    }
-    if let Some(v) = status.client_write_bytes_sec {
-        rows.push(kv(
-            tr!("Client write"),
-            format!("{}/s", HumanByte::from(v.max(0) as u64)),
-        ));
-    }
-    if let Some(v) = status.client_read_ops_sec {
-        rows.push(kv(tr!("Client read ops"), tr!("{0}/s", v)));
-    }
-    if let Some(v) = status.client_write_ops_sec {
-        rows.push(kv(tr!("Client write ops"), tr!("{0}/s", v)));
-    }
+/// The client rows always show, with a missing rate as zero, as Ceph leaves out the rates that are
+/// zero; recovery shows when Ceph reports it, misplaced objects only while there are any.
+fn perf_rows(status: &CephClusterStatus) -> Vec<Row> {
+    let bytes = |v: Option<i64>| tr!("{0}/s", HumanByte::from(v.unwrap_or(0).max(0) as u64));
+    let mut rows = vec![
+        kv(tr!("Client read"), bytes(status.client_read_bytes_sec)),
+        kv(tr!("Client write"), bytes(status.client_write_bytes_sec)),
+        kv(
+            tr!("Client read ops"),
+            tr!("{0}/s", status.client_read_ops_sec.unwrap_or(0)),
+        ),
+        kv(
+            tr!("Client write ops"),
+            tr!("{0}/s", status.client_write_ops_sec.unwrap_or(0)),
+        ),
+    ];
     if let Some(v) = status.recovery_bytes_sec {
         rows.push(kv(
             tr!("Recovery"),
@@ -470,5 +464,5 @@ fn perf_rows(status: &CephClusterStatus) -> Option<Vec<Row>> {
         ));
     }
 
-    if rows.is_empty() { None } else { Some(rows) }
+    rows
 }
