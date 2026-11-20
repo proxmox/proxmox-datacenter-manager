@@ -370,7 +370,7 @@ impl ApiType for ConfigEntry {
                 )]))
                 .schema(),
         ),
-        &[("pve", &RemoteEntry::API_SCHEMA)],
+        &[("remote", &RemoteEntry::API_SCHEMA)],
     )
     .schema();
 }
