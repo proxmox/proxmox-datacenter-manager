@@ -191,10 +191,21 @@ impl<C> LockedSdnClients<C> {
     ) -> Result<Self, anyhow::Error> {
         let (remote_config, _) = pdm_config::remotes::config()?;
 
-        let mut clients = Vec::new();
-
+        // Validate first so an unknown remote cannot leak an earlier lock, and lock in remote-ID
+        // order so only one concurrent request fails when locking the same remotes.
+        let mut resolved = Vec::new();
         for (remote_name, context) in remote_names {
             let remote = get_remote(&remote_config, &remote_name)?;
+            resolved.push((remote, remote_name, context));
+        }
+        resolved.sort_by(|(a, _, _), (b, _, _)| a.id.cmp(&b.id));
+        if let Some(dup) = resolved.windows(2).find(|w| w[0].0.id == w[1].0.id) {
+            bail!("duplicate remote '{}' in sdn lock request", dup[0].0.id);
+        }
+
+        let mut clients = Vec::with_capacity(resolved.len());
+
+        for (remote, remote_name, context) in resolved {
             proxmox_log::info!("acquiring lock for remote {}", remote.id);
 
             match LockedSdnClient::new(remote, allow_pending).await {
@@ -240,8 +251,6 @@ impl<C> LockedSdnClients<C> {
                 }
             };
         }
-
-        clients.sort_by(|(_, ctx_a), (_, ctx_b)| ctx_a.remote_id.cmp(&ctx_b.remote_id));
 
         Ok(Self { clients })
     }
