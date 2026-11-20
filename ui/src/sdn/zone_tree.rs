@@ -138,8 +138,11 @@ impl ZoneTreeComponent {
     ) -> Rc<Vec<DataTableHeader<ZoneTreeEntry>>> {
         let link = ctx.link().clone();
 
+        // the actions take the width the names do not need, so that the status and the actions
+        // stay next to the names
         Rc::new(vec![
             DataTableColumn::new(tr!("Name"))
+                .width("minmax(200px, 400px)")
                 .tree_column(store)
                 .render(|entry: &ZoneTreeEntry| {
                     let icon = match entry {
@@ -166,6 +169,7 @@ impl ZoneTreeComponent {
                 .sorter(default_sorter)
                 .into(),
             DataTableColumn::new(tr!("Status"))
+                .width("120px")
                 .render(|entry: &ZoneTreeEntry| {
                     let mut row = Row::new().class(css::AlignItems::Baseline).gap(2);
 
@@ -192,8 +196,7 @@ impl ZoneTreeComponent {
                 })
                 .into(),
             DataTableColumn::new(tr!("Actions"))
-                .width("80px")
-                .justify("right")
+                .flex(1)
                 .render(move |entry: &ZoneTreeEntry| {
                     let url = match entry {
                         ZoneTreeEntry::Root | ZoneTreeEntry::Node(_, _) => None,
