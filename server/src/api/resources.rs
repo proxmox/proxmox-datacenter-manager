@@ -1527,9 +1527,14 @@ async fn get_location_info(
             continue;
         }
 
+        let view = view.clone();
         let future = async move {
             match crate::location_cache::get_location_info_for_remote(&remote, max_age).await {
-                Ok(Some(info)) => Some((remote_name, info)),
+                Ok(Some(info)) => match &view {
+                    Some(view) => filter_location_info(view, &remote_name, info)
+                        .map(|info| (remote_name, info)),
+                    None => Some((remote_name, info)),
+                },
                 Ok(None) => None,
                 Err(err) => {
                     log::debug!("error on getting location data from cache: {err}");
@@ -1543,6 +1548,16 @@ async fn get_location_info(
 
     let res = join_all(futures).await;
     Ok(res.into_iter().flatten().collect())
+}
+
+fn filter_location_info(
+    view: &views::View,
+    remote: &str,
+    mut info: CachedLocationInfo,
+) -> Option<CachedLocationInfo> {
+    info.node_locations
+        .retain(|node, _| view.is_node_included(remote, node));
+    (!info.node_locations.is_empty()).then_some(info)
 }
 
 #[cfg(test)]
@@ -1795,5 +1810,40 @@ view: test
                 "remote: {name}, search: {search}"
             );
         }
+    }
+
+    #[test]
+    fn filter_cached_locations_by_view() {
+        use pdm_api_types::{CachedLocationInfo, Location};
+
+        let config = ViewConfigEntry::parse_section_config(
+            "views.cfg",
+            "
+view: test
+    include resource-id=remote/a/node/n1
+",
+        )
+        .unwrap();
+        let ViewConfigEntry::View(config) = config.get("test").unwrap();
+        let view = View::new(config.clone());
+
+        let loc = |latitude| Location {
+            name: None,
+            latitude,
+            longitude: 16.0,
+        };
+        let info = CachedLocationInfo {
+            node_locations: HashMap::from([
+                ("n1".to_string(), loc(48.0)),
+                ("n2".to_string(), loc(49.0)),
+            ]),
+        };
+
+        let filtered = super::filter_location_info(&view, "a", info.clone()).unwrap();
+        assert_eq!(filtered.node_locations.len(), 1);
+        assert!(filtered.node_locations.contains_key("n1"));
+        assert!(!filtered.node_locations.contains_key("n2"));
+
+        assert!(super::filter_location_info(&view, "other", info).is_none());
     }
 }
