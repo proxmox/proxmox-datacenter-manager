@@ -19,8 +19,11 @@ use pwt_macros::builder;
 mod node_status;
 
 use proxmox_yew_comp::{
-    AccessLog, AptHistory, AptPackageManager, AptRepositories, ExistingProduct, Syslog, Tasks,
+    AccessLog, AclContext, AptHistory, AptPackageManager, AptRepositories, ExistingProduct, Syslog,
+    Tasks,
 };
+
+use pdm_api_types::PRIV_SYS_AUDIT;
 
 use crate::pdm_subscription_title_and_message;
 
@@ -44,50 +47,84 @@ impl ServerAdministration {
     }
 }
 
-pub struct PdmServerAdministration {}
+pub enum Msg {
+    UpdateAcl(AclContext),
+}
+
+pub struct PdmServerAdministration {
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
+}
 
 impl Component for PdmServerAdministration {
-    type Message = ();
+    type Message = Msg;
     type Properties = ServerAdministration;
 
-    fn create(_ctx: &Context<Self>) -> Self {
-        Self {}
+    fn create(ctx: &Context<Self>) -> Self {
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
+
+        Self {
+            acl_context,
+            _acl_context_handle,
+        }
+    }
+
+    fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
+        match msg {
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
+                true
+            }
+        }
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
+        // The upgrade shell runs as root without a login, the server only allows that for root@pam
         let enable_upgrade = ctx.props().username.as_deref() == Some("root@pam");
         let enable_term_log = ctx.props().audit_system_log;
 
-        let panel = TabPanel::new()
+        let mut panel = TabPanel::new()
             .state_id(StorageLocation::session("ServerAdministrationState"))
             .class(pwt::css::FlexFit)
             //.title("Server Administration")
             .router(true)
-            .scroll_mode(MiniScrollMode::Arrow)
-            /*
-            .with_item_builder(
-                TabBarItem::new()
-                    .key("server-status")
-                    .label("Server status")
-                    .icon_class("fa fa-area-chart"),
-                |_| html! { <ServerStatus/> },
-            )
-            .with_item_builder(
-                TabBarItem::new()
-                    .key("service")
-                    .label("Services")
-                    .icon_class("fa fa-gears"),
-                |_| Services::new().into(),
-            )
-            */
-            .with_item_builder(
+            .scroll_mode(MiniScrollMode::Arrow);
+        /*
+        .with_item_builder(
+            TabBarItem::new()
+                .key("server-status")
+                .label("Server status")
+                .icon_class("fa fa-area-chart"),
+            |_| html! { <ServerStatus/> },
+        )
+        .with_item_builder(
+            TabBarItem::new()
+                .key("service")
+                .label("Services")
+                .icon_class("fa fa-gears"),
+            |_| Services::new().into(),
+        )
+        */
+
+        if self
+            .acl_context
+            .check_privs(&["system", "status"], PRIV_SYS_AUDIT)
+        {
+            panel.add_item_builder(
                 TabBarItem::new()
                     .key("status")
                     .label(tr!("Node Status"))
                     .icon_class("fa fa-book"),
                 move |_| node_status::NodeStatus::new().into(),
-            )
-            .with_item_builder(
+            );
+        }
+
+        // the package, repository and update history API is checked on the root path
+        if self.acl_context.check_privs(&[], PRIV_SYS_AUDIT) {
+            panel.add_item_builder(
                 TabBarItem::new()
                     .key("updates")
                     .label(tr!("Updates"))
@@ -105,8 +142,8 @@ impl Component for PdmServerAdministration {
                         )
                         .into()
                 },
-            )
-            .with_item_builder(
+            );
+            panel.add_item_builder(
                 TabBarItem::new()
                     .key("repositories")
                     .label(tr!("Repositories"))
@@ -118,8 +155,8 @@ impl Component for PdmServerAdministration {
                         .with_child(AptRepositories::new().product(ExistingProduct::PDM))
                         .into()
                 },
-            )
-            .with_item_builder(
+            );
+            panel.add_item_builder(
                 TabBarItem::new()
                     .key("update-history")
                     .label(tr!("Update History"))
@@ -131,8 +168,14 @@ impl Component for PdmServerAdministration {
                         .with_child(AptHistory::new().enable_term_log(enable_term_log))
                         .into()
                 },
-            )
-            .with_item_builder(
+            );
+        }
+
+        if self
+            .acl_context
+            .check_privs(&["system", "log"], PRIV_SYS_AUDIT)
+        {
+            panel.add_item_builder(
                 TabBarItem::new()
                     .key("syslog")
                     .label(tr!("System Log"))
@@ -144,8 +187,8 @@ impl Component for PdmServerAdministration {
                         .with_child(Syslog::new().structured(true))
                         .into()
                 },
-            )
-            .with_item_builder(
+            );
+            panel.add_item_builder(
                 TabBarItem::new()
                     .key("access-log")
                     .label(tr!("Access Log"))
@@ -157,20 +200,23 @@ impl Component for PdmServerAdministration {
                         .with_child(AccessLog::new())
                         .into()
                 },
-            )
-            .with_item_builder(
-                TabBarItem::new()
-                    .key("tasks")
-                    .label(tr!("Tasks"))
-                    .icon_class("fa fa-list-alt"),
-                |_| {
-                    Container::new()
-                        .class("pwt-content-spacer")
-                        .class(pwt::css::FlexFit)
-                        .with_child(Tasks::new())
-                        .into()
-                },
             );
+        }
+
+        // users can always see their own tasks
+        panel.add_item_builder(
+            TabBarItem::new()
+                .key("tasks")
+                .label(tr!("Tasks"))
+                .icon_class("fa fa-list-alt"),
+            |_| {
+                Container::new()
+                    .class("pwt-content-spacer")
+                    .class(pwt::css::FlexFit)
+                    .with_child(Tasks::new())
+                    .into()
+            },
+        );
 
         NavigationContainer::new().with_child(panel).into()
     }
