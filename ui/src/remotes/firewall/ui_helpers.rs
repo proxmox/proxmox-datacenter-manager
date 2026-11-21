@@ -36,7 +36,7 @@ pub fn render_rule_stats(rules: &RuleStat) -> Html {
         return Html::default();
     }
     Row::new()
-        .with_child(format!("{} of {} rules enabled", rules.active, rules.all))
+        .with_child(tr!("{0} of {1} rules enabled", rules.active, rules.all))
         .into()
 }
 
