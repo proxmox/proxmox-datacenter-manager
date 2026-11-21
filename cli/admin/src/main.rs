@@ -84,6 +84,13 @@ async fn run() -> Result<(), Error> {
 
 fn main() -> Result<(), Error> {
     //pbs_tools::setup_libc_malloc_opts(); // TODO: move from PBS to proxmox-sys and uncomment
+
+    // Rust ignores SIGPIPE, so printing into a closed pipe (`| head`) panics. End quietly instead,
+    // like other command line tools.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     proxmox_async::runtime::main(run())
 }
 
