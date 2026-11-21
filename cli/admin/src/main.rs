@@ -111,7 +111,7 @@ async fn get_versions(verbose: bool, param: Value) -> Result<Value, anyhow::Erro
     let mut packages = json!(if verbose {
         &packages[..]
     } else {
-        &packages[1..2]
+        packages.get(1..2).unwrap_or(&packages[..])
     });
 
     let options = default_table_format_options()
