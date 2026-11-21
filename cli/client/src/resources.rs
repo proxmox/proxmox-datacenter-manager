@@ -16,6 +16,14 @@ use crate::{client, env};
 
 use crate::term;
 
+fn usage_fraction(used: u64, total: u64) -> f64 {
+    if total > 0 {
+        used as f64 / total as f64
+    } else {
+        0.0
+    }
+}
+
 pub fn cli() -> CommandLineInterface {
     CliCommand::new(&API_METHOD_GET_RESOURCES).into()
 }
@@ -98,7 +106,7 @@ impl fmt::Display for PrintResource<resource::PveStorageResource> {
             HumanByte::new_binary(maxdisk as f64),
             right = term::IfWide(
                 100,
-                term::Position(90, term::FractionAsBlock(disk as f64 / maxdisk as f64))
+                term::Position(90, term::FractionAsBlock(usage_fraction(disk, maxdisk)))
             )
         )?;
         Ok(())
@@ -145,7 +153,7 @@ impl fmt::Display for PrintResource<resource::PveNodeResource> {
             f,
             "    node {node} cpu: {cpu}, mem: {mem} ({memcur} of {memmax})",
             cpu = term::FractionAsBar(cpu),
-            mem = term::FractionAsBar(mem as f64 / maxmem as f64),
+            mem = term::FractionAsBar(usage_fraction(mem, maxmem)),
             memcur = HumanByte::new_binary(mem as f64),
             memmax = HumanByte::new_binary(maxmem as f64),
         )
@@ -180,7 +188,7 @@ impl fmt::Display for PrintResource<resource::PbsNodeResource> {
             f,
             "        cpu: {cpu}, mem: {mem} ({memcur} of {memmax})",
             cpu = term::FractionAsBar(cpu),
-            mem = term::FractionAsBar(mem as f64 / maxmem as f64),
+            mem = term::FractionAsBar(usage_fraction(mem, maxmem)),
             memcur = HumanByte::new_binary(mem as f64),
             memmax = HumanByte::new_binary(maxmem as f64),
         )?;
@@ -204,8 +212,20 @@ impl fmt::Display for PrintResource<resource::PbsDatastoreResource> {
             HumanByte::new_binary(maxdisk as f64),
             right = term::IfWide(
                 100,
-                term::Position(90, term::FractionAsBlock(disk as f64 / maxdisk as f64))
+                term::Position(90, term::FractionAsBlock(usage_fraction(disk, maxdisk)))
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usage_fraction;
+
+    #[test]
+    fn zero_capacity_gives_zero_usage() {
+        assert_eq!(usage_fraction(0, 0), 0.0);
+        assert_eq!(usage_fraction(42, 0), 0.0);
+        assert_eq!(usage_fraction(50, 100), 0.5);
     }
 }
