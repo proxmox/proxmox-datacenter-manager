@@ -249,6 +249,20 @@ impl Component for DatacenterManagerApp {
                 self.login_info = None;
                 self.running_tasks_timeout = None;
                 self.show_subscription_alert = None;
+                self.remote_list = Vec::new().into();
+                self.remote_list_cache.update(Vec::new());
+                self.remote_list_error = None;
+                self.view_list.clear();
+                for state_id in [
+                    "SystemConfigurationState",
+                    "AccessControlState",
+                    "ServerAdministrationState",
+                    "RemotesPanelState",
+                    "CertificatesState",
+                    "EvpnPanelState",
+                ] {
+                    pwt::state::delete_state(&pwt::props::StorageLocation::session(state_id));
+                }
                 true
             }
             Msg::Login(info) => {
