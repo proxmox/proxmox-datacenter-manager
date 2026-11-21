@@ -373,6 +373,7 @@ impl LoadableComponent for ViewGridComp {
                     tr!("Confirm"),
                     tr!("Are you sure you want to remove '{0}'?", key.to_string()),
                 )
+                .on_close(ctx.link().change_view_callback(|_| None))
                 .on_confirm({
                     let link = ctx.link().clone();
                     let key = key.clone();
