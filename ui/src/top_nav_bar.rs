@@ -3,7 +3,6 @@ use std::rc::Rc;
 use anyhow::Error;
 use pwt::css::ColorScheme;
 use serde::Deserialize;
-use wasm_bindgen::UnwrapThrowExt;
 
 use pwt::AsyncAbortGuard;
 use pwt::prelude::*;
@@ -207,9 +206,8 @@ impl Component for PdmTopNavBar {
                         .icon_class("fa fa-book")
                         .class(ColorScheme::Neutral)
                         .on_activate(|_| {
-                            gloo_utils::window()
-                                .open_with_url_and_target("docs/index.html", "_blank")
-                                .expect_throw("could not open documentation in a new window");
+                            let _ = gloo_utils::window()
+                                .open_with_url_and_target("docs/index.html", "_blank");
                         }),
                 )
                 .tip(tr!("Open the documentation in a new tab.")),
