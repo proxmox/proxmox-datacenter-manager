@@ -4,8 +4,8 @@ use anyhow::{Context, Error, format_err};
 
 use pdm_api_types::{
     Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, REMOTE_TASK_VMID_SCHEMA,
-    RemoteUpid, TaskCount, TaskFilters, TaskListItem, TaskStateType, TaskStatistics, UPID,
-    VIEW_ID_SCHEMA, remotes::REMOTE_ID_SCHEMA,
+    RemoteUpid, RunningMigration, TaskCount, TaskFilters, TaskListItem, TaskStateType,
+    TaskStatistics, UPID, VIEW_ID_SCHEMA, remotes::REMOTE_ID_SCHEMA,
 };
 use proxmox_access_control::CachedUserInfo;
 use proxmox_rest_server::WorkerTask;
@@ -28,6 +28,10 @@ pub const ROUTER: Router = Router::new()
 #[sortable]
 const SUBDIRS: SubdirMap = &sorted!([
     ("list", &Router::new().get(&API_METHOD_LIST_TASKS)),
+    (
+        "migrations",
+        &Router::new().get(&API_METHOD_LIST_RUNNING_MIGRATIONS)
+    ),
     (
         "statistics",
         &Router::new().get(&API_METHOD_TASK_STATISTICS)
@@ -130,6 +134,59 @@ fn may_list_task(upid: &RemoteUpid, guest_list: bool, privs: impl Fn(&[&str]) ->
     } else {
         privs(&["resource", upid.remote()]) & PRIV_RESOURCE_AUDIT != 0
     }
+}
+
+#[api(
+    access: {
+        permission: &Permission::Anybody,
+        description: "Resource.Audit privileges on /resource/{remote} are needed to list the \
+            migrations from a given remote, and on the target remote to include the target. With a \
+            view, Resource.Audit on /view/{view} is needed, and the view must include the source \
+            node to list a migration and also the target node to include its destination."
+    },
+    input: {
+        properties: {
+            view: {
+                schema: VIEW_ID_SCHEMA,
+                optional: true,
+            },
+        },
+    },
+    returns: {
+        type: Array,
+        description: "The running guest migrations.",
+        items: {
+            type: RunningMigration
+        }
+    },
+)]
+/// List the running guest migrations of all remotes, and where they go if known.
+async fn list_running_migrations(
+    view: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<Vec<RunningMigration>, Error> {
+    let auth_id: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let user_info = CachedUserInfo::new()?;
+
+    if let Some(view) = &view {
+        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
+    }
+
+    let check_privs = move |remote_name: &str| {
+        user_info
+            .check_privs(
+                &auth_id,
+                &["resource", remote_name],
+                PRIV_RESOURCE_AUDIT,
+                false,
+            )
+            .is_ok()
+    };
+
+    remote_tasks::migrations::running_migrations(view, check_privs).await
 }
 
 #[api(

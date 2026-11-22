@@ -379,6 +379,45 @@ pub struct TaskStatistics {
     pub by_remote: HashMap<String, TaskCount>,
 }
 
+#[api(
+    properties: {
+        upid: { type: RemoteUpid },
+        remote: { schema: remotes::REMOTE_ID_SCHEMA },
+        node: { schema: NODE_SCHEMA },
+        "guest-type": { type: firewall::GuestKind },
+        vmid: { schema: VMID_SCHEMA },
+        "target-remote": {
+            schema: remotes::REMOTE_ID_SCHEMA,
+            optional: true,
+        },
+        "target-node": {
+            schema: NODE_SCHEMA,
+            optional: true,
+        },
+    },
+)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+/// A running migration of a guest.
+pub struct RunningMigration {
+    /// The UPID of the task of the migration.
+    pub upid: RemoteUpid,
+    /// The remote the guest is migrated away from.
+    pub remote: String,
+    /// The node the guest is migrated away from.
+    pub node: String,
+    /// The type of the guest.
+    pub guest_type: firewall::GuestKind,
+    /// The ID of the guest on the source remote.
+    pub vmid: u32,
+    /// The remote the guest is migrated to, if known and visible to the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_remote: Option<String>,
+    /// The node the guest is migrated to, if known and visible to the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node: Option<String>,
+}
+
 pub const NODE_TASKS_LIST_TASKS_RETURN_TYPE: ReturnType = ReturnType::new(
     false,
     &ArraySchema::new("A list of tasks.", &TaskListItem::API_SCHEMA).schema(),

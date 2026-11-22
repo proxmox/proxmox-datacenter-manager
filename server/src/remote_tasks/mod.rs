@@ -5,12 +5,13 @@ use anyhow::Error;
 use pdm_api_types::{NativeUpid, RemoteUpid, TaskFilters, TaskListItem, TaskStateType};
 use pve_api_types::PveUpid;
 
+pub mod migrations;
 pub mod refresh_task;
 pub mod task_cache;
 
 use task_cache::{GetTasks, MigrationTarget, TaskCache, TaskCacheItem};
 
-use crate::views;
+use crate::views::{self, View};
 
 /// Base directory for the remote task cache.
 pub const REMOTE_TASKS_DIR: &str = concat!(pdm_buildcfg::PDM_CACHE_DIR_M!(), "/remote-tasks");
@@ -47,8 +48,7 @@ impl TaskScope {
     }
 }
 
-/// Get tasks for all remotes
-// FIXME: filter for privileges
+/// Get visible tasks for all remotes.
 pub async fn get_tasks(
     filters: TaskFilters,
     remote_filter: Option<String>,
@@ -57,7 +57,58 @@ pub async fn get_tasks(
     view: Option<String>,
 ) -> Result<Vec<TaskListItem>, Error> {
     let view = views::get_optional_view(view.as_deref())?;
+    select_tasks(
+        filters,
+        remote_filter,
+        scope,
+        check_privs,
+        view,
+        |task, upid| {
+            let (node, pid, pstart, starttime, worker_type, worker_id, user) = match upid {
+                NativeUpid::PveUpid(upid) => (
+                    upid.node,
+                    upid.pid as i64,
+                    upid.pstart,
+                    upid.starttime,
+                    upid.worker_type,
+                    upid.worker_id,
+                    upid.auth_id,
+                ),
+                NativeUpid::PbsUpid(upid) => (
+                    upid.node,
+                    upid.pid as i64,
+                    upid.pstart,
+                    upid.starttime,
+                    upid.worker_type,
+                    upid.worker_id,
+                    upid.auth_id,
+                ),
+            };
+            Some(TaskListItem {
+                upid: task.upid.to_string(),
+                node,
+                pid,
+                pstart,
+                starttime,
+                worker_type,
+                worker_id,
+                user,
+                endtime: task.endtime,
+                status: task.status,
+            })
+        },
+    )
+    .await
+}
 
+async fn select_tasks<T: Send + 'static>(
+    filters: TaskFilters,
+    remote_filter: Option<String>,
+    scope: TaskScope,
+    check_privs: impl Fn(&RemoteUpid) -> bool + Send + 'static,
+    view: Option<View>,
+    mut select: impl FnMut(TaskCacheItem, NativeUpid) -> Option<T> + Send + 'static,
+) -> Result<Vec<T>, Error> {
     tokio::task::spawn_blocking(move || {
         let (remotes, _) = pdm_config::remotes::config()?;
         let cache = get_cache().read()?;
@@ -75,113 +126,30 @@ pub async fn get_tasks(
 
         let returned_tasks = cache
             .get_tasks(which)?
+            .filter(|task| {
+                remote_filter
+                    .as_deref()
+                    .is_none_or(|remote| remote == task.upid.remote())
+                    && !remotes
+                        .get(task.upid.remote())
+                        .is_some_and(|remote| remote.is_disabled())
+            })
             .filter_map(|task| {
-                if remotes
-                    .get(task.upid.remote())
-                    .is_some_and(|remote| remote.is_disabled())
-                {
+                let upid = task
+                    .upid
+                    .native_upid()
+                    .inspect_err(|err| {
+                        log::error!("could not parse UPID: {err:#}");
+                    })
+                    .ok()?;
+                let visible = match &view {
+                    Some(view) => view.is_node_included(task.upid.remote(), upid.node()),
+                    None => check_privs(&task.upid),
+                };
+                if !visible || !scope.includes(&upid) || !matches_filters(&filters, &task, &upid) {
                     return None;
                 }
-                if let Some(remote_filter) = &remote_filter {
-                    if task.upid.remote() != remote_filter {
-                        return None;
-                    }
-                }
-
-                match task.upid.native_upid() {
-                    Ok(upid) if !scope.includes(&upid) => None,
-                    Ok(NativeUpid::PveUpid(pve_upid)) => {
-                        if let Some(view) = &view {
-                            if !view.is_node_included(task.upid.remote(), &pve_upid.node) {
-                                return None;
-                            }
-                        } else if !check_privs(&task.upid) {
-                            return None;
-                        }
-                        Some(TaskListItem {
-                            upid: task.upid.to_string(),
-                            node: pve_upid.node,
-                            pid: pve_upid.pid as i64,
-                            pstart: pve_upid.pstart,
-                            starttime: pve_upid.starttime,
-                            worker_type: pve_upid.worker_type,
-                            worker_id: pve_upid.worker_id,
-                            user: pve_upid.auth_id,
-                            endtime: task.endtime,
-                            status: task.status,
-                        })
-                    }
-                    Ok(NativeUpid::PbsUpid(pbs_upid)) => {
-                        if let Some(view) = &view {
-                            if !view.is_node_included(task.upid.remote(), &pbs_upid.node) {
-                                return None;
-                            }
-                        } else if !check_privs(&task.upid) {
-                            return None;
-                        }
-                        Some(TaskListItem {
-                            upid: task.upid.to_string(),
-                            node: pbs_upid.node,
-                            pid: pbs_upid.pid as i64,
-                            pstart: pbs_upid.pstart,
-                            starttime: pbs_upid.starttime,
-                            worker_type: pbs_upid.worker_type,
-                            worker_id: pbs_upid.worker_id,
-                            user: pbs_upid.auth_id,
-                            endtime: task.endtime,
-                            status: task.status,
-                        })
-                    }
-                    Err(err) => {
-                        log::error!("could not parse UPID: {err:#}");
-                        None
-                    }
-                }
-            })
-            .filter(|item| {
-                if filters.running && item.endtime.is_some() {
-                    return false;
-                }
-
-                if let Some(until) = filters.until {
-                    if item.starttime > until {
-                        return false;
-                    }
-                }
-
-                if let Some(since) = filters.since {
-                    if item.starttime < since {
-                        return false;
-                    }
-                }
-
-                if let Some(needle) = &filters.userfilter {
-                    if !item.user.contains(needle) {
-                        return false;
-                    }
-                }
-
-                if let Some(typefilter) = &filters.typefilter {
-                    if !item.worker_type.contains(typefilter) {
-                        return false;
-                    }
-                }
-
-                let state = item.status.as_deref().map(TaskStateType::new_from_str);
-
-                match (state, &filters.statusfilter) {
-                    (Some(TaskStateType::OK), _) if filters.errors => return false,
-                    (Some(state), Some(filters)) => {
-                        if !filters.contains(&state) {
-                            return false;
-                        }
-                    }
-                    (None, Some(_)) => return false,
-                    (None, _) if filters.errors => return false,
-                    _ => {}
-                }
-
-                true
+                select(task, upid)
             })
             .skip(filters.start as usize)
             .take(limit)
@@ -205,6 +173,35 @@ pub async fn get_tasks(
         Ok(returned_tasks)
     })
     .await?
+}
+
+fn matches_filters(filters: &TaskFilters, task: &TaskCacheItem, upid: &NativeUpid) -> bool {
+    let (starttime, user, worker_type) = match upid {
+        NativeUpid::PveUpid(upid) => (upid.starttime, &upid.auth_id, &upid.worker_type),
+        NativeUpid::PbsUpid(upid) => (upid.starttime, &upid.auth_id, &upid.worker_type),
+    };
+    if (filters.running && task.endtime.is_some())
+        || filters.until.is_some_and(|until| starttime > until)
+        || filters.since.is_some_and(|since| starttime < since)
+        || filters
+            .userfilter
+            .as_ref()
+            .is_some_and(|needle| !user.contains(needle))
+        || filters
+            .typefilter
+            .as_ref()
+            .is_some_and(|needle| !worker_type.contains(needle))
+    {
+        return false;
+    }
+
+    let state = task.status.as_deref().map(TaskStateType::new_from_str);
+    match (state, &filters.statusfilter) {
+        (Some(TaskStateType::OK) | None, _) if filters.errors => false,
+        (Some(state), Some(filters)) => filters.contains(&state),
+        (None, Some(_)) => false,
+        _ => true,
+    }
 }
 
 /// Insert a newly created PVE task into the list of tracked tasks.
