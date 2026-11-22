@@ -19,7 +19,9 @@ use pdm_api_types::rrddata::{
 };
 use pdm_api_types::sdn::{ListVnet, ListZone};
 use pdm_api_types::views::LeaderboardType;
-use pdm_api_types::{BasicRealmInfo, CertificateInfo, TaskFilters, TaskListItem, TaskStatistics};
+use pdm_api_types::{
+    BasicRealmInfo, CertificateInfo, RunningMigration, TaskFilters, TaskListItem, TaskStatistics,
+};
 use pve_api_types::StartQemuMigrationType;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2084,6 +2086,17 @@ impl<T: HttpApiClient> PdmClient<T> {
 
         let path = builder.build();
 
+        Ok(self.0.get(&path).await?.expect_json()?.data)
+    }
+
+    /// List the running guest migrations of all remotes, and where they go if known.
+    pub async fn running_migrations(
+        &self,
+        view: Option<&str>,
+    ) -> Result<Vec<RunningMigration>, Error> {
+        let path = ApiPathBuilder::new("/api2/extjs/remotes/tasks/migrations")
+            .maybe_arg("view", &view)
+            .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
