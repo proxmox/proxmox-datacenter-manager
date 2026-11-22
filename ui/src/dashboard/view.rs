@@ -293,8 +293,9 @@ fn render_widget(
     widget.border(false).class(css::FlexFit).into()
 }
 
-// Migrations come and go much faster than the other data changes.
-const MIGRATION_REFRESH_INTERVAL_MS: u32 = 1000;
+// Migrations come and go much faster than the other data changes. The server finds migrations that
+// it did not start about every 20 seconds, so polling more often than this gains little.
+const MIGRATION_REFRESH_INTERVAL_MS: u32 = 2000;
 
 impl ViewComp {
     /// Whether the user may see any remote outside of a view.
