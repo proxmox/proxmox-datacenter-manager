@@ -1,4 +1,4 @@
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -7,13 +7,10 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use geojson::GeoJson;
-use serde::Deserialize;
-use serde_json::json;
 use yew::html::Scope;
 use yew::virtual_dom::{VComp, VNode};
 
-use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{Status, TaskViewer, http_get};
+use proxmox_yew_comp::{AclContext, Status, TaskViewer};
 use pwt::css;
 use pwt::prelude::*;
 use pwt::state::{Loader, SharedState, SharedStateObserver};
@@ -29,211 +26,60 @@ use pwt_macros::{builder, widget};
 
 use crate::dashboard::loading_column;
 use crate::remotes::remote_status_display;
-use crate::{LoadResult, RemoteList, navigate_to};
+use crate::{LoadResult, navigate_to, pdm_client};
 
 use pdm_api_types::CachedLocationInfo;
 use pdm_api_types::Location as RemoteLocation;
-use pdm_api_types::remotes::{Remote, RemoteType};
+use pdm_api_types::firewall::GuestKind;
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{RemoteInfo, RemoteStatus, ResourcesStatus};
-use pdm_api_types::{RemoteUpid, TaskListItem};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid};
 
-/// A running migration of a guest, as found in the log of its task.
+/// A running migration of a guest to another remote.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RunningMigration {
     /// The UPID of the task of the migration.
-    upid: String,
+    upid: RemoteUpid,
     /// The remote the guest is migrated away from.
     remote: String,
     /// The node the guest is migrated away from.
     node: String,
-    /// The migrated guest as named by the task log, for example `VM 100`.
+    /// The migrated guest, for example `VM 100`.
     guest: String,
+    /// The remote the guest is migrated to.
+    target_remote: String,
     /// The node the guest is migrated to.
     target_node: String,
-    /// The address the source node uses to reach the target node.
-    target_host: String,
 }
 
-/// What is known about the migration of a running task.
-#[derive(Clone, PartialEq, Debug)]
-pub enum MigrationLookup {
-    /// The log of the task is being read.
-    Pending,
-    /// The log names the target, which never changes, so the log is not read again.
-    Found(RunningMigration),
-    /// The user may not read the log, so it is not read again.
-    Refused,
-}
-
-/// Remembers the migrations of the running tasks by their UPID.
-pub type RunningMigrationCache = Rc<RefCell<HashMap<String, MigrationLookup>>>;
-
-#[derive(Deserialize)]
-struct TaskLogLine {
-    t: String,
-}
-
-/// Extracts the guest, the target node and its address from a line of a migration task log,
-/// for example:
+/// Loads the running guest migrations to other remotes.
 ///
-/// `starting migration of VM 100 to node 'pve2' (192.0.2.2)`
-fn parse_migration_target(line: &str) -> Option<(&str, &str, &str)> {
-    let (_, rest) = line.split_once("starting migration of ")?;
-    let (guest, rest) = rest.split_once(" to node '")?;
-    let (node, rest) = rest.split_once("' (")?;
-    let host = rest.trim_end().strip_suffix(')')?;
-    Some((guest, node, host))
-}
-
-/// Reads the migration of a task from its log.
-///
-/// Returns `None` if the log does not name the target yet.
-async fn load_running_migration(task: &TaskListItem) -> Result<Option<RunningMigration>, Error> {
-    let upid: RemoteUpid = task.upid.parse()?;
-    let url = format!(
-        "/pve/remotes/{}/tasks/{}/log",
-        percent_encode_component(upid.remote()),
-        percent_encode_component(&task.upid),
-    );
-    // the target is logged right at the start, so the first lines are enough
-    let lines: Vec<TaskLogLine> = http_get(url, None).await?;
-    let Some((guest, target_node, target_host)) = lines
-        .iter()
-        .find_map(|line| parse_migration_target(&line.t))
-    else {
-        return Ok(None);
-    };
-
-    Ok(Some(RunningMigration {
-        upid: task.upid.clone(),
-        remote: upid.remote().to_string(),
-        node: task.node.clone(),
-        guest: guest.to_string(),
-        target_node: target_node.to_string(),
-        target_host: target_host.to_string(),
-    }))
-}
-
-/// Forgets the tasks that are not running anymore, and returns the ones whose log has to be read.
-///
-/// These are marked as pending, so that a slow read is not started again while it runs. A pending
-/// read is kept until it finishes, also if its task is not listed, for example after switching to
-/// another view and back. Otherwise a second read could start, and the first one would apply its
-/// result to the entry of the second one.
-fn start_lookups(
-    cache: &mut HashMap<String, MigrationLookup>,
-    tasks: &[TaskListItem],
-) -> Vec<TaskListItem> {
-    cache.retain(|upid, lookup| {
-        *lookup == MigrationLookup::Pending || tasks.iter().any(|task| &task.upid == upid)
-    });
-    tasks
-        .iter()
-        .filter(|task| {
-            let new = !cache.contains_key(&task.upid);
-            if new {
-                cache.insert(task.upid.clone(), MigrationLookup::Pending);
-            }
-            new
-        })
-        .cloned()
-        .collect()
-}
-
-/// Remembers the result of reading the log of a task.
-///
-/// A task that does not name its target yet, or whose log could not be read for another reason
-/// than missing privileges, is tried again with the next load.
-fn finish_lookup(
-    cache: &mut HashMap<String, MigrationLookup>,
-    upid: &str,
-    result: Result<Option<RunningMigration>, Error>,
-) {
-    // the task finished in the meantime
-    let Some(lookup) = cache.get_mut(upid) else {
-        return;
-    };
-    match result {
-        Ok(Some(migration)) => *lookup = MigrationLookup::Found(migration),
-        Err(err) if super::view::is_forbidden(&err) => *lookup = MigrationLookup::Refused,
-        Ok(None) | Err(_) => {
-            cache.remove(upid);
-        }
-    }
-}
-
-/// Loads the running guest migrations from the task list and the logs of the tasks.
-///
-/// The logs are read in the background, so that a slow remote does not hold up the others. A
-/// migration shows up with the first load after its target was found.
+/// Migrations inside of a cluster are left out, and so are migrations whose target is not known or
+/// not visible to the user.
 pub async fn load_running_migrations(
     view: Option<AttrValue>,
-    cache: RunningMigrationCache,
 ) -> Result<Vec<RunningMigration>, Error> {
-    let mut params = json!({
-        "running": true,
-        "typefilter": "migrate",
-        "limit": 0,
-    });
-    if let Some(view) = view {
-        params["view"] = view.to_string().into();
-    }
-    let mut tasks: Vec<TaskListItem> = http_get("/remotes/tasks/list", Some(params)).await?;
-    tasks.retain(|task| matches!(task.worker_type.as_str(), "qmigrate" | "vzmigrate"));
-
-    let new_tasks = start_lookups(&mut cache.borrow_mut(), &tasks);
-    for task in new_tasks {
-        let cache = cache.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = load_running_migration(&task).await;
-            finish_lookup(&mut cache.borrow_mut(), &task.upid, result);
-        });
-    }
-
-    let cache = cache.borrow();
-    Ok(tasks
-        .iter()
-        .filter_map(|task| match cache.get(&task.upid) {
-            Some(MigrationLookup::Found(migration)) => Some(migration.clone()),
-            _ => None,
+    let migrations = pdm_client().running_migrations(view.as_deref()).await?;
+    Ok(migrations
+        .into_iter()
+        .filter_map(|migration| {
+            let target_remote = migration
+                .target_remote
+                .filter(|target| *target != migration.remote)?;
+            let guest = match migration.guest_type {
+                GuestKind::Qemu => format!("VM {}", migration.vmid),
+                GuestKind::Lxc => format!("CT {}", migration.vmid),
+            };
+            Some(RunningMigration {
+                upid: migration.upid,
+                remote: migration.remote,
+                node: migration.node,
+                guest,
+                target_remote,
+                target_node: migration.target_node?,
+            })
         })
         .collect())
-}
-
-/// Returns the address of a node without its port and without the brackets of an IPv6 address.
-fn host_of(hostname: &str) -> &str {
-    let host = match hostname.rsplit_once(':') {
-        Some((host, port))
-            if !port.is_empty()
-                && port.bytes().all(|b| b.is_ascii_digit())
-                && (!host.contains(':') || host.ends_with(']')) =>
-        {
-            host
-        }
-        _ => hostname,
-    };
-    host.trim_start_matches('[').trim_end_matches(']')
-}
-
-/// Returns the remote a migration goes to.
-///
-/// A migration to another remote logs the address of the endpoint it connects to, which is the
-/// only hint to the target remote. Migrations inside of a cluster log an address too, so the
-/// source remote is never a candidate. The log has no port, so remotes that only differ in it,
-/// for example behind the same gateway, cannot be told apart and none is returned.
-fn find_target_remote<'a>(remotes: &'a [Remote], migration: &RunningMigration) -> Option<&'a str> {
-    let mut candidates = remotes
-        .iter()
-        .filter(|remote| remote.ty == RemoteType::Pve && remote.id != migration.remote)
-        .filter(|remote| {
-            remote.nodes.iter().any(|node| {
-                host_of(&node.hostname).eq_ignore_ascii_case(host_of(&migration.target_host))
-            })
-        });
-    match (candidates.next(), candidates.next()) {
-        (Some(remote), None) => Some(remote.id.as_str()),
-        _ => None,
-    }
 }
 
 /// Returns the index of the point of a node.
@@ -253,16 +99,14 @@ fn find_point(points: &[WorldPoint<PoiInfo>], remote: &str, node: &str) -> Optio
         .map(|(index, _)| index)
 }
 
-/// Returns the indices of the points a migration goes from and to, and the remote it goes to.
-fn migration_route<'a>(
-    remotes: &'a [Remote],
+/// Returns the indices of the points a migration goes from and to.
+fn migration_route(
     points: &[WorldPoint<PoiInfo>],
     migration: &RunningMigration,
-) -> Option<(usize, usize, &'a str)> {
-    let target_remote = find_target_remote(remotes, migration)?;
+) -> Option<(usize, usize)> {
     let from = find_point(points, &migration.remote, &migration.node)?;
-    let to = find_point(points, target_remote, &migration.target_node)?;
-    Some((from, to, target_remote))
+    let to = find_point(points, &migration.target_remote, &migration.target_node)?;
+    Some((from, to))
 }
 
 #[widget(comp=DashboardMapComp, @element)]
@@ -292,9 +136,9 @@ pub enum Msg {
     MapLoaded,
     DataChanged,
     MigrationsChanged,
-    RemoteListChanged(RemoteList),
+    UpdateAcl(AclContext),
     /// Shows the task with the given UPID, or closes it.
-    ShowTask(Option<String>),
+    ShowTask(Option<RemoteUpid>),
 }
 
 thread_local! {
@@ -307,13 +151,13 @@ pub struct DashboardMapComp {
     loader: Loader<GeoJson>,
     points: Vec<WorldPoint<PoiInfo>>,
     // the connections of the migrations with the UPID of their task
-    migrations: Vec<(String, MapConnection)>,
-    shown_task: Option<String>,
+    migrations: Vec<(RemoteUpid, MapConnection)>,
+    shown_task: Option<RemoteUpid>,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
     _status_observer: SharedStateObserver<LoadResult<ResourcesStatus, Error>>,
     _location_observer: SharedStateObserver<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
     _migration_observer: SharedStateObserver<LoadResult<Vec<RunningMigration>, Error>>,
-    remote_list: RemoteList,
-    _remote_list_handle: Option<ContextHandle<RemoteList>>,
 }
 
 #[derive(PartialEq, Debug)]
@@ -394,7 +238,7 @@ impl DashboardMapComp {
         points
     }
 
-    fn calculate_migrations(&self, ctx: &Context<Self>) -> Vec<(String, MapConnection)> {
+    fn calculate_migrations(&self, ctx: &Context<Self>) -> Vec<(RemoteUpid, MapConnection)> {
         let read_guard = ctx.props().migrations.read();
         let Some(migrations) = &read_guard.data else {
             return Vec::new();
@@ -403,21 +247,28 @@ impl DashboardMapComp {
         migrations
             .iter()
             .filter_map(|migration| {
-                let (from, to, target_remote) =
-                    migration_route(&self.remote_list, &self.points, migration)?;
+                let (from, to) = migration_route(&self.points, migration)?;
                 let tooltip = Row::new()
                     .gap(2)
                     .class(css::AlignItems::Center)
                     .with_child(span(&migration.guest))
                     .with_child(span(format!("{}/{}", migration.remote, migration.node)))
                     .with_child(Fa::new("long-arrow-right"))
-                    .with_child(span(format!("{target_remote}/{}", migration.target_node)));
+                    .with_child(span(format!(
+                        "{}/{}",
+                        migration.target_remote, migration.target_node
+                    )));
                 let connection = MapConnection::new(from, to)
                     .label(tr!("Migration"))
                     .tooltip(tooltip);
                 Some((migration.upid.clone(), connection))
             })
             .collect()
+    }
+
+    fn may_open_task(&self, upid: &RemoteUpid) -> bool {
+        self.acl_context
+            .check_privs(&["resource", upid.remote()], PRIV_RESOURCE_AUDIT)
     }
 
     /// A summary of what the map shows, where each part opens a list of its remotes or migrations.
@@ -465,6 +316,7 @@ impl DashboardMapComp {
                 let link = ctx.link().clone();
                 let upid = upid.clone();
                 let item = MenuItem::new(connection.tooltip.clone()?)
+                    .disabled(!self.may_open_task(&upid))
                     .on_select(move |_| link.send_message(Msg::ShowTask(Some(upid.clone()))));
                 Some(item.into())
             })
@@ -538,21 +390,21 @@ impl yew::Component for DashboardMapComp {
             .migrations
             .add_listener(ctx.link().callback(|_| Msg::MigrationsChanged));
 
-        let (remote_list, _remote_list_handle) = ctx
+        let (acl_context, _acl_context_handle) = ctx
             .link()
-            .context(ctx.link().callback(Msg::RemoteListChanged))
-            .unzip();
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("no ACL context provided");
 
         let mut this = Self {
             loader,
+            acl_context,
+            _acl_context_handle,
             points: Vec::new(),
             migrations: Vec::new(),
             shown_task: None,
             _status_observer,
             _location_observer,
             _migration_observer,
-            remote_list: remote_list.unwrap_or_default(),
-            _remote_list_handle,
         };
         this.update_data(ctx);
         this
@@ -575,11 +427,8 @@ impl yew::Component for DashboardMapComp {
                 }
                 self.migrations = migrations;
             }
-            Msg::RemoteListChanged(remote_list) => {
-                self.remote_list = remote_list;
-                self.update_data(ctx);
-            }
-            Msg::ShowTask(upid) => self.shown_task = upid,
+            Msg::UpdateAcl(acl_context) => self.acl_context = acl_context,
+            Msg::ShowTask(upid) => self.shown_task = upid.filter(|upid| self.may_open_task(upid)),
         }
         true
     }
@@ -622,20 +471,17 @@ impl yew::Component for DashboardMapComp {
             map.set_status(loading);
         }
 
-        let task = self.shown_task.as_ref().and_then(|upid| {
-            let remote_upid: RemoteUpid = upid.parse().ok()?;
-            let base_url = format!(
-                "/{}/remotes/{}/tasks",
-                remote_upid.remote_type(),
-                remote_upid.remote()
-            );
-            let link = ctx.link().clone();
-            Some(
-                TaskViewer::new(upid.clone())
+        let task = self
+            .shown_task
+            .as_ref()
+            .filter(|upid| self.may_open_task(upid))
+            .map(|upid| {
+                let base_url = format!("/{}/remotes/{}/tasks", upid.remote_type(), upid.remote());
+                let link = ctx.link().clone();
+                TaskViewer::new(upid.to_string())
                     .base_url(base_url)
-                    .on_close(move |_| link.send_message(Msg::ShowTask(None))),
-            )
-        });
+                    .on_close(move |_| link.send_message(Msg::ShowTask(None)))
+            });
         html! {<>{map}{task}</>}
     }
 }
@@ -888,35 +734,11 @@ pub fn create_map_panel(
 
 #[cfg(test)]
 mod test {
-    use std::collections::HashMap;
-
-    use anyhow::Error;
-
-    use pdm_api_types::TaskListItem;
-
-    use pdm_api_types::remotes::{Remote, RemoteType};
+    use pdm_api_types::remotes::RemoteType;
     use pdm_api_types::resource::{RemoteInfo, RemoteStatus};
     use pwt::widget::charts::{Location, WorldPoint};
 
-    use super::{
-        MigrationLookup, PoiInfo, RunningMigration, finish_lookup, host_of, migration_route,
-        parse_migration_target, start_lookups,
-    };
-
-    fn remote(id: &str, hostnames: &[&str]) -> Remote {
-        let nodes: Vec<String> = hostnames
-            .iter()
-            .map(|hostname| format!("hostname={hostname}"))
-            .collect();
-        serde_json::from_value(serde_json::json!({
-            "type": "pve",
-            "id": id,
-            "nodes": nodes,
-            "authid": "root@pam",
-            "token": "secret",
-        }))
-        .unwrap()
-    }
+    use super::{PoiInfo, RunningMigration, migration_route};
 
     fn point(remote: &str, nodes: &[&str]) -> WorldPoint<PoiInfo> {
         let info = RemoteInfo {
@@ -932,143 +754,36 @@ mod test {
         }
     }
 
-    fn migration(target_node: &str, target_host: &str) -> RunningMigration {
+    fn migration(target_remote: &str, target_node: &str) -> RunningMigration {
         RunningMigration {
-            upid: "UPID:a!pve1".to_string(),
+            upid: "pve-a!UPID:pve1:00039E4D:002638B8:000003E8:qmigrate:100:root@pam:"
+                .parse()
+                .unwrap(),
             remote: "a".to_string(),
             node: "a1".to_string(),
             guest: "VM 100".to_string(),
+            target_remote: target_remote.to_string(),
             target_node: target_node.to_string(),
-            target_host: target_host.to_string(),
         }
     }
 
     #[test]
     fn test_migration_route() {
-        let remotes = [
-            remote("a", &["192.0.2.1"]),
-            remote("b", &["192.0.2.2:8006", "PVE-B2.example.com"]),
-        ];
         let points = [
             point("a", &["a1"]),
             point("b", &["b1"]),
             point("b", &["b2"]),
         ];
-        let route = |target_node, target_host| {
-            migration_route(&remotes, &points, &migration(target_node, target_host))
+        let route = |target_remote, target_node| {
+            migration_route(&points, &migration(target_remote, target_node))
         };
 
-        // the point of the logged node, not the first one of its remote
-        assert_eq!(route("b2", "192.0.2.2"), Some((0, 2, "b")));
-        assert_eq!(route("b1", "pve-b2.example.com"), Some((0, 1, "b")));
+        // the point of the target node, not the first one of its remote
+        assert_eq!(route("b", "b2"), Some((0, 2)));
+        assert_eq!(route("b", "b1"), Some((0, 1)));
         // a node without a location falls back to another point of its remote
-        assert_eq!(route("b3", "192.0.2.2"), Some((0, 1, "b")));
-        // inside of the source cluster, or to an address of no remote
-        assert_eq!(route("a2", "192.0.2.1"), None);
-        assert_eq!(route("c1", "192.0.2.3"), None);
-
-        // two remotes behind the same address cannot be told apart
-        let remotes = [
-            remote("a", &["192.0.2.1"]),
-            remote("b", &["192.0.2.2:8006"]),
-            remote("c", &["192.0.2.2:8007"]),
-        ];
-        let migration = migration("b1", "192.0.2.2");
-        assert_eq!(migration_route(&remotes, &points, &migration), None);
-    }
-
-    #[test]
-    fn test_migration_lookups() {
-        let task = |upid: &str| TaskListItem {
-            upid: upid.to_string(),
-            node: "pve1".to_string(),
-            pid: 0,
-            pstart: 0,
-            starttime: 0,
-            worker_type: "qmigrate".to_string(),
-            worker_id: None,
-            user: "root@pam".to_string(),
-            endtime: None,
-            status: None,
-        };
-        let migration = RunningMigration {
-            upid: "found".to_string(),
-            remote: "a".to_string(),
-            node: "pve1".to_string(),
-            guest: "VM 100".to_string(),
-            target_node: "pve2".to_string(),
-            target_host: "192.0.2.2".to_string(),
-        };
-        let upids = |tasks: Vec<TaskListItem>| -> Vec<String> {
-            tasks.into_iter().map(|task| task.upid).collect()
-        };
-        let forbidden = || {
-            Error::from(proxmox_client::Error::Api(
-                http::StatusCode::FORBIDDEN,
-                "no access".to_string(),
-            ))
-        };
-
-        let mut cache = HashMap::new();
-        let tasks = [
-            task("found"),
-            task("refused"),
-            task("later"),
-            task("failed"),
-        ];
-        assert_eq!(
-            upids(start_lookups(&mut cache, &tasks)),
-            ["found", "refused", "later", "failed"]
-        );
-        // a running read is not started again
-        assert!(start_lookups(&mut cache, &tasks).is_empty());
-
-        finish_lookup(&mut cache, "found", Ok(Some(migration.clone())));
-        finish_lookup(&mut cache, "refused", Err(forbidden()));
-        finish_lookup(&mut cache, "later", Ok(None));
-        finish_lookup(&mut cache, "failed", Err(Error::msg("connection refused")));
-        assert_eq!(cache["found"], MigrationLookup::Found(migration));
-        assert_eq!(cache["refused"], MigrationLookup::Refused);
-        // only a log without target or a read that failed otherwise is read again
-        assert_eq!(
-            upids(start_lookups(&mut cache, &tasks)),
-            ["later", "failed"]
-        );
-
-        // finished tasks are forgotten, but running reads only once they finish
-        assert!(start_lookups(&mut cache, &tasks[..1]).is_empty());
-        assert_eq!(cache.len(), 3);
-        finish_lookup(&mut cache, "later", Ok(None));
-        finish_lookup(&mut cache, "failed", Err(forbidden()));
-        assert!(start_lookups(&mut cache, &tasks[..1]).is_empty());
-        assert_eq!(cache.len(), 1);
-    }
-
-    #[test]
-    fn test_parse_migration_target() {
-        assert_eq!(
-            parse_migration_target(
-                "2026-11-13 10:00:00 starting migration of VM 100 to node 'pve2' (192.0.2.2)"
-            ),
-            Some(("VM 100", "pve2", "192.0.2.2")),
-        );
-        assert_eq!(
-            parse_migration_target("starting migration of CT 101 to node 'n1' (pve.example.com)\n"),
-            Some(("CT 101", "n1", "pve.example.com")),
-        );
-        assert_eq!(
-            parse_migration_target("starting VM 100 on remote node 'pve2'"),
-            None
-        );
-    }
-
-    #[test]
-    fn test_host_of() {
-        assert_eq!(host_of("pve.example.com"), "pve.example.com");
-        assert_eq!(host_of("pve.example.com:8006"), "pve.example.com");
-        assert_eq!(host_of("192.0.2.2:443"), "192.0.2.2");
-        assert_eq!(host_of("[2001:db8::2]:8006"), "2001:db8::2");
-        assert_eq!(host_of("[2001:db8::2]"), "2001:db8::2");
-        assert_eq!(host_of("2001:db8::2"), "2001:db8::2");
+        assert_eq!(route("b", "b3"), Some((0, 1)));
+        // a remote without a location
+        assert_eq!(route("c", "c1"), None);
     }
 }

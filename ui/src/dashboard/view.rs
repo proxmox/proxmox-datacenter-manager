@@ -30,11 +30,11 @@ use crate::dashboard::refresh_config_edit::{
 use crate::dashboard::subscription_info::create_subscriptions_dialog;
 use crate::dashboard::tasks::get_task_options;
 use crate::dashboard::{
-    DashboardStatusRow, RunningMigration, RunningMigrationCache, create_ceph_panel,
-    create_gauge_panel, create_guest_panel, create_map_panel, create_node_panel,
-    create_pbs_datastores_panel, create_refresh_config_edit_window, create_remote_panel,
-    create_resource_tree, create_sdn_panel, create_subscription_panel, create_task_summary_panel,
-    create_top_entities_panel, create_updates_panel, load_running_migrations,
+    DashboardStatusRow, RunningMigration, create_ceph_panel, create_gauge_panel,
+    create_guest_panel, create_map_panel, create_node_panel, create_pbs_datastores_panel,
+    create_refresh_config_edit_window, create_remote_panel, create_resource_tree, create_sdn_panel,
+    create_subscription_panel, create_task_summary_panel, create_top_entities_panel,
+    create_updates_panel, load_running_migrations,
 };
 use crate::guests::GuestEntry;
 use crate::pve::blocked_reason;
@@ -174,7 +174,6 @@ struct ViewComp {
     template_digest: Option<Value>,
 
     render_args: WidgetRenderArgs,
-    running_migrations: RunningMigrationCache,
     migrations_loading: bool,
     _migration_timer: Interval,
     refresh_config: PersistentState<RefreshConfig>,
@@ -383,9 +382,8 @@ impl ViewComp {
         self.migrations_loading = true;
         let link = ctx.link().clone();
         let view = ctx.props().view.clone();
-        let running_migrations = self.running_migrations.clone();
         self.async_pool.spawn(async move {
-            let res = load_running_migrations(view, running_migrations).await;
+            let res = load_running_migrations(view).await;
             link.send_message(Msg::LoadingResult(LoadingResult::Migrations(res)));
         });
     }
@@ -728,7 +726,6 @@ impl Component for ViewComp {
                 ceph_clusters: SharedState::new(LoadResult::new()),
                 redraw_controller: RedrawController::new(),
             },
-            running_migrations: Default::default(),
             migrations_loading: false,
             _migration_timer: Interval::new(MIGRATION_REFRESH_INTERVAL_MS, {
                 let link = link.clone();
