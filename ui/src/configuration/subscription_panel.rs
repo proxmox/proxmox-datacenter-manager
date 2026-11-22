@@ -178,7 +178,7 @@ fn rows() -> Vec<KVGridRow> {
             match statistics {
                 Ok(stats) => {
                     let basic_or_higher_ratio = if stats.total_nodes > 0 {
-                        (stats.active_subscriptions - stats.community) as f64
+                        stats.active_subscriptions.saturating_sub(stats.community) as f64
                             / stats.total_nodes as f64
                     } else {
                         0.
