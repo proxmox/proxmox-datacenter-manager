@@ -22,12 +22,13 @@ use crate::api::nodes::vncwebsocket::required_integer_param;
 use crate::api::pve::get_remote;
 use crate::api::remotes::shell::TermTicketType;
 use crate::api::resources::refresh_cached_resources;
+use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
     LXC_UPDATE_DELETABLE, LXC_UPDATE_PROPERTIES, check_guest_delete_perms,
     check_guest_list_permissions, check_guest_permissions, check_tag_change_privs,
-    connect_to_remote, connect_to_remote_by_id, new_remote_upid, query_all_nodes,
-    validate_guest_config_update,
+    connect_to_remote, connect_to_remote_by_id, new_migration_upid, new_remote_upid,
+    query_all_nodes, validate_guest_config_update,
 };
 
 use super::find_node_for_vm;
@@ -694,6 +695,11 @@ pub async fn lxc_migrate(
         bail!("refusing migration to the same node");
     }
 
+    let migration_target = MigrationTarget {
+        remote: remote.clone(),
+        node: Some(target.clone()),
+    };
+
     let params = pve_api_types::MigrateLxc {
         bwlimit,
         online,
@@ -705,7 +711,7 @@ pub async fn lxc_migrate(
     };
     let upid = pve.migrate_lxc(&node, vmid, params).await?;
 
-    new_remote_upid(remote, upid).await
+    new_migration_upid(remote, upid, migration_target).await
 }
 
 #[api(
@@ -836,6 +842,7 @@ pub async fn lxc_remote_migrate(
 
     let target_node = super::select_migration_target_node(target, target_endpoint.as_deref())?;
     let target_endpoint = super::build_migration_endpoint(target, target_node)?;
+    let migration_target = super::remote_migration_target(target, target_node);
 
     log::info!("forwarding remote migration requested");
     let params = pve_api_types::RemoteMigrateLxc {
@@ -853,7 +860,7 @@ pub async fn lxc_remote_migrate(
     log::info!("migrating ct {vmid} of node {node:?}");
     let upid = source_conn.remote_migrate_lxc(&node, vmid, params).await?;
 
-    new_remote_upid(source, upid).await
+    new_migration_upid(source, upid, migration_target).await
 }
 
 fn encode_term_ticket_path(remote: &str, vmid: u32) -> String {

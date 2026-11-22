@@ -621,6 +621,7 @@ fn map_pve_task(task: pve_api_types::ListTasksResponse, remote: String) -> TaskC
         starttime: task.starttime,
         endtime: task.endtime,
         status: status,
+        migration_target: None,
     }
 }
 
@@ -633,6 +634,7 @@ fn map_pbs_task(task: pbs_api_types::TaskListItem, remote: String) -> TaskCacheI
         starttime: task.starttime,
         endtime: task.endtime,
         status: task.status,
+        migration_target: None,
     }
 }
 
@@ -713,6 +715,7 @@ mod tests {
             starttime: 1000,
             status: None,
             endtime: None,
+            migration_target: None,
         }
     }
 

@@ -8,7 +8,7 @@ use pve_api_types::PveUpid;
 pub mod refresh_task;
 pub mod task_cache;
 
-use task_cache::{GetTasks, TaskCache, TaskCacheItem};
+use task_cache::{GetTasks, MigrationTarget, TaskCache, TaskCacheItem};
 
 use crate::views;
 
@@ -213,13 +213,18 @@ pub async fn get_tasks(
 /// has finished.
 ///
 /// This function returns the [`RemoteUpid`] of the PVE task even if tracking it fails.
-pub async fn track_running_pve_task(remote: String, upid: PveUpid) -> Result<RemoteUpid, Error> {
+pub async fn track_running_pve_task(
+    remote: String,
+    upid: PveUpid,
+    migration_target: Option<MigrationTarget>,
+) -> Result<RemoteUpid, Error> {
     let remote_upid: RemoteUpid = (remote, upid.to_string()).try_into()?;
     let task = TaskCacheItem {
         upid: remote_upid.clone(),
         starttime: upid.starttime,
         status: None,
         endtime: None,
+        migration_target,
     };
 
     let result = tokio::task::spawn_blocking(move || get_cache().write()?.add_tracked_task(task))
@@ -252,6 +257,7 @@ pub async fn track_running_pbs_task(
             starttime: upid.starttime,
             status: None,
             endtime: None,
+            migration_target: None,
         };
         cache.add_tracked_task(task)?;
 

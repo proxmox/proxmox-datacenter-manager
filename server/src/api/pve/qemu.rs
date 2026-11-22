@@ -24,12 +24,13 @@ use crate::api::nodes::vncwebsocket::required_integer_param;
 use crate::api::pve::get_remote;
 use crate::api::remotes::shell::TermTicketType;
 use crate::api::resources::refresh_cached_resources;
+use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
     QEMU_UPDATE_DELETABLE, QEMU_UPDATE_PROPERTIES, check_guest_delete_perms,
     check_guest_list_permissions, check_guest_permissions, check_qemu_startup_change_privs,
     check_tag_change_privs, connect_to_remote, connect_to_remote_by_id, find_node_for_vm,
-    new_remote_upid, query_all_nodes, validate_guest_config_update,
+    new_migration_upid, new_remote_upid, query_all_nodes, validate_guest_config_update,
 };
 
 pub const ROUTER: Router = Router::new()
@@ -835,6 +836,11 @@ pub async fn qemu_migrate(
         bail!("refusing migration to the same node");
     }
 
+    let migration_target = MigrationTarget {
+        remote: remote.clone(),
+        node: Some(target.clone()),
+    };
+
     let params = pve_api_types::MigrateQemu {
         bwlimit,
         force,
@@ -849,7 +855,7 @@ pub async fn qemu_migrate(
     };
     let upid = pve.migrate_qemu(&node, vmid, params).await?;
 
-    new_remote_upid(remote, upid).await
+    new_migration_upid(remote, upid, migration_target).await
 }
 
 #[api(
@@ -1008,6 +1014,7 @@ pub async fn qemu_remote_migrate(
 
     let target_node = super::select_migration_target_node(target, target_endpoint.as_deref())?;
     let target_endpoint = super::build_migration_endpoint(target, target_node)?;
+    let migration_target = super::remote_migration_target(target, target_node);
 
     log::info!("forwarding remote migration requested");
     let params = pve_api_types::RemoteMigrateQemu {
@@ -1023,7 +1030,7 @@ pub async fn qemu_remote_migrate(
     log::info!("migrating vm {vmid} of node {node:?}");
     let upid = source_conn.remote_migrate_qemu(&node, vmid, params).await?;
 
-    new_remote_upid(source, upid).await
+    new_migration_upid(source, upid, migration_target).await
 }
 
 fn encode_term_ticket_path(remote: &str, vmid: u32) -> String {

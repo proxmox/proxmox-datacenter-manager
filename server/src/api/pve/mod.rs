@@ -38,6 +38,7 @@ use crate::connection::PveClient;
 use crate::connection::{self, probe_tls_connection};
 use crate::parallel_fetcher::DEFAULT_MAX_CONNECTIONS_PER_REMOTE;
 use crate::remote_tasks;
+use crate::remote_tasks::task_cache::MigrationTarget;
 use crate::remote_updates::get_available_updates_for_remote;
 
 mod bulk_action;
@@ -103,8 +104,16 @@ const OPTIONS_ROUTER: Router = Router::new().get(&API_METHOD_GET_OPTIONS);
 
 // converts a remote + PveUpid into a RemoteUpid and starts tracking it
 pub async fn new_remote_upid(remote: String, upid: PveUpid) -> Result<RemoteUpid, Error> {
-    let remote_upid = remote_tasks::track_running_pve_task(remote, upid).await?;
-    Ok(remote_upid)
+    remote_tasks::track_running_pve_task(remote, upid, None).await
+}
+
+/// Like [`new_remote_upid`], but also remember where the migration of the task goes.
+pub async fn new_migration_upid(
+    remote: String,
+    upid: PveUpid,
+    target: MigrationTarget,
+) -> Result<RemoteUpid, Error> {
+    remote_tasks::track_running_pve_task(remote, upid, Some(target)).await
 }
 
 pub(crate) fn get_remote<'a>(
@@ -356,6 +365,21 @@ fn select_migration_target_node<'a>(
                 .or_else(|| remote.nodes.first().map(|ps| &**ps))
                 .ok_or_else(|| format_err!("no nodes configured for target cluster"))
         }
+    }
+}
+
+/// Return where a migration to the given node of another remote goes.
+///
+/// The configured node only has an address, its name is known once the remote node mapping found
+/// it.
+fn remote_migration_target(remote: &Remote, node: &NodeUrl) -> MigrationTarget {
+    let cache = crate::remote_cache::RemoteMappingCache::get();
+    MigrationTarget {
+        remote: remote.id.clone(),
+        node: cache
+            .info_by_hostname(&remote.id, &node.hostname)
+            .and_then(|info| info.node_name())
+            .map(str::to_string),
     }
 }
 

@@ -34,6 +34,15 @@ const WAL_FILENAME: &str = "journal";
 /// File name extension for zstd compressed archive files
 const ZSTD_EXTENSION_WITH_DOT: &str = ".zst";
 
+/// The destination recorded when PDM started a migration.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct MigrationTarget {
+    /// The remote the guest is migrated to.
+    pub remote: String,
+    /// The node the guest is migrated to, if already known.
+    pub node: Option<String>,
+}
+
 /// Item which can be put into the task cache.
 #[derive(Clone, Debug, Serialize, Deserialize, Hash, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -51,6 +60,9 @@ pub struct TaskCacheItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     /// The task's endtime (seconds since the UNIX epoch).
     pub endtime: Option<i64>,
+    /// The destination of an active migration started by PDM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration_target: Option<MigrationTarget>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -438,10 +450,14 @@ impl<'a> WritableTaskCache<'a> {
 
         let mut new_finished_tasks = Vec::new();
 
-        for task in new_tasks {
+        for mut task in new_tasks {
             if task.endtime.is_none() {
+                if let Some(previous) = active_tasks.remove(&task.upid) {
+                    task.migration_target = task.migration_target.or(previous.migration_target);
+                }
                 active_tasks.insert(task.upid.clone(), task);
             } else {
+                task.migration_target = None;
                 new_finished_tasks.push(task);
             }
         }
@@ -753,6 +769,7 @@ impl<'a> WritableTaskCache<'a> {
             .context("failed to create active task iterator")?
             .collect();
 
+        tasks.retain(|previous| previous.upid != task.upid);
         tasks.push(task.clone());
         tasks.sort_by(compare_tasks_reverse);
 
@@ -1709,6 +1726,7 @@ mod tests {
             starttime,
             status,
             endtime,
+            migration_target: None,
         }
     }
 
@@ -1951,6 +1969,36 @@ mod tests {
         assert_eq!(cache.get_tasks(GetTasks::Archived)?.count(), 2);
         assert_eq!(cache.read_state().tracked_tasks().count(), 0);
 
+        Ok(())
+    }
+
+    #[test]
+    fn migration_target_survives_an_active_update_but_is_not_archived() -> Result<(), Error> {
+        let (_tmp_dir, cache) = make_cache()?;
+        let mut migration = task(1000, None);
+        migration.upid =
+            "pve-remote!UPID:pve:00039E4D:002638B8:000003E8:qmigrate:100:root@pam:".parse()?;
+        let target = MigrationTarget {
+            remote: "target-remote".into(),
+            node: Some("pve2".into()),
+        };
+        cache.write()?.add_tracked_task(TaskCacheItem {
+            migration_target: Some(target.clone()),
+            ..migration.clone()
+        })?;
+
+        let cache = cache.write()?;
+        add_tasks(&cache, vec![migration.clone()])?;
+        let active: Vec<_> = cache.get_tasks(GetTasks::Active)?.collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].migration_target.as_ref(), Some(&target));
+
+        migration.endtime = Some(1010);
+        add_tasks(&cache, vec![migration])?;
+        assert_eq!(cache.get_tasks(GetTasks::Active)?.count(), 0);
+        let archived: Vec<_> = cache.get_tasks(GetTasks::Archived)?.collect();
+        assert_eq!(archived.len(), 1);
+        assert!(archived[0].migration_target.is_none());
         Ok(())
     }
 
