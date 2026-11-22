@@ -18,7 +18,15 @@ pub fn start_task() -> Result<(), Error> {
     proxmox_sys::fs::create_path(REMOTE_TASKS_DIR, None, Some(dir_options))?;
 
     tokio::spawn(async move {
-        let task_scheduler = std::pin::pin!(remote_task_fetching_task());
+        let task_scheduler = std::pin::pin!(async {
+            if let Err(err) = refresh_task::init_cache().await {
+                log::error!("could not initialize task cache: {err:#}");
+            }
+            tokio::join!(
+                remote_task_fetching_task(),
+                refresh_task::discover_migrations()
+            );
+        });
         let abort_future = std::pin::pin!(proxmox_daemon::shutdown_future());
         futures::future::select(task_scheduler, abort_future).await;
     });
@@ -27,8 +35,7 @@ pub fn start_task() -> Result<(), Error> {
 }
 
 /// Task which handles fetching remote tasks and task archive rotation.
-/// This function never returns.
-async fn remote_task_fetching_task() -> ! {
+async fn remote_task_fetching_task() {
     let mut task_state = refresh_task::TaskState::default();
 
     let mut interval = tokio::time::interval(POLL_INTERVAL);
@@ -37,10 +44,6 @@ async fn remote_task_fetching_task() -> ! {
     // We don't really care about catching up to missed tick, we just want
     // a steady tick rate.
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-    if let Err(err) = refresh_task::init_cache().await {
-        log::error!("error when initialized task cache: {err:#}");
-    }
 
     loop {
         interval.tick().await;

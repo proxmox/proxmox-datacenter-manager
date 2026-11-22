@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Error;
+use futures::{StreamExt, stream::FuturesUnordered};
+use pve_api_types::ClusterTask;
 use tokio::{sync::Semaphore, task::JoinSet};
 
 use pdm_api_types::remotes::{Remote, RemoteType};
@@ -20,6 +22,8 @@ use crate::remote_tasks::{
 };
 use crate::{api, context};
 
+use super::migrations::MIGRATION_WORKERS;
+
 /// Interval in seconds at which to fetch the newest tasks from remotes (if there is no tracked
 /// task for this remote).
 const TASK_FETCH_INTERVAL: Duration = Duration::from_secs(600);
@@ -27,10 +31,9 @@ const TASK_FETCH_INTERVAL: Duration = Duration::from_secs(600);
 /// Interval in seconds at which we poll active tasks. This only really affects 'foreign' (as in,
 /// not started by PDM) tasks. Tasks which were started by PDM are always 'tracked' and therefore
 /// polled at the interval set in [`POLL_INTERVAL`].
-// NOTE: Since we at the moment never query active tasks from remotes, this is merely a safeguard
-// to clear stuck active tasks from a previous bug. If we at some point query active tasks, we
-// might lower this interval.
 const POLL_ACTIVE_INTERVAL: Duration = Duration::from_secs(30);
+
+const MIGRATION_DISCOVERY_INTERVAL: Duration = Duration::from_secs(20);
 
 /// Interval at which to check for task cache rotation.
 const CHECK_ROTATE_INTERVAL: Duration = Duration::from_secs(3600);
@@ -255,6 +258,105 @@ pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> 
         update_task_cache(all_tasks, update_state_for_remote, remotes, poll_results).await?;
     }
 
+    Ok(())
+}
+
+/// Discover migrations independently of tracked-task polling and regular archive collection.
+pub async fn discover_migrations() {
+    let mut interval = tokio::time::interval(MIGRATION_DISCOVERY_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut jobs = FuturesUnordered::new();
+    let mut remotes = HashMap::<String, (Remote, Option<HashSet<String>>)>::new();
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                let config = tokio::task::spawn_blocking(pdm_config::remotes::config).await;
+                let config = config.map_err(Error::from).and_then(|result| result);
+                let (config, _) = match config {
+                    Ok(config) => config,
+                    Err(err) => {
+                        log::error!("could not load remotes for migration discovery: {err:#}");
+                        continue;
+                    }
+                };
+                let polled = |remote: &Remote| remote.ty == RemoteType::Pve && !remote.is_disabled();
+                remotes.retain(|id, (_, seen)| seen.is_none() || config.get(id).is_some_and(polled));
+                for (_, remote) in config.iter().filter(|(_, remote)| polled(remote)) {
+                    let (previous, seen) = remotes.entry(remote.id.clone())
+                        .or_insert_with(|| (remote.clone(), Some(HashSet::new())));
+                    // An in-flight refresh owns its last accepted snapshot until publication ends.
+                    let Some(mut seen) = seen.take() else { continue };
+                    if previous != remote {
+                        *previous = remote.clone();
+                        seen.clear();
+                    }
+                    jobs.push(discover_remote_migrations(remote.clone(), seen));
+                }
+            }
+            Some((id, seen)) = jobs.next(), if !jobs.is_empty() => {
+                let (_, previous) = remotes.get_mut(&id).unwrap();
+                *previous = Some(seen);
+            }
+        }
+    }
+}
+
+async fn discover_remote_migrations(
+    remote: Remote,
+    mut seen: HashSet<String>,
+) -> (String, HashSet<String>) {
+    let result = async {
+        // MultiClient bounds each endpoint attempt and can fail over before the next refresh.
+        let tasks = connection::make_pve_client(&remote)?
+            .cluster_tasks()
+            .await?;
+        accept_migrations(&remote.id, &mut seen, tasks, async |tasks| {
+            update_task_cache(
+                tasks,
+                Default::default(),
+                vec![remote.clone()],
+                HashMap::new(),
+            )
+            .await
+        })
+        .await
+    }
+    .await;
+    if let Err(err) = result {
+        log::debug!("could not discover migrations on '{}': {err:#}", remote.id);
+    }
+    (remote.id, seen)
+}
+
+async fn accept_migrations(
+    remote: &str,
+    seen: &mut HashSet<String>,
+    tasks: Vec<ClusterTask>,
+    publish: impl AsyncFnOnce(Vec<TaskCacheItem>) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let mut running = HashSet::new();
+    let mut new_tasks = Vec::new();
+    for task in tasks {
+        if task.endtime.is_some()
+            || !MIGRATION_WORKERS
+                .iter()
+                .any(|(worker, _)| *worker == task.ty)
+        {
+            continue;
+        }
+        if running.insert(task.upid.clone()) && !seen.contains(&task.upid) {
+            new_tasks.push(TaskCacheItem {
+                upid: RemoteUpid::new(remote.to_string(), RemoteType::Pve, task.upid),
+                starttime: task.starttime,
+                status: None,
+                endtime: None,
+                migration_target: None,
+            });
+        }
+    }
+    if new_tasks.is_empty() || publish(new_tasks).await? {
+        *seen = running;
+    }
     Ok(())
 }
 
@@ -638,13 +740,13 @@ fn map_pbs_task(task: pbs_api_types::TaskListItem, remote: String) -> TaskCacheI
     }
 }
 
-/// Update task cache with results from tracked task polling & regular task fetching.
+/// Update the cache and report whether any fetched tasks were accepted.
 async fn update_task_cache(
     mut new_tasks: Vec<TaskCacheItem>,
     mut update_state_for_remote: NodeFetchSuccessMap,
     fetched_remotes: Vec<Remote>,
     poll_results: HashMap<RemoteUpid, PollResult>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     tokio::task::spawn_blocking(move || {
         let drop_tracked = poll_results
             .into_iter()
@@ -669,9 +771,9 @@ async fn update_task_cache(
             &mut update_state_for_remote,
         );
 
+        let accepted = !new_tasks.is_empty();
         cache.update(new_tasks, &update_state_for_remote, drop_tracked)?;
-
-        Ok(())
+        Ok(accepted)
     })
     .await?
 }
@@ -758,6 +860,69 @@ mod tests {
             assert_eq!(active, ["other"]);
         }
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cluster_task_snapshot_is_acknowledged_only_after_publication() -> Result<(), Error> {
+        let running = "UPID:pve:00039E4D:002638B8:000003E8:qmigrate:100:root@pam:";
+        let snapshot = || {
+            [
+                (running, "qmigrate", None),
+                (
+                    "UPID:pve:00039E4E:002638B8:000003E8:vzmigrate:101:root@pam:",
+                    "vzmigrate",
+                    Some(1010),
+                ),
+                (
+                    "UPID:pve:00039E4F:002638B8:000003E8:vzdump::root@pam:",
+                    "vzdump",
+                    None,
+                ),
+            ]
+            .into_iter()
+            .map(|(upid, ty, endtime)| ClusterTask {
+                upid: upid.into(),
+                ty: ty.into(),
+                endtime,
+                node: "pve".into(),
+                id: "100".into(),
+                starttime: 1000,
+                pid: None,
+                status: None,
+                tokenid: None,
+                user: "root@pam".into(),
+            })
+            .collect()
+        };
+        let mut seen = HashSet::new();
+        let validate = |tasks: Vec<TaskCacheItem>| {
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].upid.upid(), running);
+        };
+        let failed = accept_migrations("remote", &mut seen, snapshot(), async |tasks| {
+            validate(tasks);
+            Err(anyhow::format_err!("cache write failed"))
+        })
+        .await;
+        assert!(failed.is_err());
+        assert!(seen.is_empty());
+        accept_migrations("remote", &mut seen, snapshot(), async |tasks| {
+            validate(tasks);
+            Ok(false)
+        })
+        .await?;
+        assert!(seen.is_empty());
+        accept_migrations("remote", &mut seen, snapshot(), async |tasks| {
+            validate(tasks);
+            Ok(true)
+        })
+        .await?;
+        assert_eq!(seen, HashSet::from([running.to_string()]));
+        accept_migrations("remote", &mut seen, snapshot(), async |_| {
+            panic!("an acknowledged snapshot should not publish again")
+        })
+        .await?;
         Ok(())
     }
 
