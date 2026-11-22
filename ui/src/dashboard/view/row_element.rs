@@ -59,11 +59,11 @@ impl Component for RowElementComp {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         let props = ctx.props();
-        let flex = props.item.flex.unwrap_or(1.0) as u32;
+        let flex = (props.item.flex.unwrap_or(1.0) as u32).max(1);
         match msg {
             Msg::FlexReduce => {
                 if let Some(on_flex_change) = &props.on_flex_change {
-                    on_flex_change.emit(flex.saturating_sub(1))
+                    on_flex_change.emit(flex.saturating_sub(1).max(1))
                 }
             }
             Msg::FlexIncrease => {
@@ -79,6 +79,7 @@ impl Component for RowElementComp {
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
         let widget = props.widget_renderer.apply(&props.item);
+        let flex = (props.item.flex.unwrap_or(1.0) as u32).max(1);
 
         let edit_overlay = Card::new()
             .padding(2)
@@ -88,9 +89,10 @@ impl Component for RowElementComp {
             .with_child(tr!("Flex"))
             .with_child(
                 ActionIcon::new("fa fa-minus")
+                    .disabled(flex <= 1)
                     .on_activate(ctx.link().callback(|_| Msg::FlexReduce)),
             )
-            .with_child(props.item.flex.unwrap_or(1.0) as u32)
+            .with_child(flex)
             .with_child(
                 ActionIcon::new("fa fa-plus")
                     .on_activate(ctx.link().callback(|_| Msg::FlexIncrease)),

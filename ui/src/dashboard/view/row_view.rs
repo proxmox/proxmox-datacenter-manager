@@ -230,7 +230,7 @@ impl Component for RowViewComp {
                 }
             },
             Msg::EditFlex(coords, flex) => {
-                self.current_layout[coords.row][coords.item].1.flex = Some(flex as f32);
+                self.current_layout[coords.row][coords.item].1.flex = Some(flex.max(1) as f32);
             }
             Msg::AddWidget(coords, widget_type) => {
                 let position = new_widget_position(&self.current_layout, coords.row);
@@ -381,8 +381,8 @@ impl Component for RowViewComp {
             let gaps_ratio = 1.0; //items.len().saturating_sub(1) as f32 / items.len() as f32;
 
             for (item_idx, (coords, item)) in items.iter().enumerate() {
-                let flex = item.flex.unwrap_or(1.0);
-                let flex_ratio = 95.0 * (flex.max(1.0)) / flex_sum;
+                let flex = 1.0f32.max(item.flex.unwrap_or(1.0));
+                let flex_ratio = 95.0 * flex / flex_sum;
                 // we have to subtract the gaps too
                 let flex_style = format!(
                     "{} {} calc({}% - calc({} * var(--pwt-spacer-4)))",
