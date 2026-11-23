@@ -1,3 +1,47 @@
+proxmox-datacenter-manager (1.1.11) trixie; urgency=medium
+
+  * api: nodes: add access log endpoints, which let admins see who accessed
+    the API, from where, and which requests failed, without needing a shell:
+    - list the requests of the API access log newest first, including its
+      rotated copies, page by page with a cursor, or follow new ones.
+    - count the requests and errors of a time range per client, user, path
+      group and status.
+    - filter the requests by user, client, method, path and status. The user
+      filter matches parts of user and API token IDs, ignoring case, unless
+      an exact match is requested.
+    - reading requires System.Audit on /system/log, like the syslog. Query
+      values are redacted for all but root@pam, as clients can pass
+      passwords in them.
+
+  * api: apt: add endpoints for the APT history of the host, listing the past
+    APT transactions with when and how they were invoked, what they changed
+    and whether they failed, got interrupted or are still running, with
+    their terminal output. This helps to find the update that could have
+    caused a regression. Reading the terminal output requires auditing the
+    system log, like the syslog. Requests beyond four that read the APT logs
+    at the same time get refused, as each can take up to 128 MiB of memory.
+
+  * api: apt: add endpoints for the changelog of an installed package and for
+    the changelogs of all package changes of a transaction, from the
+    changelogs that the installed packages ship, so no network access is
+    needed.
+
+  * api: apt: add an endpoint for the changelogs of all pending updates,
+    grouped by source package and limited to the new versions. Like the
+    single package changelog it requires System.Modify, as the changelogs get
+    downloaded from the package repositories. The daily update job prefetches
+    them if the view got used in the last 30 days. Packages of repositories
+    without a changelog location, like most of those of third parties, show
+    that the repository provides no changelog.
+
+  * remote updates: forward the changelogs of all pending updates and the APT
+    history of remote Proxmox VE and Proxmox Backup Server nodes, including
+    the terminal output and changelogs of each transaction, requiring audit
+    access to the node. Remotes running a version without these endpoints get
+    an explanation instead of an error about a missing path.
+
+ -- Proxmox Support Team <support@proxmox.com>  Mon, 23 Nov 2026 03:47:40 +0100
+
 proxmox-datacenter-manager (1.1.10) trixie; urgency=medium
 
   * auth: LDAP, AD: reject empty passwords. Directory servers allowing
