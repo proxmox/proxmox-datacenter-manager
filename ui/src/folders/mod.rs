@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::RemoteListCacheEntry;
 
 mod inventory;
+mod summary;
 pub(crate) use inventory::{FolderInventory, FolderUnavailable};
 
 const ROUTE_PREFIX: &str = "folder:";
@@ -116,6 +117,10 @@ impl CatalogFolder {
         folder_parent(self.path())
     }
 
+    pub fn comment(&self) -> Option<&str> {
+        self.entry.folder.comment.as_deref()
+    }
+
     /// Whether the caller may read the folder: access administrators and auditors of the folder
     /// get it in full, everyone else only as an ancestor of a folder they may read.
     pub fn openable(&self) -> bool {
@@ -142,12 +147,20 @@ impl CatalogFolder {
         format!("#/{}", self.route())
     }
 
+    pub fn acl_path(&self) -> String {
+        format!("/folder/{}", self.path())
+    }
+
     pub fn pve_remotes(&self) -> usize {
         self.pve
     }
 
     pub fn pbs_remotes(&self) -> usize {
         self.pbs
+    }
+
+    pub fn remote_count(&self) -> usize {
+        self.pve + self.pbs
     }
 }
 

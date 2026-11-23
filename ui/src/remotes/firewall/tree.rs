@@ -161,6 +161,8 @@ pub struct FirewallTreeComponent {
     load_state: LoadState,
     selected_entry: Option<TreeEntry>,
     tree_collapsed: bool,
+    /// The folder page that shows the tree, which limits it to the folder's subtree.
+    folder: Option<String>,
 }
 
 pwt::impl_deref_mut_property!(FirewallTreeComponent, state, LoadableComponentState<()>);
@@ -299,18 +301,22 @@ impl FirewallTreeComponent {
             );
 
         let scope_toolbar = Toolbar::new()
-            .with_child(create_remote_combobox(
-                ctx,
-                &self.available_remotes,
-                self.options_loading,
-                &self.scope,
-            ))
-            .with_child(create_node_combobox(
-                ctx,
-                &self.available_nodes,
-                self.options_loading,
-                &self.scope,
-            ))
+            .with_optional_child(self.folder.is_none().then(|| {
+                create_remote_combobox(
+                    ctx,
+                    &self.available_remotes,
+                    self.options_loading,
+                    &self.scope,
+                )
+            }))
+            .with_optional_child(self.folder.is_none().then(|| {
+                create_node_combobox(
+                    ctx,
+                    &self.available_nodes,
+                    self.options_loading,
+                    &self.scope,
+                )
+            }))
             .with_flex_spacer()
             .with_child(
                 Button::refresh(self.loading()).onclick(ctx.link().callback(|_| Msg::Reload)),
@@ -491,6 +497,7 @@ impl LoadableComponent for FirewallTreeComponent {
             load_state: LoadState::default(),
             selected_entry: None,
             tree_collapsed: false,
+            folder: crate::folders::FolderScope::of(link),
         }
     }
 
@@ -500,7 +507,8 @@ impl LoadableComponent for FirewallTreeComponent {
     ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>>>> {
         let link = ctx.link().clone();
         let scope = self.scope.clone();
-        let need_remotes = self.available_remotes.is_empty();
+        let folder = self.folder.clone();
+        let need_remotes = folder.is_none() && self.available_remotes.is_empty();
         let generation = self.load_state.data_generation;
 
         Box::pin(async move {
@@ -515,7 +523,7 @@ impl LoadableComponent for FirewallTreeComponent {
                 }
             }
 
-            match load_firewall_status(&scope).await {
+            match load_firewall_status(&scope, folder.as_deref()).await {
                 Ok(data) => {
                     link.send_message(Msg::DataLoaded { generation, data });
                 }
@@ -544,6 +552,11 @@ impl LoadableComponent for FirewallTreeComponent {
                 self.store.write().set_view_root(false);
                 self.store.write().update_root_tree(tree);
                 self.load_state.finish_load();
+                true
+            }
+            Msg::RemoteListChanged(_) if self.folder.is_some() => {
+                self.clear_selection();
+                ctx.link().send_reload();
                 true
             }
             Msg::RemoteListChanged(remotes) => {
@@ -746,10 +759,11 @@ fn create_node_combobox(
 
 async fn load_firewall_status(
     scope: &Scope,
+    folder: Option<&str>,
 ) -> Result<Vec<pdm_api_types::firewall::RemoteFirewallStatus>, FirewallError> {
     match scope {
         Scope::All => crate::pdm_client()
-            .pve_get_firewall_status(None)
+            .pve_get_firewall_status(folder)
             .await
             .map_err(|e| FirewallError::StatusLoadFailed {
                 scope: scope.clone(),

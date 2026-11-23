@@ -149,7 +149,9 @@ fn create_list_tile(
     ))
 }
 
-fn create_pbs_datastores_status_search_term(search_term: Option<(&str, &str)>) -> Search {
+pub(crate) fn create_pbs_datastores_status_search_term(
+    search_term: Option<(&str, &str)>,
+) -> Search {
     let resource_type: ResourceType = ResourceType::PbsDatastore;
     let mut terms = vec![SearchTerm::new(resource_type.as_str()).category(Some("type"))];
     if let Some((search_term, category)) = search_term {

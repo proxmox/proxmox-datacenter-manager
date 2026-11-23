@@ -274,6 +274,7 @@ impl Component for DatacenterManagerApp {
                     "AccessControlState",
                     "ServerAdministrationState",
                     "RemotesPanelState",
+                    "FolderPanelState",
                     "CertificatesState",
                     "EvpnPanelState",
                 ] {

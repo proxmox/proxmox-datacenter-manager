@@ -25,6 +25,149 @@
     }
 }
 
+// A link that reads as part of the text around it, as in grids, titles and summaries. The toolkit
+// gives links, also visited ones, its secondary color, and underlines them on hover and focus.
+.pdm-text-link {
+    &, &:visited { color: inherit; }
+}
+
+// The folder page top: one panel with the path as title and the health of the subtree below,
+// built like the remote page.
+.pdm-folder-panel {
+    container-type: inline-size;
+    // the same height with and without the Edit button
+    > .pwt-panel-header {
+        box-sizing: border-box;
+        min-height: 56px;
+    }
+}
+
+.pdm-folder-title {
+    min-width: 0;
+    > .fa {
+        flex: none;
+        align-self: center;
+        font-size: 24px;
+    }
+    .pdm-folder-comment {
+        margin-inline-start: var(--pwt-spacer-2);
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--pwt-color);
+        opacity: .7;
+    }
+}
+
+// The ancestors give way before the folder itself, down to an ellipsis. As grid tracks, unlike
+// flex items, they also keep the containers of the path from shrinking any further.
+.pdm-folder-path {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    align-items: baseline;
+    white-space: nowrap;
+    &:has(> .pdm-folder-ancestors) {
+        grid-template-columns: minmax(1.5em, max-content);
+    }
+    .pdm-folder-ancestors {
+        // the trailing space of the last separator collapses at the end of the box
+        padding-inline-end: .3em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        opacity: .7;
+    }
+}
+
+.pdm-folder-status {
+    min-width: 0;
+    max-width: 40rem;
+    margin-inline-end: var(--pwt-spacer-2);
+}
+
+// The sections share the width of the panel, separated by hairlines. The page sets
+// --pdm-sections.
+.pdm-folder-summary {
+    display: grid;
+    grid-template-columns: repeat(var(--pdm-sections), minmax(0, 1fr));
+    column-gap: 2rem;
+    row-gap: var(--pwt-spacer-4);
+    align-items: start;
+    padding: var(--pwt-spacer-2) var(--pwt-spacer-4) var(--pwt-spacer-4);
+}
+
+// The same height while loading, with data and after a failure: a heading and four rows.
+.pdm-folder-section {
+    position: relative;
+    min-width: 0;
+    min-height: calc(24px + var(--pwt-spacer-2) + 4 * 32px);
+    > :first-child {
+        line-height: 24px;
+        margin-bottom: var(--pwt-spacer-2);
+    }
+    + .pdm-folder-section::before {
+        content: "";
+        position: absolute;
+        inset-block: 0;
+        // the middle of the column gap
+        inset-inline-start: -1rem;
+        border-inline-start: 1px solid var(--pwt-color-border);
+    }
+}
+
+// Below this width, the five sections of a folder with both products would leave their labels
+// no room.
+@container (width < 960px) {
+    .pdm-folder-summary {
+        grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr));
+    }
+    // sections that wrap would start a line with a divider
+    .pdm-folder-section + .pdm-folder-section::before { content: none; }
+}
+
+.pdm-folder-count { opacity: .7; }
+
+// Every row takes 32px, the line of text the upper 24px, so that rows line up across sections.
+.pdm-folder-row {
+    height: 32px;
+    padding-bottom: var(--pwt-spacer-2);
+    box-sizing: border-box;
+    // The label only takes the room the value leaves, so that a narrow section truncates the
+    // label first and the value only once the label is gone.
+    .pdm-folder-label { flex: 1 1 0; }
+    .pdm-folder-value {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+    }
+}
+
+// The end of a row, for its search or state.
+.pdm-folder-slot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    // the toolkit's icon button keeps its size, but takes the space of the slot
+    > .pwt-action-icon { margin: -2px; }
+}
+
+.pdm-folder-zero { opacity: .7; }
+
+// The meter below the line of text, in the space the other rows leave below theirs.
+.pdm-folder-meter {
+    height: 32px;
+    > .pdm-folder-row {
+        height: 24px;
+        padding-bottom: 0;
+    }
+}
+
 .pdm-guest-config {
     container-type: size;
 

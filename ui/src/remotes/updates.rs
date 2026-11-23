@@ -232,6 +232,8 @@ struct UpdateTreeComponent {
     selection: Selection,
     selected_key: Option<Key>,
     refreshing: bool,
+    /// The folder page that shows the tree, which limits it to the folder's subtree.
+    folder: Option<String>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
     _remote_list_handle: Option<ContextHandle<crate::RemoteList>>,
@@ -444,6 +446,7 @@ impl LoadableComponent for UpdateTreeComponent {
             selection,
             selected_key: None,
             refreshing: false,
+            folder: crate::folders::FolderScope::of(link),
             acl_context,
             _acl_context_handle,
             _remote_list_handle,
@@ -456,11 +459,10 @@ impl LoadableComponent for UpdateTreeComponent {
     ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>>>> {
         let link = ctx.link().clone();
 
+        let folder = self.folder.clone();
         Box::pin(async move {
-            let client = pdm_client();
-
-            let updates = client
-                .remote_update_summary(None, None)
+            let updates = pdm_client()
+                .remote_update_summary(None, folder.as_deref())
                 .await
                 .map_err(crate::shown_error)?;
             link.send_message(Self::Message::LoadFinished(updates));
@@ -589,17 +591,19 @@ impl UpdateTreeComponent {
             .with_child(tr!("Remote System Updates"))
             .into();
 
-        Panel::new()
-            // with the navigation, both panels fit into a window of 1280 px
-            .min_width(400)
-            .title(title)
-            .with_tool(Tooltip::new(refresh_all_button).tip(if may_refresh {
+        let mut panel = Panel::new().title(title);
+        if self.folder.is_none() {
+            panel.add_tool(Tooltip::new(refresh_all_button).tip(if may_refresh {
                 tr!(
                     "Refresh the status of the repository and pending updates for all remotes you may modify"
                 )
             } else {
                 tr!("Requires the {0} privilege on a remote", "Resource.Modify")
-            }))
+            }));
+        }
+        panel
+            // with the navigation, both panels fit into a window of 1280 px
+            .min_width(400)
             .style("flex", "1 1 0")
             .class(FlexFit)
             .border(true)

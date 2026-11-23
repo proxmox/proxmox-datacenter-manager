@@ -299,6 +299,8 @@ pub struct GuestPanelComp {
     has_migratable_remote: bool,
     /// Remotes that could not be queried, surfaced as a non-blocking banner.
     failed_remotes: Vec<String>,
+    /// The folder page that shows the list, which limits it to the folder's subtree.
+    folder: Option<String>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
 }
@@ -379,6 +381,7 @@ impl LoadableComponent for GuestPanelComp {
             remote_count: 0,
             has_migratable_remote: false,
             failed_remotes: Vec::new(),
+            folder: crate::folders::FolderScope::of(ctx.link()),
             acl_context,
             _acl_context_handle,
         }
@@ -795,6 +798,7 @@ impl LoadableComponent for GuestPanelComp {
         ctx: &LoadableComponentContext<Self>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
         let link = ctx.link().clone();
+        let folder = self.folder.clone();
         Box::pin(async move {
             // Fetch all resources and filter to guests client-side (below). We
             // deliberately avoid a `search` filter like "type:qemu type:lxc": the
@@ -805,7 +809,7 @@ impl LoadableComponent for GuestPanelComp {
             // search is left empty, so failed remotes are still returned).
             // `None` lets the server apply its default cache max-age.
             let remotes = crate::pdm_client()
-                .resources(None, None, None)
+                .resources(None, None, folder.as_deref())
                 .await
                 .map_err(crate::shown_error)?;
             link.send_message(Msg::LoadFinished(remotes));

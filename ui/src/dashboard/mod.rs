@@ -24,6 +24,7 @@ pub use gauge_panel::create_gauge_panel;
 
 mod guest_panel;
 pub use guest_panel::create_guest_panel;
+pub(crate) use guest_panel::create_guest_search_term;
 
 mod map;
 pub use map::create_map_panel;
@@ -44,6 +45,7 @@ mod filtered_tasks;
 
 mod pbs_datastores_panel;
 pub use pbs_datastores_panel::create_pbs_datastores_panel;
+pub(crate) use pbs_datastores_panel::create_pbs_datastores_status_search_term;
 
 mod tasks;
 pub use tasks::create_task_summary_panel;

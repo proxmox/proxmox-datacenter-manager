@@ -156,7 +156,7 @@ fn create_list_tile(
     ))
 }
 
-fn create_guest_search_term(
+pub(crate) fn create_guest_search_term(
     guest_type: Option<GuestType>,
     status: Option<&'static str>,
     template: Option<bool>,

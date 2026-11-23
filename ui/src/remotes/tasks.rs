@@ -64,6 +64,8 @@ pub struct PbsRemoteTaskList {
     upid: Option<(String, Option<i64>)>,
     visible: bool,
     reload_generation: u64,
+    /// The folder page that shows the list, which limits it to the folder's subtree.
+    folder: Option<String>,
     acl: AclContext,
     _acl_handle: ContextHandle<AclContext>,
     _remote_list_handle: Option<ContextHandle<RemoteList>>,
@@ -191,6 +193,7 @@ impl Component for PbsRemoteTaskList {
             // Tasks already loads on mount.
             visible: true,
             reload_generation: 0,
+            folder: crate::folders::FolderScope::of(link),
             acl,
             _acl_handle,
             _remote_list_handle,
@@ -251,7 +254,7 @@ impl Component for PbsRemoteTaskList {
                 let remote = percent_encode_component(remote);
                 Some(format!("/remotes/tasks/refresh?remotes={remote}").into())
             }
-            None if crate::may_refresh_remotes(ctx.link(), &self.acl) => {
+            None if self.folder.is_none() && crate::may_refresh_remotes(ctx.link(), &self.acl) => {
                 Some("/remotes/tasks/refresh".into())
             }
             _ => None,
@@ -263,6 +266,9 @@ impl Component for PbsRemoteTaskList {
         }
         if let Some((key, value)) = &props.fixed_filter {
             fixed_filters.push((key.clone(), value.clone()));
+        }
+        if let Some(folder) = &self.folder {
+            fixed_filters.push(("folder".to_string(), folder.clone()));
         }
 
         let mut task_list = Tasks::new()
@@ -278,7 +284,7 @@ impl Component for PbsRemoteTaskList {
             .columns(self.columns.clone())
             .fixed_filters(fixed_filters);
 
-        if props.remote.is_none() {
+        if props.remote.is_none() && self.folder.is_none() {
             task_list = task_list.extra_filter(
                 tr!("Remote"),
                 RemoteSelector::new().name("remote").placeholder(tr!("All")),
