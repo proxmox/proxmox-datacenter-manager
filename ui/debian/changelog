@@ -1,3 +1,47 @@
+proxmox-datacenter-manager-ui (1.1.6) trixie; urgency=medium
+
+  * auto-installer: show the assistant command line in a multi-line text
+    area, hidden until revealed with a button next to it, instead of a
+    single-line password field.
+
+  * fix rendering text marked as bold, which the font settings of the
+    shared style sheet kept at regular weight everywhere.
+
+  * guests: wrap long values in the read-only hardware view of virtual
+    machines, like the options of a disk, instead of cutting them off.
+
+  * remotes: updates: load the subscription status of a node together with
+    its repositories. Switching between nodes judged the repositories of one
+    node by the subscription of another, and a changed subscription only
+    showed after reopening the view.
+
+  * administration: add an access log tab next to the system log and tasks,
+    showing the requests of the API access log newest first, with a live
+    mode, time range, search, filters and statistics per client, user, path
+    group, status and user agent.
+
+  * administration: add an update history panel next to the updates and
+    repositories, listing the past APT transactions of the host with when
+    and how they were invoked, what they changed and whether they failed,
+    got interrupted or are still running, with their terminal output and the
+    changelogs of the changed packages. While a transaction runs, the panel
+    checks it every five seconds. This helps to find the update that could
+    have caused a regression.
+
+  * updates: add a view of the changelogs of all pending updates at once,
+    grouped by source package and limited to the new versions, for the host
+    and for remote Proxmox VE and Proxmox Backup Server nodes.
+
+  * remotes: show the update history of remote Proxmox VE nodes and Proxmox
+    Backup Server remotes in a tab next to their updates. The update
+    overview of all remotes gets the same tab for the selected node, to see
+    what an upgrade changed without leaving the overview.
+
+  * remotes: firewall: no longer label the nftables-based firewall of
+    Proxmox VE as a technology preview, as it is not experimental anymore.
+
+ -- Proxmox Support Team <support@proxmox.com>  Mon, 23 Nov 2026 03:49:59 +0100
+
 proxmox-datacenter-manager-ui (1.1.5) trixie; urgency=medium
 
   * Proxmox VE: show the HA maintenance mode of nodes with a badge next to
