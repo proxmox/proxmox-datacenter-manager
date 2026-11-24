@@ -594,6 +594,7 @@ pub async fn lxc_migrate(
         target,
         target_storage,
         timeout,
+        skip_config_check: None,
     };
     let upid = pve.migrate_lxc(&node, vmid, params).await?;
 
@@ -738,6 +739,7 @@ pub async fn lxc_remote_migrate(
         bwlimit: bwlimit.map(|limit| limit as f64),
         restart,
         timeout,
+        allow_new_uid: None,
     };
     log::info!("migrating vm {vmid} of node {node:?}");
     let upid = source_conn.remote_migrate_lxc(&node, vmid, params).await?;

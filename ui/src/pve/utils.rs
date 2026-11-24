@@ -317,6 +317,9 @@ pub(crate) fn render_content_type(ty: &StorageContent) -> String {
         StorageContent::Rootdir => tr!("Container"),
         StorageContent::Snippets => tr!("Snippets"),
         StorageContent::Vztmpl => tr!("Container template"),
+        StorageContent::VmVol => tr!("VM Disk"),
+        StorageContent::VmState => tr!("VM State"),
+        StorageContent::CtVol => tr!("Container Volume"),
         StorageContent::None => tr!("None"),
         StorageContent::UnknownEnumValue(value) => tr!("unknown content type ({0})", value),
     }

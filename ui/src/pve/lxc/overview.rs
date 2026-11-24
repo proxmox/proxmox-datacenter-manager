@@ -252,6 +252,7 @@ impl yew::Component for LxcanelComp {
                 .unwrap_or(IsRunning::Stopped),
                 tags: None,
                 template: Some(props.info.template),
+                uid: None,
                 uptime: None,
                 vmid: props.info.vmid,
                 disk: None,

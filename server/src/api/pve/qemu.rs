@@ -521,7 +521,10 @@ pub async fn qemu_rollback_snapshot(
 ) -> Result<RemoteUpid, Error> {
     let pve = connect_to_remote_by_id(&remote)?;
     let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
-    let params = pve_api_types::RollbackQemuSnapshot { start };
+    let params = pve_api_types::RollbackQemuSnapshot {
+        start,
+        sync_time_on_resume: None,
+    };
     let upid = pve
         .rollback_qemu_snapshot(&node, vmid, &snapname, params)
         .await?;
@@ -656,6 +659,7 @@ pub async fn qemu_migrate(
         targetstorage: target_storage,
         with_local_disks,
         with_conntrack_state: None,
+        skip_config_check: None,
     };
     let upid = pve.migrate_qemu(&node, vmid, params).await?;
 
@@ -826,6 +830,7 @@ pub async fn qemu_remote_migrate(
         target_vmid,
         target_endpoint,
         bwlimit,
+        allow_new_uid: None,
     };
     log::info!("migrating vm {vmid} of node {node:?}");
     let upid = source_conn.remote_migrate_qemu(&node, vmid, params).await?;
