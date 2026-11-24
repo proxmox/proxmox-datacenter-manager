@@ -92,7 +92,7 @@ pub async fn list_available_updates(
 
     // Update cache entry asynchronously, no need to wait for it.
     tokio::task::spawn(async move {
-        if let Err(err) = update_cached_versions_for_node(&remote.id, package_versions).await {
+        if let Err(err) = update_cached_versions_for_node(&remote, package_versions).await {
             log::error!("could not update '{PACKAGE_VERSIONS_CACHE_KEY}' API cache entry: {err}");
         }
         if let Err(err) = update_cached_summary_for_node(remote, node, summary, fetched).await {
@@ -432,6 +432,9 @@ async fn update_cached_summary_for_node(
     fetched: i64,
 ) -> Result<(), Error> {
     let cache = api_cache::write_global().await?;
+    if !still_configured(&remote).await? {
+        return Ok(());
+    }
     let mut cache_content =
         summary_or_default(cache.get::<UpdateSummary>(UPDATE_SUMMARY_CACHE_KEY).await);
 
@@ -481,10 +484,13 @@ pub async fn get_package_versions_for_remote(
 }
 
 async fn update_cached_versions_for_node(
-    remote: &str,
+    remote: &Remote,
     node_versions: NodePackageVersions,
 ) -> Result<(), Error> {
-    let cache = api_cache::write_remote(remote).await?;
+    let cache = api_cache::write_remote(&remote.id).await?;
+    if !still_configured(remote).await? {
+        return Ok(());
+    }
     let mut versions = cache
         .get::<Vec<NodePackageVersions>>(PACKAGE_VERSIONS_CACHE_KEY)
         .await
@@ -579,7 +585,7 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
             };
             if let Ok(update_info) = &result {
                 if let Err(err) = update_cached_versions_for_node(
-                    &args.remote().id,
+                    args.remote(),
                     update_info.package_versions.clone(),
                 )
                 .await
@@ -604,9 +610,8 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
         })
         .await;
 
-    let (config, _digest) = pdm_config::remotes::config()?;
-
     let cache = api_cache::write_global().await?;
+    let (config, _digest) = tokio::task::spawn_blocking(pdm_config::remotes::config).await??;
     let mut content =
         summary_or_default(cache.get::<UpdateSummary>(UPDATE_SUMMARY_CACHE_KEY).await);
 
@@ -718,18 +723,33 @@ fn keep_summary(
 ) -> bool {
     match (config.get(remote), queried.get(remote)) {
         (None, _) => false,
-        (Some(configured), Some(queried)) => {
-            fn hostnames(remote: &Remote) -> HashSet<&str> {
-                remote
-                    .nodes
-                    .iter()
-                    .map(|node| node.hostname.as_str())
-                    .collect()
-            }
-            configured.ty == queried.ty && hostnames(configured) == hostnames(queried)
-        }
+        (Some(configured), Some(queried)) => same_remote(configured, queried),
         (Some(_), None) => true,
     }
+}
+
+/// Whether two entries of a remote are of the same type and have the same endpoints, so that data
+/// fetched with one applies to the other.
+pub(crate) fn same_remote(a: &Remote, b: &Remote) -> bool {
+    fn hostnames(remote: &Remote) -> HashSet<&str> {
+        remote
+            .nodes
+            .iter()
+            .map(|node| node.hostname.as_str())
+            .collect()
+    }
+    a.ty == b.ty && hostnames(a) == hostnames(b)
+}
+
+/// Whether `remote` is still configured with the endpoints it was fetched from.
+///
+/// Writers check this while they hold the lock of the cache namespace they write to: removing a
+/// remote saves the config before it clears that namespace, so its data cannot come back.
+async fn still_configured(remote: &Remote) -> Result<bool, Error> {
+    let (config, _) = tokio::task::spawn_blocking(pdm_config::remotes::config).await??;
+    Ok(config
+        .get(&remote.id)
+        .is_some_and(|configured| same_remote(configured, remote)))
 }
 
 // FIXME: We can remove this pretty soon.
@@ -1063,6 +1083,11 @@ mod tests {
             remote("dropped", &["a"]),
             remote_of_type(RemoteType::Pbs, "type-changed", &["a"]),
             remote("unqueried", &["e"]),
+            Remote {
+                token: "other".into(),
+                disable: Some(true),
+                ..remote("edited", &["a"])
+            },
         ] {
             config.insert(remote.id.clone(), remote);
         }
@@ -1074,6 +1099,7 @@ mod tests {
             remote("dropped", &["a", "b"]),
             remote("type-changed", &["a"]),
             remote("removed", &["f"]),
+            remote("edited", &["a"]),
         ]
         .into_iter()
         .map(|remote| (remote.id.clone(), remote))
@@ -1086,6 +1112,8 @@ mod tests {
         assert!(!keep_summary(&config, &queried, "dropped"));
         assert!(!keep_summary(&config, &queried, "type-changed"));
         assert!(keep_summary(&config, &queried, "unqueried"));
+        // other settings than the endpoints do not change what the remote's data is about
+        assert!(keep_summary(&config, &queried, "edited"));
         assert!(!keep_summary(&config, &queried, "removed"));
     }
 
