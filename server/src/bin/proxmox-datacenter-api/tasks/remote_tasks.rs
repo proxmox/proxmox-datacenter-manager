@@ -24,7 +24,7 @@ pub fn start_task() -> Result<(), Error> {
             }
             tokio::join!(
                 remote_task_fetching_task(),
-                refresh_task::discover_migrations()
+                refresh_task::discover_cluster_tasks()
             );
         });
         let abort_future = std::pin::pin!(proxmox_daemon::shutdown_future());

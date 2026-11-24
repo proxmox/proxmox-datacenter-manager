@@ -8,7 +8,7 @@ use pve_api_types::ClusterTask;
 use tokio::{sync::Semaphore, task::JoinSet};
 
 use pdm_api_types::remotes::{Remote, RemoteType};
-use pdm_api_types::{REMOTE_TASK_MAX_DAYS_DEFAULT, RemoteUpid};
+use pdm_api_types::{NativeUpid, REMOTE_TASK_MAX_DAYS_DEFAULT, RemoteUpid};
 use proxmox_section_config::typed::SectionConfigData;
 
 use crate::connection;
@@ -20,6 +20,7 @@ use crate::remote_tasks::{
         GetTasks, NodeFetchSuccessMap, State, TaskCache, TaskCacheItem, WritableTaskCache,
     },
 };
+use crate::remote_updates::same_remote;
 use crate::{api, context};
 
 use super::migrations::MIGRATION_WORKERS;
@@ -58,6 +59,10 @@ const MAX_TASKS_TO_FETCH: u64 = 5000;
 
 /// Time after which a tracked or active task whose status cannot be polled is dropped.
 const DROP_UNPOLLABLE_TASK_AFTER: Duration = Duration::from_secs(300);
+
+/// Bounds the refreshes of the updates of nodes whose package index was updated, as the nodes of
+/// many remotes may update it at about the same time every day.
+static UPDATE_REFRESHES: Semaphore = Semaphore::const_new(5);
 
 /// (Ephemeral) Remote task fetching task state.
 pub struct TaskState {
@@ -239,6 +244,14 @@ pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> 
     };
     task_state.filter_poll_errors(&mut poll_results);
 
+    // The finished apt updates of PVE nodes are found in the cluster task list, wherever they were
+    // started.
+    for remote in finished_pbs_apt_updates(&poll_results) {
+        if let Some(remote) = remote_config.get(remote) {
+            refresh_updates(remote, ["localhost".to_string()]);
+        }
+    }
+
     // Get a list of remotes that we should poll in this cycle.
     let remotes = if task_state.is_due_for_fetch() {
         task_state.reset_fetch();
@@ -250,23 +263,36 @@ pub async fn handle_timer_tick(task_state: &mut TaskState) -> Result<(), Error> 
     let (all_tasks, update_state_for_remote) =
         fetch_remotes(remotes.clone(), Arc::new(cache_state)).await;
 
-    if !all_tasks.is_empty()
-        || poll_results.iter().any(|(_, result)| {
-            matches!(result, PollResult::RemoteGone | PollResult::RequestError(_))
-        })
-    {
+    if needs_cache_update(&all_tasks, &poll_results) {
         update_task_cache(all_tasks, update_state_for_remote, remotes, poll_results).await?;
     }
 
     Ok(())
 }
 
-/// Discover migrations independently of tracked-task polling and regular archive collection.
-pub async fn discover_migrations() {
+/// Whether there are fetched tasks to store, or polled tasks to stop polling. A finished task is
+/// dropped even if its remote's task list could not be fetched, so each finished task is acted on
+/// once; the next regular fetch adds it to the archive.
+fn needs_cache_update(
+    tasks: &[TaskCacheItem],
+    poll_results: &HashMap<RemoteUpid, PollResult>,
+) -> bool {
+    !tasks.is_empty()
+        || poll_results.values().any(|result| {
+            matches!(
+                result,
+                PollResult::Finished | PollResult::RemoteGone | PollResult::RequestError(_)
+            )
+        })
+}
+
+/// Discover migrations and finished apt updates independently of tracked-task polling and regular
+/// archive collection.
+pub async fn discover_cluster_tasks() {
     let mut interval = tokio::time::interval(MIGRATION_DISCOVERY_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut jobs = FuturesUnordered::new();
-    let mut remotes = HashMap::<String, (Remote, Option<HashSet<String>>)>::new();
+    let mut remotes = HashMap::<String, (Remote, Option<ListedTasks>)>::new();
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -283,14 +309,18 @@ pub async fn discover_migrations() {
                 remotes.retain(|id, (_, seen)| seen.is_none() || config.get(id).is_some_and(polled));
                 for (_, remote) in config.iter().filter(|(_, remote)| polled(remote)) {
                     let (previous, seen) = remotes.entry(remote.id.clone())
-                        .or_insert_with(|| (remote.clone(), Some(HashSet::new())));
+                        .or_insert_with(|| (remote.clone(), Some(ListedTasks::default())));
                     // An in-flight refresh owns its last accepted snapshot until publication ends.
                     let Some(mut seen) = seen.take() else { continue };
                     if previous != remote {
+                        // The finished apt updates still apply if only other settings changed.
+                        if !same_remote(previous, remote) {
+                            seen.apt_updates = None;
+                        }
                         *previous = remote.clone();
-                        seen.clear();
+                        seen.migrations.clear();
                     }
-                    jobs.push(discover_remote_migrations(remote.clone(), seen));
+                    jobs.push(discover_remote_tasks(remote.clone(), seen));
                 }
             }
             Some((id, seen)) = jobs.next(), if !jobs.is_empty() => {
@@ -301,16 +331,23 @@ pub async fn discover_migrations() {
     }
 }
 
-async fn discover_remote_migrations(
-    remote: Remote,
-    mut seen: HashSet<String>,
-) -> (String, HashSet<String>) {
+/// The tasks of interest in the last cluster task list of a remote.
+#[derive(Default)]
+struct ListedTasks {
+    /// Running migrations, once published to the task cache.
+    migrations: HashSet<String>,
+    /// Finished apt updates, `None` before the first list.
+    apt_updates: Option<HashSet<String>>,
+}
+
+async fn discover_remote_tasks(remote: Remote, mut seen: ListedTasks) -> (String, ListedTasks) {
     let result = async {
         // MultiClient bounds each endpoint attempt and can fail over before the next refresh.
         let tasks = connection::make_pve_client(&remote)?
             .cluster_tasks()
             .await?;
-        accept_migrations(&remote.id, &mut seen, tasks, async |tasks| {
+        refresh_updates(&remote, new_apt_updates(&mut seen.apt_updates, &tasks));
+        accept_migrations(&remote.id, &mut seen.migrations, tasks, async |tasks| {
             update_task_cache(
                 tasks,
                 Default::default(),
@@ -358,6 +395,81 @@ async fn accept_migrations(
         *seen = running;
     }
     Ok(())
+}
+
+/// Return the nodes with an apt update that finished since the `previous` list, and remember the
+/// finished apt updates of `tasks` for the next one.
+///
+/// The first list only records them: finished tasks stay listed for long, so it would refresh most
+/// nodes right when the regular refresh on startup does.
+fn new_apt_updates(
+    previous: &mut Option<HashSet<String>>,
+    tasks: &[ClusterTask],
+) -> HashSet<String> {
+    let finished: Vec<&ClusterTask> = tasks
+        .iter()
+        .filter(|task| task.ty == "aptupdate" && task.endtime.is_some())
+        .collect();
+    let nodes = match previous {
+        Some(previous) => finished
+            .iter()
+            .filter(|task| !previous.contains(&task.upid))
+            .map(|task| task.node.clone())
+            .collect(),
+        None => HashSet::new(),
+    };
+    *previous = Some(finished.into_iter().map(|task| task.upid.clone()).collect());
+    nodes
+}
+
+/// Return the PBS remotes with an apt update that was polled as finished, for example one that was
+/// started from here.
+fn finished_pbs_apt_updates(poll_results: &HashMap<RemoteUpid, PollResult>) -> HashSet<&str> {
+    poll_results
+        .iter()
+        .filter(|(upid, result)| {
+            **result == PollResult::Finished
+                && matches!(
+                    upid.native_upid(),
+                    Ok(NativeUpid::PbsUpid(native)) if native.worker_type == "aptupdate"
+                )
+        })
+        .map(|(upid, _)| upid.remote())
+        .collect()
+}
+
+/// Refresh the cached updates of nodes whose package index was updated, which the regular refresh
+/// only sees hours later.
+fn refresh_updates(remote: &Remote, nodes: impl IntoIterator<Item = String>) {
+    for node in nodes {
+        let remote = remote.clone();
+        tokio::spawn(async move {
+            let _permit = UPDATE_REFRESHES.acquire().await;
+            // The remote may have been removed, disabled or repointed while this waited.
+            let config = tokio::task::spawn_blocking(pdm_config::remotes::config).await;
+            let remote = match config.map_err(Error::from).and_then(|result| result) {
+                Ok((config, _)) => match config.get(&remote.id) {
+                    Some(current) if !current.is_disabled() && same_remote(current, &remote) => {
+                        current.clone()
+                    }
+                    _ => return,
+                },
+                Err(err) => {
+                    log::error!("could not load remotes to refresh their updates: {err:#}");
+                    return;
+                }
+            };
+            let id = remote.id.clone();
+            if let Err(err) =
+                crate::remote_updates::list_available_updates(remote, node.clone()).await
+            {
+                log::warn!(
+                    "could not refresh the updates of node '{node}' of remote '{id}': {}",
+                    crate::remote_error::describe_error(&err)
+                );
+            }
+        });
+    }
 }
 
 /// Manually trigger task collection from a list of remotes.
@@ -923,6 +1035,109 @@ mod tests {
             panic!("an acknowledged snapshot should not publish again")
         })
         .await?;
+        Ok(())
+    }
+
+    #[test]
+    fn nodes_are_refreshed_once_per_new_finished_apt_update() {
+        let task = |id: u32, node: &str, ty: &str, endtime: Option<i64>| ClusterTask {
+            upid: format!("UPID:{node}:{id:08X}:002638B8:000003E8:{ty}::root@pam:"),
+            ty: ty.into(),
+            endtime,
+            node: node.into(),
+            id: String::new(),
+            starttime: 1000,
+            pid: None,
+            status: None,
+            tokenid: None,
+            user: "root@pam".into(),
+        };
+        let nodes = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+
+        let old = || task(1, "a", "aptupdate", Some(1010));
+        let mut previous = None;
+        assert_eq!(new_apt_updates(&mut previous, &[old()]), nodes(&[]));
+        assert_eq!(new_apt_updates(&mut previous, &[old()]), nodes(&[]));
+
+        let tasks = [
+            old(),
+            task(3, "a", "aptupdate", Some(1020)),
+            task(4, "a", "aptupdate", Some(1030)),
+            task(5, "c", "aptupdate", Some(1030)),
+            task(6, "d", "vzdump", Some(1030)),
+            task(2, "b", "aptupdate", None),
+        ];
+        assert_eq!(new_apt_updates(&mut previous, &tasks), nodes(&["a", "c"]));
+        assert_eq!(new_apt_updates(&mut previous, &tasks), nodes(&[]));
+
+        let finished = task(2, "b", "aptupdate", Some(1040));
+        assert_eq!(new_apt_updates(&mut previous, &[finished]), nodes(&["b"]));
+    }
+
+    #[test]
+    fn finished_apt_updates_of_pbs_remotes() {
+        let upid = |remote: &str, ty, upid: &str| RemoteUpid::new(remote.into(), ty, upid.into());
+        let pbs = |worker: &str| {
+            format!("UPID:pbs:000004D2:0000162E:00000000:6AFD86C0:{worker}::root@pam:")
+        };
+        let poll_results = HashMap::from([
+            (
+                upid("done", RemoteType::Pbs, &pbs("aptupdate")),
+                PollResult::Finished,
+            ),
+            (
+                upid("running", RemoteType::Pbs, &pbs("aptupdate")),
+                PollResult::Running,
+            ),
+            (
+                upid("other", RemoteType::Pbs, &pbs("garbage_collection")),
+                PollResult::Finished,
+            ),
+            (
+                upid(
+                    "pve",
+                    RemoteType::Pve,
+                    "UPID:pve:00039E4D:002638B8:000003E8:aptupdate::root@pam:",
+                ),
+                PollResult::Finished,
+            ),
+        ]);
+        assert_eq!(
+            finished_pbs_apt_updates(&poll_results),
+            HashSet::from(["done"])
+        );
+    }
+
+    #[test]
+    fn finished_tasks_are_polled_once() -> Result<(), Error> {
+        let dir = tempfile::tempdir()?;
+        let cache = TaskCache::new(dir.path(), CreateOptions::new(), 1, 0, 10000);
+        let cache = cache.write()?;
+        let upid: RemoteUpid =
+            "pbs!UPID:pbs:000004D2:0000162E:00000000:6AFD86C0:aptupdate::root@pam:".parse()?;
+        cache.add_tracked_task(TaskCacheItem {
+            upid: upid.clone(),
+            starttime: 0x6AFD86C0,
+            status: None,
+            endtime: None,
+            migration_target: None,
+        })?;
+
+        let tracked: Vec<RemoteUpid> = cache.read_state().tracked_tasks().cloned().collect();
+        assert_eq!(tracked, std::slice::from_ref(&upid));
+        let poll_results = HashMap::from([(upid.clone(), PollResult::Finished)]);
+        assert_eq!(
+            finished_pbs_apt_updates(&poll_results),
+            HashSet::from(["pbs"])
+        );
+
+        // The task list of the remote could not be fetched, the finished task is dropped anyway.
+        assert!(needs_cache_update(&[], &poll_results));
+        cache.update(Vec::new(), &Default::default(), HashSet::from([upid]))?;
+        assert_eq!(cache.read_state().tracked_tasks().count(), 0);
+        assert_eq!(cache.get_tasks(GetTasks::Active)?.count(), 0);
+
+        assert!(!needs_cache_update(&[], &HashMap::new()));
         Ok(())
     }
 
