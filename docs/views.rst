@@ -47,7 +47,7 @@ the `exact` matching behavior available. This behavior is the default if no pref
 Customizable Dashboard
 ----------------------
 
-You can create customizable dashboards for a views from a set of pre-defined widgets.
+You can create customizable dashboards for a view from a set of pre-defined widgets.
 Only resources matching your include minus the ones matching your exclude filters will be displayed
 in these widgets.
 
