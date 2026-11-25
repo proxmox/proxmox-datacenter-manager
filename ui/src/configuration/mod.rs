@@ -7,7 +7,9 @@ use pwt::widget::{Container, MiniScrollMode, Panel, TabBarItem, TabPanel};
 use proxmox_yew_comp::configuration::TimePanel;
 use proxmox_yew_comp::configuration::{DnsPanel, NetworkView};
 use proxmox_yew_comp::tfa::TfaView;
-use proxmox_yew_comp::{AclEdit, AclView, AuthView, TokenPanel, UserPanel};
+use proxmox_yew_comp::{AclContext, AclEdit, AclView, AuthView, TokenPanel, UserPanel};
+
+use pdm_api_types::PRIV_SYS_AUDIT;
 
 mod permission_path_selector;
 mod webauthn;
@@ -22,6 +24,15 @@ pub mod views;
 
 #[function_component(SystemConfiguration)]
 pub fn system_configuration() -> Html {
+    let acl = use_context::<AclContext>();
+    let (may_audit_dns, may_audit_network) = network_audit_privs(acl.as_ref());
+    let network_time_label = if may_audit_dns || may_audit_network {
+        // TRANSLATORS: As in "Network and Time system configuration"
+        tr!("Network/Time")
+    } else {
+        tr!("Time")
+    };
+
     let panel = TabPanel::new()
         .state_id(StorageLocation::session("SystemConfigurationState"))
         //.title(tr!("Configuration") + ": " + &tr!("System"))
@@ -31,8 +42,7 @@ pub fn system_configuration() -> Html {
         .with_item_builder(
             TabBarItem::new()
                 .key("network")
-                // TRANSLATORS: As in "Network and Time system configuration"
-                .label(tr!("Network/Time"))
+                .label(network_time_label)
                 .icon_class("fa fa-exchange"),
             |_| html! { <NetworkTimePanel/> },
         )
@@ -148,8 +158,19 @@ pub fn access_control() -> Html {
     NavigationContainer::new().with_child(panel).into()
 }
 
+fn network_audit_privs(acl: Option<&AclContext>) -> (bool, bool) {
+    let may_audit_dns =
+        acl.is_some_and(|acl| acl.check_privs(&["system", "network", "dns"], PRIV_SYS_AUDIT));
+    let may_audit_network = acl
+        .is_some_and(|acl| acl.check_privs(&["system", "network", "interfaces"], PRIV_SYS_AUDIT));
+    (may_audit_dns, may_audit_network)
+}
+
 #[function_component(NetworkTimePanel)]
 pub fn create_network_time_panel() -> Html {
+    let acl = use_context::<AclContext>();
+    let (may_audit_dns, may_audit_network) = network_audit_privs(acl.as_ref());
+
     Container::new()
         .class("pwt-content-spacer")
         .class(pwt::css::FlexFit)
@@ -158,17 +179,17 @@ pub fn create_network_time_panel() -> Html {
                 .title(tr!("Time"))
                 .with_child(html! { <TimePanel/> }),
         )
-        .with_child(
+        .with_optional_child(may_audit_dns.then(|| {
             Panel::new()
                 .title(tr!("DNS"))
-                .with_child(html! { <DnsPanel/> }),
-        )
-        .with_child(
+                .with_child(html! { <DnsPanel/> })
+        }))
+        .with_optional_child(may_audit_network.then(|| {
             Panel::new()
                 .min_height(200)
                 .class(pwt::css::FlexFit)
                 .title(tr!("Network Interfaces"))
-                .with_child(NetworkView::new()),
-        )
+                .with_child(NetworkView::new())
+        }))
         .into()
 }
