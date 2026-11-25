@@ -4,8 +4,8 @@
 //! manages, reusing the cached `/resources/list` aggregation. It can be shown as
 //! a flat sortable table or as a tree grouped by remote, and offers the common
 //! life-cycle actions (start, shutdown, migrate), snapshot management, plus a
-//! deep link into the originating remote's web UI. It is currently surfaced as a
-//! tab in the Remotes view.
+//! deep link into the originating remote's web UI. It is surfaced as a
+//! top-level entry in the main menu.
 
 use std::collections::BTreeMap;
 use std::future::Future;
