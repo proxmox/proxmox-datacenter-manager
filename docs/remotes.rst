@@ -59,10 +59,16 @@ every 30 seconds.
     up before the next collection fails.
   * ``Unknown``: No metrics have been collected from the remote yet.
 
-  The information icon next to the connection status opens its details: the check the status is
-  based on, the error of the last metric collection, the time of the last successful one, the
-  unreachable endpoints with their errors, and the version of each node. Their text can be
-  selected and copied.
+  The "Details" button opens the details of the selected remote: the check the status is based on,
+  the error of the last metric collection, the time of the last successful one, the other remotes
+  that manage the same cluster, the unreachable endpoints with their errors, and the version of
+  each node. Their text can be selected and copied. An information icon next to ``Degraded``,
+  ``Failed``, or ``Unknown``, or next to the status of an enabled remote with a detected duplicate,
+  also opens the details.
+
+  Proxmox VE 9.3 and newer can report an ID of their cluster, which Proxmox Datacenter Manager
+  collects to detect remotes that manage the same cluster. If it has collected the same cluster ID
+  from another remote, the "Add Remote" wizard refuses the duplicate.
 * **Version**: The installed version of Proxmox VE or Proxmox Backup Server, as found by the last
   update check. Update checks run every six hours and when using "Refresh all" under "Remotes >
   Updates". If the nodes of a cluster run different versions, the highest one is shown with an
