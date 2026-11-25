@@ -47,7 +47,7 @@ impl PartialEq for StoragePanel {
             // only check some fields, so we don't update when e.g. only the cpu changes
             self.info.storage == other.info.storage
                 && self.info.id == other.info.id
-                && self.info.node == other.node
+                && self.info.node == other.info.node
         } else {
             false
         }
