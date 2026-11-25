@@ -26,9 +26,9 @@ use pdm_api_types::{
 };
 
 use pve_api_types::ClusterNodeIndexResponseStatus;
-use pve_api_types::ClusterNodeStatus;
 use pve_api_types::ListRealm;
 use pve_api_types::PveUpid;
+use pve_api_types::{ClusterNodeStatus, ClusterNodeStatusType};
 use pve_api_types::{ClusterResourceKind, ClusterResourceType};
 
 use super::resources::{map_pve_lxc, map_pve_node, map_pve_qemu, map_pve_storage};
@@ -859,7 +859,12 @@ pub async fn scan_remote_pve(
     fingerprint: Option<String>,
     authid: Authid,
     token: String,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Remote, Error> {
+    let caller: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
     let endpoint = hostname.clone();
     let given = crate::remote_error::Fingerprint::Given(fingerprint.is_some());
     connection::run_remote_operation(&endpoint, given, async move {
@@ -899,9 +904,20 @@ pub async fn scan_remote_pve(
 
         remote.nodes = nodes;
 
-        if let Ok(info) = client.cluster_config_join(None).await {
-            if let Some(Some(name)) = info.totem.get("cluster_name").map(|name| name.as_str()) {
-                remote.id = name.to_string();
+        if let Ok(status) = client.cluster_status().await {
+            // Two remotes of one cluster would list its guests twice.
+            if let Some(cluster_id) = crate::remote_cache::cluster_id(&status) {
+                if let Some(existing) = remote_of_cluster(&cluster_id)? {
+                    let user_info = CachedUserInfo::new()?;
+                    let lookup_privs = |path: &[&str]| user_info.lookup_privs(&caller, path);
+                    return Err(cluster_conflict(&existing, lookup_privs));
+                }
+            }
+            if let Some(cluster) = status
+                .into_iter()
+                .find(|entry| entry.ty == ClusterNodeStatusType::Cluster)
+            {
+                remote.id = cluster.name;
             }
         }
 
@@ -917,6 +933,29 @@ pub async fn scan_remote_pve(
         Ok(remote)
     })
     .await
+}
+
+/// The configured remote that last reported `cluster_id`.
+fn remote_of_cluster(cluster_id: &str) -> Result<Option<String>, Error> {
+    let (config, _) = pdm_config::remotes::config()?;
+    let mapping = crate::remote_cache::RemoteMappingCache::get();
+    Ok(config
+        .iter()
+        .find(|(_, remote)| mapping.cluster_id(&remote.id) == Some(cluster_id))
+        .map(|(_, remote)| remote.id.clone()))
+}
+
+/// The error for a scanned cluster that `existing` already manages, which names that remote only
+/// to a user who may see it: adding remotes needs no privilege on the existing ones.
+fn cluster_conflict(existing: &str, lookup_privs: impl Fn(&[&str]) -> u64) -> Error {
+    if lookup_privs(&["resource", existing]) & PRIV_RESOURCE_AUDIT != 0 {
+        http_err!(CONFLICT, "remote '{existing}' already manages this cluster")
+    } else {
+        http_err!(
+            CONFLICT,
+            "another configured remote already manages this cluster"
+        )
+    }
 }
 
 fn scanned_node_url(node: pve_api_types::ClusterNodeIndexResponse) -> PropertyString<NodeUrl> {
@@ -1272,6 +1311,40 @@ mod tests {
                 .verify_json(&params)
                 .unwrap_or_else(|err| panic!("lxc update rejected {params}: {err}"));
         }
+    }
+
+    #[test]
+    fn cluster_conflict_names_only_remotes_the_user_may_see() {
+        use proxmox_access_control::acl::AclTree;
+
+        use pdm_api_types::{Authid, PRIV_RESOURCE_MODIFY};
+
+        use super::cluster_conflict;
+
+        static ACCESS_CONTROL_CONFIG: pdm_api_types::AccessControlConfig =
+            pdm_api_types::AccessControlConfig;
+        // another test may have set it up already
+        let _ = proxmox_access_control::init::init_access_config(&ACCESS_CONTROL_CONFIG);
+
+        let user: Authid = "user@pdm".parse().unwrap();
+        let message = |acl: &AclTree| {
+            cluster_conflict("pve-a", |path| acl.lookup_privs(&user, path)).to_string()
+        };
+
+        // enough to add remotes, but not inherited by the existing ones
+        let mut acl = AclTree::new();
+        acl.insert_user_role("/resource", &user, "Administrator", false);
+        assert_ne!(
+            acl.lookup_privs(&user, &["resource"]) & PRIV_RESOURCE_MODIFY,
+            0
+        );
+        assert_eq!(
+            message(&acl),
+            "another configured remote already manages this cluster"
+        );
+
+        acl.insert_user_role("/resource/pve-a", &user, "Auditor", true);
+        assert_eq!(message(&acl), "remote 'pve-a' already manages this cluster");
     }
 
     #[test]

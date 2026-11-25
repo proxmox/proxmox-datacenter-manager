@@ -67,6 +67,7 @@ pub async fn get_remote_status(
         .map(|remote| {
             remote_status(
                 remote,
+                &remotes,
                 collection_states.get(&remote.id),
                 &mapping,
                 updates.remotes.get(&remote.id),
@@ -75,8 +76,22 @@ pub async fn get_remote_status(
         .collect())
 }
 
+/// The other `remotes` that reported the same cluster ID as `remote`, so they manage the same
+/// cluster.
+fn same_cluster(remote: &Remote, remotes: &[Remote], mapping: &RemoteMappingCache) -> Vec<String> {
+    let Some(cluster_id) = mapping.cluster_id(&remote.id) else {
+        return Vec::new();
+    };
+    remotes
+        .iter()
+        .filter(|other| other.id != remote.id && mapping.cluster_id(&other.id) == Some(cluster_id))
+        .map(|other| other.id.clone())
+        .collect()
+}
+
 fn remote_status(
     remote: &Remote,
+    remotes: &[Remote],
     collection: Option<&RemoteMetricCollectionStatus>,
     mapping: &RemoteMappingCache,
     updates: Option<&RemoteUpdateSummary>,
@@ -121,6 +136,7 @@ fn remote_status(
             .filter(|updates| updates.remote_type == remote.ty)
             .map(product_versions)
             .unwrap_or_default(),
+        same_cluster: same_cluster(remote, remotes, mapping),
     }
 }
 
@@ -215,7 +231,13 @@ mod tests {
         let remote = remote();
 
         let status = |collection: Option<RemoteMetricCollectionStatus>, unreachable: &[&str]| {
-            remote_status(&remote, collection.as_ref(), &mapping(unreachable), None)
+            remote_status(
+                &remote,
+                &[],
+                collection.as_ref(),
+                &mapping(unreachable),
+                None,
+            )
         };
 
         let never_collected = status(None, &["one.example"]);
@@ -256,11 +278,49 @@ mod tests {
     fn endpoints_missing_from_the_mapping_cache_count_as_reachable() {
         let summary = remote_status(
             &remote(),
+            &[],
             Some(&collection(None)),
             &RemoteMappingCache::default(),
             None,
         );
         assert!(summary.status == RemoteStatus::Good);
+    }
+
+    #[test]
+    fn remotes_that_report_the_same_cluster() {
+        let remotes: Vec<Remote> = ["pve-a", "pve-b", "pve-c", "pve-d", "pve-e"]
+            .into_iter()
+            .map(|id| Remote {
+                id: id.into(),
+                ..remote()
+            })
+            .collect();
+        let mut mapping = RemoteMappingCache::default();
+        for (remote, cluster_id) in [
+            ("pve-a", Some("one")),
+            ("pve-b", Some("one")),
+            ("pve-c", Some("two")),
+            ("pve-d", None),
+            ("pve-e", Some("one")),
+            ("removed", Some("one")),
+        ] {
+            let mut entry = RemoteMapping::new(RemoteType::Pve);
+            entry.cluster_id = cluster_id.map(str::to_string);
+            mapping.remotes.insert(remote.into(), entry);
+        }
+
+        let same_cluster = |id: &str| {
+            let remote = remotes.iter().find(|remote| remote.id == id).unwrap();
+            same_cluster(remote, &remotes, &mapping)
+        };
+        assert_eq!(same_cluster("pve-a"), ["pve-b", "pve-e"]);
+        assert_eq!(same_cluster("pve-b"), ["pve-a", "pve-e"]);
+        assert!(same_cluster("pve-c").is_empty());
+        // a remote without a reported cluster ID is never the same cluster
+        assert!(same_cluster("pve-d").is_empty());
+
+        let summary = remote_status(&remotes[0], &remotes[..2], None, &mapping, None);
+        assert_eq!(summary.same_cluster, ["pve-b"]);
     }
 
     #[test]
@@ -300,6 +360,7 @@ mod tests {
         // The cached summary of a removed PBS remote does not apply to a PVE remote of that ID.
         let summary = remote_status(
             &remote(),
+            &[],
             None,
             &RemoteMappingCache::default(),
             Some(&updates),

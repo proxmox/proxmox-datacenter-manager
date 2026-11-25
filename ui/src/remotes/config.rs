@@ -772,6 +772,7 @@ mod tests {
                 ("node1".to_string(), "9.1.4".to_string()),
                 ("node2".to_string(), "9.1.2".to_string()),
             ]),
+            same_cluster: Vec::new(),
         };
 
         let sections = status_details(&status, false);
@@ -808,6 +809,7 @@ mod tests {
             },
             unreachable_endpoints: Vec::new(),
             versions: BTreeMap::new(),
+            same_cluster: Vec::new(),
         };
         let sections = status_details(&failed, false);
         assert_eq!(sections.len(), 1);

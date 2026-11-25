@@ -28,6 +28,7 @@ use proxmox_time::{epoch_i64, epoch_to_rfc2822};
 
 use pdm_api_types::remotes::RemoteType;
 use pdm_config::ConfigVersionCache;
+use pve_api_types::ClusterNodeStatus;
 
 mod back_off;
 use back_off::BackOffState;
@@ -200,6 +201,11 @@ impl RemoteMappingCache {
     fn save(&self) -> Result<(), Error> {
         let raw = serde_json::to_vec(self).context("failed to serialize remote mapping cache")?;
         replace_config(CACHE_FILENAME, &raw)
+    }
+
+    /// The cluster ID that a remote reported last.
+    pub fn cluster_id(&self, remote: &str) -> Option<&str> {
+        self.remotes.get(remote)?.cluster_id.as_deref()
     }
 
     /// Attempt to retrieve the host name from a node name.
@@ -420,6 +426,12 @@ impl RemoteMappingCache {
     }
 }
 
+/// The ID of the cluster in a `/cluster/status` of Proxmox VE, which a standalone node reports for
+/// itself. Versions before 9.3 report none.
+pub fn cluster_id(status: &[ClusterNodeStatus]) -> Option<String> {
+    status.iter().find_map(|entry| entry.cluster_id.clone())
+}
+
 /// If a remote is reachable or not
 pub enum ConnectionState {
     /// The host/remote/etc. is reachable
@@ -439,6 +451,10 @@ pub struct RemoteMapping {
 
     /// Maps a node name to a hostname, for where we have that info.
     pub node_to_host: HashMap<String, String>,
+
+    /// The ID of the cluster, as last reported by an endpoint, see [`cluster_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_id: Option<String>,
 }
 
 impl RemoteMapping {
@@ -447,6 +463,15 @@ impl RemoteMapping {
             ty,
             hosts: HashMap::new(),
             node_to_host: HashMap::new(),
+            cluster_id: None,
+        }
+    }
+
+    /// Update the cluster ID that a host reported, if the host exists (otherwise this does
+    /// nothing), so that the answer of an endpoint that was removed meanwhile does not count.
+    pub fn set_cluster_id(&mut self, hostname: &str, cluster_id: Option<String>) {
+        if self.hosts.contains_key(hostname) {
+            self.cluster_id = cluster_id;
         }
     }
 
@@ -534,5 +559,41 @@ impl HostInfo {
     /// Returns the error of the last connection attempt if the host is marked as unreachable.
     pub fn unreachable_error(&self) -> Option<String> {
         self.back_off.as_ref().map(BackOffState::last_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn cluster_id_of_clusters_and_standalone_nodes() {
+        let status = |entries| serde_json::from_value::<Vec<ClusterNodeStatus>>(entries).unwrap();
+
+        let cluster = status(json!([
+            { "type": "cluster", "id": "cluster", "name": "dc1", "cluster-id": "abcdefghij2345672345" },
+            { "type": "node", "id": "node/a", "name": "a", "local": 1, "online": 1 },
+            { "type": "node", "id": "node/b", "name": "b", "local": 0, "online": 1 },
+        ]));
+        assert_eq!(
+            cluster_id(&cluster).as_deref(),
+            Some("abcdefghij2345672345")
+        );
+
+        let standalone = status(json!([
+            { "type": "node", "id": "node/a", "name": "a", "cluster-id": "zyxwvutsrq7654327654" },
+        ]));
+        assert_eq!(
+            cluster_id(&standalone).as_deref(),
+            Some("zyxwvutsrq7654327654")
+        );
+
+        let older = status(json!([
+            { "type": "cluster", "id": "cluster", "name": "dc1" },
+            { "type": "node", "id": "node/a", "name": "a", "local": 1 },
+        ]));
+        assert_eq!(cluster_id(&older), None);
     }
 }

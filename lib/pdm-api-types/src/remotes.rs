@@ -332,6 +332,11 @@ pub struct UnreachableEndpoint {
             additional_properties: true,
             optional: true,
         },
+        "same-cluster": {
+            type: Array,
+            optional: true,
+            items: { schema: REMOTE_ID_SCHEMA },
+        },
     },
 )]
 /// The status of a remote, from the data that was last collected from it.
@@ -350,4 +355,7 @@ pub struct RemoteStatusSummary {
     /// The product version of each node, as of the last update check.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<String, String>,
+    /// The other remotes that reported the same cluster ID, so they manage the same cluster.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub same_cluster: Vec<String>,
 }
