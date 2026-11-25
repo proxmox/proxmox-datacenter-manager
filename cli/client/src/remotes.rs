@@ -309,6 +309,9 @@ async fn remote_status() -> Result<(), Error> {
                 endpoint.hostname, endpoint.error
             );
         }
+        if !entry.same_cluster.is_empty() {
+            println!("    same cluster as: {}", entry.same_cluster.join(", "));
+        }
 
         let last_collection = match entry.collection.last_collection {
             Some(time) => crate::time::format_epoch_lossy(time),
