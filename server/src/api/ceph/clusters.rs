@@ -176,7 +176,11 @@ async fn cached_or_fetch_status(
         },
     },
     returns: { type: Object, description: "Raw `ceph status` output.", properties: {} },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// Cluster-wide Ceph status (the raw `ceph status` object), served from the cache within `max-age`
 /// seconds or fetched fresh and cached.
@@ -203,7 +207,11 @@ pub async fn get_status(
         },
     },
     returns: { type: CephClusterStatus },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// Typed, summarized Ceph cluster status (health, capacity, OSD/MON/MGR/PG counts) for the
 /// dashboard. Most fields come from the cached `ceph status` (so the UI binds typed fields instead
@@ -291,7 +299,11 @@ async fn enrich_summary(cluster: &str, members: &[CephMember], summary: &mut Cep
         description: "Ceph OSD flags and their state.",
         items: { type: CephFlagInfo },
     },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// Cluster-wide Ceph flags.
 pub async fn list_flags(
@@ -314,7 +326,11 @@ pub async fn list_flags(
         description: "Ceph monitors of the cluster.",
         items: { type: CephMon },
     },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// List the cluster's Ceph monitors.
 pub async fn list_mon(
@@ -342,7 +358,11 @@ pub async fn list_mon(
         description: "Ceph managers of the cluster.",
         items: { type: CephMgr },
     },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// List the cluster's Ceph managers.
 pub async fn list_mgr(
@@ -370,7 +390,11 @@ pub async fn list_mgr(
         description: "Ceph metadata servers of the cluster.",
         items: { type: CephMds },
     },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// List the cluster's Ceph metadata servers (MDS).
 pub async fn list_mds(
@@ -398,7 +422,11 @@ pub async fn list_mds(
         description: "CephFS file systems of the cluster.",
         items: { type: CephFs },
     },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// List the cluster's CephFS file systems.
 pub async fn list_fs(
@@ -426,7 +454,11 @@ pub async fn list_fs(
         description: "Ceph pools of the cluster.",
         items: { type: CephPool },
     },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// List the cluster's Ceph pools.
 pub async fn list_pools(
@@ -450,7 +482,11 @@ pub async fn list_pools(
 #[api(
     input: { properties: { cluster: { schema: CEPH_CLUSTER_ID_SCHEMA } } },
     returns: { type: Object, description: "Ceph CRUSH/OSD tree.", properties: {} },
-    access: { permission: &Permission::Anybody },
+    access: {
+        permission: &Permission::Anybody,
+        description: "Requires Resource.Audit on at least one Proxmox VE member remote of the \
+            cluster.",
+    },
 )]
 /// The cluster's OSD (CRUSH) tree.
 pub async fn get_osd_tree(
