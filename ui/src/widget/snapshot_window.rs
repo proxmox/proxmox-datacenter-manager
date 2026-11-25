@@ -208,8 +208,6 @@ enum Msg {
         rollback: bool,
         start: bool,
     },
-    /// Set a snapshot's description (PVE endpoint is synchronous, no task/UPID).
-    UpdateDescription(String, String),
 }
 
 #[doc(hidden)]
@@ -471,22 +469,6 @@ impl LoadableComponent for PdmSnapshotWindow {
                     }
                 });
             }
-            Msg::UpdateDescription(snapname, description) => {
-                let props = ctx.props();
-                let remote = props.remote.clone();
-                let guest_info = props.guest_info;
-                let link = ctx.link().clone();
-                ctx.link().spawn(async move {
-                    match Self::update_description(remote, guest_info, snapname, description).await
-                    {
-                        Ok(()) => {
-                            link.send_reload();
-                            link.change_view(None);
-                        }
-                        Err(err) => link.show_error(tr!("Error"), crate::error_text(&err), true),
-                    }
-                });
-            }
         }
         true
     }
@@ -558,7 +540,7 @@ impl LoadableComponent for PdmSnapshotWindow {
                     EditWindow::new(tr!("Edit Description"))
                         .edit(true)
                         .submit_text(tr!("OK"))
-                        .on_close(link.change_view_callback(|_| None))
+                        .on_done(link.change_view_callback(|_| None))
                         // prefill the form and set the dirty baseline to the current description
                         .loader({
                             let description = description.clone();
@@ -580,12 +562,18 @@ impl LoadableComponent for PdmSnapshotWindow {
                         })
                         .on_submit({
                             let link = link.clone();
+                            let remote = props.remote.clone();
+                            let guest_info = props.guest_info;
                             move |form_ctx: FormContext| {
                                 let description = form_ctx.read().get_field_text("description");
                                 let link = link.clone();
+                                let remote = remote.clone();
                                 let name = name.clone();
                                 async move {
-                                    link.send_message(Msg::UpdateDescription(name, description));
+                                    Self::update_description(remote, guest_info, name, description)
+                                        .await
+                                        .map_err(crate::shown_error)?;
+                                    link.send_reload();
                                     Ok(())
                                 }
                             }
