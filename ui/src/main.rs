@@ -29,7 +29,8 @@ use pdm_ui::{
 };
 
 type MsgRemoteList = Result<Vec<Remote>, proxmox_client::Error>;
-type MsgFolderList = Result<Vec<FolderListEntry>, proxmox_client::Error>;
+type MsgFolderList =
+    Result<(Vec<FolderListEntry>, Option<pdm_client::ConfigDigest>), proxmox_client::Error>;
 type MsgViewList = Result<Vec<String>, Error>;
 
 /// How often the folders and remotes for the navigation are polled.
@@ -142,8 +143,8 @@ impl DatacenterManagerApp {
         let mut changed = false;
         if let Some(mut remotes) = remotes {
             remotes.sort_by(|a, b| a.id.cmp(&b.id));
-            if let Some(folders) = folders {
-                let data = CatalogData::new(folders, &remotes);
+            if let Some((folders, digest)) = folders {
+                let data = CatalogData::new(folders, digest, &remotes);
                 let replacement =
                     (self.catalog_cache.for_user(&info.userid) != Some(&data)).then_some(&data);
                 self.catalog.update(replacement, CatalogStatus::Ready);
@@ -175,7 +176,7 @@ impl DatacenterManagerApp {
             let client = pdm_ui::pdm_client();
             let (remotes, folders) =
                 futures::join!(client.list_remotes(None), client.list_folders());
-            link.send_message(Msg::CatalogLoaded(remotes, folders.map(|(list, _)| list)));
+            link.send_message(Msg::CatalogLoaded(remotes, folders));
         }));
     }
 }

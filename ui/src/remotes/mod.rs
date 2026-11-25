@@ -287,14 +287,23 @@ pub fn system_configuration() -> Html {
                 })
                 .into()
             },
-        )
-        .with_item_builder(
-            TabBarItem::new()
-                .key("tasks")
-                .label(tr!("Tasks"))
-                .icon_class("fa fa-book"),
-            |_| RemoteTaskList::new().into(),
         );
+    if may(|acl| acl.check_privs(&["access", "acl"], pdm_api_types::PRIV_ACCESS_MODIFY)) {
+        panel.add_item_builder(
+            TabBarItem::new()
+                .key("folders")
+                .label(tr!("Folders"))
+                .icon_class("fa fa-folder"),
+            |_| html! {<crate::folders::FolderManager/>},
+        );
+    }
+    panel.add_item_builder(
+        TabBarItem::new()
+            .key("tasks")
+            .label(tr!("Tasks"))
+            .icon_class("fa fa-book"),
+        |_| RemoteTaskList::new().into(),
+    );
 
     // the server refuses the update summary without the privilege on any resource
     if may(|acl| acl.any_privs_below(&["resource"], PRIV_RESOURCE_AUDIT)) {

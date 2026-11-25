@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use gloo_timers::callback::Timeout;
-use pdm_api_types::folders::{folder_ancestry, folder_name};
+use pdm_api_types::folders::{folder_acl_path, folder_ancestry, folder_name};
 use pdm_api_types::resource::ResourcesStatus;
 use pdm_api_types::{PRIV_ACCESS_AUDIT, PRIV_ACCESS_MODIFY, PRIV_RESOURCE_AUDIT};
 use pdm_search::Search;
@@ -165,6 +165,7 @@ impl From<FolderPage> for VNode {
 enum Msg {
     Load,
     Loaded(Result<ResourcesStatus, Error>),
+    Edit(bool),
     Search(Search),
 }
 
@@ -174,6 +175,7 @@ struct FolderPageComp {
     last: Option<String>,
     load: Option<AsyncAbortGuard>,
     reload: Option<Timeout>,
+    editing: bool,
 }
 
 impl FolderPageComp {
@@ -240,6 +242,7 @@ impl Component for FolderPageComp {
             last: None,
             load: None,
             reload: None,
+            editing: false,
         }
     }
 
@@ -280,6 +283,7 @@ impl Component for FolderPageComp {
                     link.send_message(Msg::Load)
                 }));
             }
+            Msg::Edit(editing) => self.editing = editing,
             Msg::Search(search) => {
                 if let Some(provider) = get_search_provider(ctx) {
                     provider.search(search);
@@ -300,10 +304,21 @@ impl Component for FolderPageComp {
         if let Some(slot) = self.status_slot(ctx) {
             panel.add_tool(slot);
         }
+        if props.privileges.acl_modify {
+            panel.add_tool(
+                Button::new(tr!("Edit"))
+                    .icon_class("fa fa-pencil")
+                    .on_activate(ctx.link().callback(|_| Msg::Edit(true))),
+            );
+        }
         let on_search = ctx.link().callback(Msg::Search);
         if let Some(summary) = summary(props.folder(), self.status.data.as_ref(), on_search) {
             panel.add_child(summary);
         }
+        let editor = (self.editing && props.privileges.acl_modify).then(|| {
+            let done = ctx.link().callback(|_| Msg::Edit(false));
+            super::manager::edit_dialog(&props.catalog, &props.path, done)
+        });
         let products = Products::of(props.folder(), self.status.data.as_ref());
         let tabs = folder_tabs(props.folder(), &props.catalog, &props.privileges, products);
         // until the catalog, the permissions and the status are known, the tab that the route
@@ -327,6 +342,7 @@ impl Component for FolderPageComp {
                     .with_child(tabs)
                     .with_optional_child(route),
             )
+            .with_optional_child(editor)
             .into()
     }
 }
@@ -364,8 +380,8 @@ fn shown_tab_route(nav: &NavigationContext, tabs: &[Key]) -> Option<String> {
 /// `/resource` and `/`, as the server evaluates them.
 fn permission_paths(folder: &CatalogFolder) -> Rc<Vec<AttrValue>> {
     let mut paths: Vec<_> = folder
-        .chain()
-        .map(|path| AttrValue::from(format!("/folder/{path}")))
+        .ancestry()
+        .map(|path| AttrValue::from(folder_acl_path(path)))
         .collect();
     paths.reverse();
     paths.extend(["/resource".into(), "/".into()]);
@@ -378,7 +394,7 @@ fn permission_candidates(
     catalog: &FolderCatalog,
 ) -> Rc<Vec<AclPathCandidate>> {
     let mut candidates: Vec<_> = folder
-        .chain()
+        .ancestry()
         .filter_map(|path| catalog.folder(path))
         .filter(|f| f.openable())
         .map(|f| {

@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use anyhow::Error;
 use serde_json::Value;
 use yew::html::IntoEventCallback;
 use yew::virtual_dom::{VComp, VNode};
@@ -10,11 +9,11 @@ use pwt::prelude::*;
 use pwt::widget::form::{Checkbox, DisplayField, Field, FormContext, InputType};
 use pwt::widget::{Container, InputPanel};
 
-use proxmox_yew_comp::form::delete_empty_values;
+use crate::folders::{FolderCatalog, Placement, PlacementField};
+use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::{EditWindow, SchemaValidation};
 
-use proxmox_client::ApiResponseData;
 use proxmox_schema::ApiType;
 
 use super::NodeUrlList;
@@ -39,66 +38,70 @@ impl EditRemote {
     }
 }
 
-pub struct PdmEditRemote {}
-
-async fn load_remote(url: AttrValue) -> Result<ApiResponseData<Value>, Error> {
-    proxmox_yew_comp::http_get_full(&*url, None)
-        .await
-        .map_err(crate::shown_error)
-}
-
-impl Component for PdmEditRemote {
-    type Message = ();
-    type Properties = EditRemote;
-
-    fn create(_ctx: &Context<Self>) -> Self {
-        Self {}
-    }
-
-    fn view(&self, ctx: &Context<Self>) -> Html {
-        let props = ctx.props();
-        let url = format!(
-            "/remotes/remote/{}/config",
-            percent_encode_component(&props.remote_id)
-        );
-        EditWindow::new(tr!("Edit") + ": " + &tr!("Remote"))
-            .width(800)
-            .min_height(400)
-            .on_done(props.on_done.clone())
-            .loader((load_remote, url))
-            .renderer({
-                let remote_id = props.remote_id.clone();
-                move |form_ctx| edit_remote_input_panel(form_ctx, &remote_id)
-            })
-            .on_submit({
-                let url = format!(
-                    "/remotes/remote/{}",
-                    percent_encode_component(&props.remote_id)
-                );
-                move |form_ctx: FormContext| {
-                    let url = url.clone();
-                    async move {
-                        let mut data = form_ctx.get_submit_data();
-                        if data["disable"] == Value::Bool(false) {
-                            data["disable"] = Value::Null;
-                        }
-                        let data = delete_empty_values(&data, &["web-url", "disable"], true);
-
-                        proxmox_yew_comp::http_put(&url, Some(data))
-                            .await
-                            .map_err(crate::shown_error)
+#[function_component(PdmEditRemote)]
+fn pdm_edit_remote(props: &EditRemote) -> Html {
+    let catalog = use_context::<FolderCatalog>().unwrap_or_default();
+    let acl = use_context::<AclContext>().expect("no ACL context");
+    // the editor shows the home folder only to who may file the remote
+    let may_file = acl.check_privs(&["access", "acl"], pdm_api_types::PRIV_ACCESS_MODIFY);
+    let home = Placement::RemoteHome
+        .field(&catalog, &acl)
+        .object(&props.remote_id);
+    let url = format!(
+        "/remotes/remote/{}/config",
+        percent_encode_component(&props.remote_id)
+    );
+    let for_load = home.clone();
+    let for_submit = home.clone();
+    EditWindow::new(tr!("Edit") + ": " + &tr!("Remote"))
+        .width(800)
+        .min_height(400)
+        .on_done(props.on_done.clone())
+        .loader((move |url| for_load.clone().load(url), url))
+        .renderer({
+            let remote_id = props.remote_id.clone();
+            move |form_ctx| edit_remote_input_panel(form_ctx, &remote_id, may_file.then_some(&home))
+        })
+        .on_submit({
+            let url = format!(
+                "/remotes/remote/{}",
+                percent_encode_component(&props.remote_id)
+            );
+            move |form_ctx: FormContext| {
+                let url = url.clone();
+                let home = for_submit.clone();
+                let catalog = catalog.clone();
+                async move {
+                    let mut data = form_ctx.get_submit_data();
+                    if data["disable"] == Value::Bool(false) {
+                        data["disable"] = Value::Null;
                     }
+                    let data = home.update(&form_ctx, data, &["web-url", "disable"])?;
+
+                    if let Err(err) = proxmox_yew_comp::http_put::<()>(&url, Some(data)).await {
+                        home.reload_review(&form_ctx, &err);
+                        return Err(crate::shown_error(err));
+                    }
+                    catalog.refresh();
+                    Ok(())
                 }
-            })
-            .into()
-    }
+            }
+        })
+        .into()
 }
 
-fn edit_remote_input_panel(_form_ctx: &FormContext, remote_id: &str) -> Html {
-    InputPanel::new()
+fn edit_remote_input_panel(
+    form: &FormContext,
+    remote_id: &str,
+    home: Option<&PlacementField>,
+) -> Html {
+    // fixed labels, so that the fields stay in place when the review of a move adds its rows
+    let mut panel = InputPanel::new()
         .class(FlexFit)
         .padding(4)
         .width("auto")
+        .label_width("10rem")
+        .field_width("minmax(0, 1fr)")
         .with_field(
             tr!("Remote ID"),
             DisplayField::new()
@@ -133,16 +136,22 @@ fn edit_remote_input_panel(_form_ctx: &FormContext, remote_id: &str) -> Html {
                 .default(true)
                 .submit_on_value(false)
                 .submit_off_value(true),
-        )
-        .with_custom_child(
-            Container::new()
-                .key("nodes-title")
-                .padding_top(4)
-                .class("pwt-font-title-medium")
-                .with_child(tr!("Endpoints")),
-        )
-        .with_custom_child(NodeUrlList::new().name("nodes").key("nodes").padding_top(2))
-        .into()
+        );
+    if let Some(home) = home {
+        home.add_to(&mut panel, form);
+    }
+    panel.add_custom_child(
+        Container::new()
+            .key("nodes-title")
+            .padding_top(4)
+            .class("pwt-font-title-medium")
+            .with_child(tr!("Endpoints")),
+    );
+    panel.add_custom_child(NodeUrlList::new().name("nodes").key("nodes").padding_top(2));
+    if let Some(home) = home {
+        home.add_review_to(&mut panel, form);
+    }
+    panel.into()
 }
 
 impl From<EditRemote> for VNode {

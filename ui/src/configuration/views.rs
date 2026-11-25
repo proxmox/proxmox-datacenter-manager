@@ -7,7 +7,7 @@ use anyhow::{Error, bail};
 use pdm_api_types::{PRIV_RESOURCE_MODIFY, SINGLE_LINE_COMMENT_SCHEMA, VIEW_ID_SCHEMA};
 use yew::virtual_dom::{Key, VComp, VNode};
 
-use proxmox_yew_comp::form::delete_empty_values;
+use crate::folders::{FolderCatalog, FolderPath, Placement, PlacementField};
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::{
     AclContext, EditWindow, SchemaValidation, http_delete, http_get, http_post, http_put,
@@ -55,9 +55,7 @@ async fn create_view(
         data["layout"] = layout.into();
     }
 
-    let config: ViewConfig = serde_json::from_value(data)?;
-
-    http_post(base_url.as_str(), Some(serde_json::to_value(config)?))
+    http_post(base_url.as_str(), Some(data))
         .await
         .map_err(crate::shown_error)
 }
@@ -66,6 +64,7 @@ async fn update_view(
     base_url: AttrValue,
     form_ctx: FormContext,
     may_edit_filters: bool,
+    source: PlacementField,
 ) -> Result<(), Error> {
     let data = form_ctx.get_submit_data();
     let id = form_ctx.read().get_field_text("id");
@@ -75,7 +74,7 @@ async fn update_view(
     } else {
         &["comment"]
     };
-    let params = delete_empty_values(&data, deletable, true);
+    let params = source.update(&form_ctx, data, deletable)?;
     let id = percent_encode_component(&id);
 
     http_put(&format!("{base_url}/{id}"), Some(params))
@@ -108,6 +107,7 @@ impl From<ViewGrid> for VNode {
 }
 
 pub enum Msg {
+    Catalog(FolderCatalog),
     LoadFinished(Vec<ViewConfig>),
     Remove(Key),
     Reload,
@@ -124,6 +124,8 @@ pub enum ViewState {
 #[doc(hidden)]
 pub struct ViewGridComp {
     state: LoadableComponentState<ViewState>,
+    catalog: FolderCatalog,
+    _catalog_listener: ContextHandle<FolderCatalog>,
     store: Store<ViewConfig>,
     columns: Rc<Vec<DataTableHeader<ViewConfig>>>,
     selection: Selection,
@@ -140,6 +142,10 @@ impl ViewGridComp {
                 .flex(5)
                 .get_property(|value: &ViewConfig| value.id.as_str())
                 .sort_order(true)
+                .into(),
+            DataTableColumn::new(tr!("Source Folder"))
+                .flex(3)
+                .render(|v: &ViewConfig| html! { <FolderPath path={v.source_folder.clone()} /> })
                 .into(),
             DataTableColumn::new(tr!("# Included"))
                 .flex(1)
@@ -190,8 +196,14 @@ impl ViewGridComp {
     fn create_add_dialog(&self, ctx: &LoadableComponentContext<Self>) -> Html {
         let props = ctx.props();
         let store = self.store.clone();
+        let source = Placement::ViewSource
+            .field(&self.catalog, &self.acl_context)
+            .editable(true)
+            .large();
         EditWindow::new(tr!("Add") + ": " + &tr!("View"))
-            .renderer(move |form_ctx| input_panel(form_ctx, InputPanelMode::Create(store.clone())))
+            .renderer(move |form_ctx| {
+                input_panel(form_ctx, InputPanelMode::Create(store.clone()), &source)
+            })
             .on_submit({
                 let base_url = props.base_url.clone();
                 let store = self.store.clone();
@@ -207,24 +219,29 @@ impl ViewGridComp {
         let may_edit_filters = self
             .acl_context
             .check_privs(&["view"], PRIV_RESOURCE_MODIFY);
+        let source = Placement::ViewSource
+            .field(&self.catalog, &self.acl_context)
+            .object(&id)
+            .editable(may_edit_filters)
+            .large();
+        let for_load = source.clone();
+        let for_submit = source.clone();
         EditWindow::new(tr!("Edit") + ": " + &tr!("View"))
             .renderer(move |form_ctx| {
                 let mode = InputPanelMode::Edit {
                     id: id.clone(),
                     may_edit_filters,
                 };
-                input_panel(form_ctx, mode)
+                input_panel(form_ctx, mode, &source)
             })
             .on_submit({
                 let base_url = props.base_url.clone();
-                move |form| update_view(base_url.clone(), form, may_edit_filters)
+                move |form| {
+                    update_view(base_url.clone(), form, may_edit_filters, for_submit.clone())
+                }
             })
             .loader((
-                |url: AttrValue| async move {
-                    proxmox_yew_comp::http_get_full(&*url, None)
-                        .await
-                        .map_err(crate::shown_error)
-                },
+                move |url| for_load.clone().load(url),
                 format!(
                     "{}/{}",
                     props.base_url,
@@ -251,8 +268,14 @@ impl LoadableComponent for ViewGridComp {
             .link()
             .context(ctx.link().callback(Msg::UpdateAcl))
             .expect("acl context not present");
+        let (catalog, _catalog_listener) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::Catalog))
+            .expect("no folder catalog");
         Self {
             state: LoadableComponentState::new(),
+            catalog,
+            _catalog_listener,
             store: Store::with_extract_key(|config: &ViewConfig| config.id.as_str().into()),
             columns: Self::columns(),
             selection,
@@ -267,6 +290,7 @@ impl LoadableComponent for ViewGridComp {
         msg: Self::Message,
     ) -> bool {
         match msg {
+            Msg::Catalog(catalog) => self.catalog = catalog,
             Msg::LoadFinished(data) => self.store.set_data(data),
             Msg::Remove(key) => {
                 if let Some(rec) = self.store.read().lookup_record(&key) {
@@ -359,7 +383,7 @@ impl LoadableComponent for ViewGridComp {
         let base_url = ctx.props().base_url.clone();
         let link = ctx.link().clone();
         Box::pin(async move {
-            let data: Vec<ViewConfig> = http_get(base_url.as_str(), None)
+            let data = http_get(base_url.as_str(), None)
                 .await
                 .map_err(crate::shown_error)?;
             link.send_message(Msg::LoadFinished(data));
@@ -421,7 +445,7 @@ enum InputPanelMode {
     Edit { id: String, may_edit_filters: bool },
 }
 
-fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
+fn input_panel(form_ctx: &FormContext, mode: InputPanelMode, source: &PlacementField) -> Html {
     let include_all = form_ctx.read().get_field_checked("include-all");
     let is_create = matches!(mode, InputPanelMode::Create(_));
     // disabled fields are not submitted
@@ -447,7 +471,8 @@ fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
                 tr!("Copy Layout from"),
                 ViewSelector::new(store)
                     .placeholder(tr!("None"))
-                    .name("copy-from"),
+                    .name("copy-from")
+                    .submit(false),
             );
         }
         InputPanelMode::Edit { id, .. } => input_panel.add_field(
@@ -456,12 +481,12 @@ fn input_panel(form_ctx: &FormContext, mode: InputPanelMode) -> Html {
         ),
     }
 
+    source.add_to(&mut input_panel, form_ctx);
     input_panel
         .with_large_field(
             tr!("Include All"),
             Checkbox::new()
                 .name("include-all")
-                .box_label(tr!("Include all remotes and their resources."))
                 .default(is_create)
                 .disabled(filters_disabled),
         )

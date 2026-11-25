@@ -115,6 +115,13 @@ impl Component for PdmWizardPageSummary {
                     .key("create-token-display"),
             );
 
+        let catalog = crate::folders::FolderCatalog::get(ctx.link());
+        if let Some(path) = data["folder"]
+            .as_str()
+            .filter(|path| catalog.openable(path))
+        {
+            input.add_field(tr!("Folder"), DisplayField::new().value(path.to_owned()));
+        }
         if props.remote_type == RemoteType::Pbs {
             input = input.with_right_field(
                 tr!("Hostname"),

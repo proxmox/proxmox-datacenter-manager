@@ -3,10 +3,11 @@ use std::rc::Rc;
 use anyhow::Error;
 use html::IntoEventCallback;
 use serde::{Deserialize, Serialize};
+use yew::context::ContextHandle;
 use yew::virtual_dom::{Key, VComp, VNode};
 
 use proxmox_schema::property_string::PropertyString;
-use proxmox_yew_comp::{SchemaValidation, WizardPageRenderInfo};
+use proxmox_yew_comp::{AclContext, SchemaValidation, WizardPageRenderInfo};
 use pwt::{
     AsyncPool,
     css::FlexFit,
@@ -17,12 +18,14 @@ use pwt::{
     },
 };
 
+use pdm_api_types::PRIV_ACCESS_MODIFY;
 use pdm_api_types::remotes::{NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType};
 
 use pwt_macros::builder;
 
 use super::connection_attempt::{ConnectionAttempt, attempt_mask, failure_notice};
 use super::wizard_page_connect::ConnectParams;
+use crate::folders::{FolderCatalog, Placement};
 use crate::{get_nodename, widget::RemoteRealmSelector};
 
 #[derive(Clone, PartialEq, Properties)]
@@ -57,10 +60,16 @@ pub struct PdmWizardPageInfo {
     async_pool: AsyncPool,
     attempt: Option<ConnectionAttempt>,
     scan_id: usize,
+    acl: Option<AclContext>,
+    catalog: FolderCatalog,
+    _acl_handle: Option<ContextHandle<AclContext>>,
+    _catalog_handle: Option<ContextHandle<FolderCatalog>>,
 }
 
 pub enum Msg {
     ToggleCreateToken(bool),
+    Acl(AclContext),
+    Catalog(FolderCatalog),
     FormChange,
     Connect,
     ConnectResult {
@@ -243,6 +252,13 @@ impl Component for PdmWizardPageInfo {
             }
         });
 
+        // the folder field appears and fills once the permissions and the catalog are loaded
+        let (acl, _acl_handle) = ctx.link().context(ctx.link().callback(Msg::Acl)).unzip();
+        let (catalog, _catalog_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::Catalog))
+            .unzip();
+
         Self {
             server_info: None,
             user_mode: true,
@@ -253,6 +269,10 @@ impl Component for PdmWizardPageInfo {
             async_pool: AsyncPool::new(),
             attempt: None,
             scan_id: 0,
+            acl,
+            catalog: catalog.unwrap_or_default(),
+            _acl_handle,
+            _catalog_handle,
         }
     }
 
@@ -262,6 +282,8 @@ impl Component for PdmWizardPageInfo {
             Msg::ToggleCreateToken(create_token) => {
                 self.user_mode = create_token;
             }
+            Msg::Acl(acl) => self.acl = Some(acl),
+            Msg::Catalog(catalog) => self.catalog = catalog,
             Msg::FormChange => {
                 let form_ctx = &props.info.form_ctx;
                 Self::update_credentials(form_ctx);
@@ -351,7 +373,7 @@ impl Component for PdmWizardPageInfo {
             Some(info) => (info.hostname, info.fingerprint),
             None => (Default::default(), None),
         };
-        let input_panel = InputPanel::new()
+        let mut input_panel = InputPanel::new()
             .class(FlexFit)
             .padding(4)
             .with_field(
@@ -448,6 +470,14 @@ impl Component for PdmWizardPageInfo {
                 "",
                 Field::new().name("authid").required(true),
             );
+        if let Some(acl) = &self.acl {
+            // only access administrators may file a remote
+            if acl.check_privs(&["access", "acl"], PRIV_ACCESS_MODIFY) {
+                Placement::RemoteHome
+                    .field(&self.catalog, acl)
+                    .add_to(&mut input_panel, &props.info.form_ctx);
+            }
+        }
         let content = Column::new()
             .class(FlexFit)
             .with_child(Row::new().with_child(input_panel))

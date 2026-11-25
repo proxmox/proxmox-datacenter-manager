@@ -1,16 +1,24 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use pdm_api_types::folders::{FolderListEntry, folder_ancestry, folder_name, folder_parent};
+use pdm_api_types::folders::{
+    FolderListEntry, folder_acl_path, folder_ancestry, folder_name, folder_order, folder_parent,
+};
 use pdm_api_types::remotes::{Remote, RemoteType};
+use pdm_client::ConfigDigest;
 use pwt::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::RemoteListCacheEntry;
 
 mod inventory;
+mod manager;
+mod placement;
+mod review;
 mod summary;
 pub(crate) use inventory::{FolderInventory, FolderUnavailable};
+pub(crate) use manager::FolderManager;
+pub(crate) use placement::{FolderPath, Placement, PlacementField, RemoteFolder};
 
 const ROUTE_PREFIX: &str = "folder:";
 
@@ -27,6 +35,14 @@ pub(crate) fn folder_route_path(route: &str) -> Option<String> {
         .map(|path| path.replace(':', "/"))
 }
 
+/// The path of folder `name` in `parent`, an empty parent being the top level.
+pub(crate) fn join_path(parent: &str, name: &str) -> String {
+    match parent {
+        "" => name.to_owned(),
+        parent => format!("{parent}/{name}"),
+    }
+}
+
 /// The folder whose page shows a component, which limits its data to that folder's subtree.
 #[derive(Clone, PartialEq)]
 pub(crate) struct FolderScope(String);
@@ -38,15 +54,22 @@ impl FolderScope {
     }
 }
 
-/// The folders and remotes visible to the session, as listed by the server.
+/// The folders and remotes visible to the session, as listed by the server, with the revision of
+/// the folder configuration that folder administrators get.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogData {
     folders: Vec<FolderListEntry>,
+    #[serde(default)]
+    digest: Option<ConfigDigest>,
     remotes: Vec<RemoteListCacheEntry>,
 }
 
 impl CatalogData {
-    pub fn new(folders: Vec<FolderListEntry>, remotes: &[Remote]) -> Self {
+    pub fn new(
+        folders: Vec<FolderListEntry>,
+        digest: Option<ConfigDigest>,
+        remotes: &[Remote],
+    ) -> Self {
         let remotes = remotes
             .iter()
             .map(|r| RemoteListCacheEntry {
@@ -56,7 +79,11 @@ impl CatalogData {
                 disabled: r.is_disabled(),
             })
             .collect();
-        Self { folders, remotes }
+        Self {
+            folders,
+            digest,
+            remotes,
+        }
     }
 }
 
@@ -128,13 +155,13 @@ impl CatalogFolder {
     }
 
     /// The paths from the top-level folder down to this folder.
-    pub fn chain(&self) -> impl Iterator<Item = &str> {
+    pub fn ancestry(&self) -> impl Iterator<Item = &str> {
         folder_ancestry(self.path())
     }
 
     /// The number of levels from the top level down to this folder.
     pub fn depth(&self) -> usize {
-        self.chain().count()
+        self.ancestry().count()
     }
 
     /// The main menu route of the folder page.
@@ -148,7 +175,7 @@ impl CatalogFolder {
     }
 
     pub fn acl_path(&self) -> String {
-        format!("/folder/{}", self.path())
+        folder_acl_path(self.path())
     }
 
     pub fn pve_remotes(&self) -> usize {
@@ -167,13 +194,17 @@ impl CatalogFolder {
 #[derive(Default, PartialEq)]
 struct CatalogIndex {
     folders: BTreeMap<String, CatalogFolder>,
+    /// The paths in tree order.
+    order: Vec<String>,
     children: BTreeMap<Option<String>, Vec<String>>,
+    digest: Option<ConfigDigest>,
     remotes: Vec<RemoteListCacheEntry>,
 }
 
 impl From<&CatalogData> for CatalogIndex {
     fn from(data: &CatalogData) -> Self {
         let mut index = Self {
+            digest: data.digest.clone(),
             remotes: data.remotes.clone(),
             ..Default::default()
         };
@@ -185,8 +216,9 @@ impl From<&CatalogData> for CatalogIndex {
             };
             index.folders.insert(folder.path().to_owned(), folder);
         }
-        // in path order, which lists the subfolders of a folder by name
-        for path in index.folders.keys() {
+        index.order = index.folders.keys().cloned().collect();
+        index.order.sort_by(|a, b| folder_order(a, b));
+        for path in &index.order {
             let parent = folder_parent(path).map(str::to_owned);
             index.children.entry(parent).or_default().push(path.clone());
         }
@@ -226,6 +258,12 @@ impl FolderCatalog {
         }
     }
 
+    pub(crate) fn get<C: Component>(link: &yew::html::Scope<C>) -> Self {
+        link.context::<Self>(Callback::noop())
+            .map(|(catalog, _)| catalog)
+            .unwrap_or_default()
+    }
+
     /// Drop the catalog of the previous session.
     pub fn reset(&mut self) {
         *self = Self::new(self.refresh.clone());
@@ -259,6 +297,19 @@ impl FolderCatalog {
 
     pub fn folder(&self, path: &str) -> Option<&CatalogFolder> {
         self.index.folders.get(path)
+    }
+
+    /// The folders in tree order.
+    pub fn folders(&self) -> impl Iterator<Item = &CatalogFolder> {
+        self.index
+            .order
+            .iter()
+            .map(|path| &self.index.folders[path])
+    }
+
+    /// The revision of the folder configuration, for folder administrators only.
+    pub fn digest(&self) -> Option<&ConfigDigest> {
+        self.index.digest.as_ref()
     }
 
     /// The direct subfolders of `parent`, or the top-level folders, by name.
@@ -401,5 +452,25 @@ mod tests {
         );
         assert_ne!(folder_route("vienna/test"), folder_route("berlin/test"));
         assert_eq!(folder_route_path("remote-vienna"), None);
+    }
+
+    #[test]
+    fn folders_list_as_a_tree() {
+        let catalog = test_catalog(json!({
+            "folders": [
+                {"folder": "europe", "ancestor-only": false},
+                {"folder": "europe-west", "ancestor-only": false},
+                {"folder": "europe.x", "ancestor-only": false},
+                {"folder": "europe/austria", "ancestor-only": false},
+            ],
+            "remotes": [],
+        }));
+        let paths: Vec<_> = catalog.folders().map(CatalogFolder::path).collect();
+        assert_eq!(
+            paths,
+            ["europe", "europe/austria", "europe-west", "europe.x"]
+        );
+        assert_eq!(join_path("", "eu"), "eu");
+        assert_eq!(join_path("eu", "at"), "eu/at");
     }
 }

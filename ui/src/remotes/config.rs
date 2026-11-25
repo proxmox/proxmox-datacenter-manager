@@ -13,6 +13,7 @@ use crate::remotes::edit_remote::EditRemote;
 use crate::remotes::remove_remote::RemoveRemote;
 use crate::remotes::{remote_status_display, updates};
 
+use pdm_api_types::folders::folder_relative;
 use pdm_api_types::remotes::{Remote, RemoteStatusSummary};
 use pdm_api_types::resource::RemoteStatus;
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
@@ -32,7 +33,7 @@ use pwt::widget::{
 };
 
 use proxmox_yew_comp::{
-    LoadableComponent, LoadableComponentContext, LoadableComponentMaster, LoadableComponentScope,
+    LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
     LoadableComponentScopeExt, LoadableComponentState,
 };
 
@@ -126,6 +127,7 @@ pub enum Msg {
         Result<Vec<RemoteStatusSummary>, String>,
     ),
     UpdateAcl(AclContext),
+    UpdateCatalog(crate::folders::FolderCatalog),
 }
 
 pub struct PbsRemoteConfigPanel {
@@ -142,6 +144,7 @@ pub struct PbsRemoteConfigPanel {
     folder: Option<String>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
+    _catalog_handle: ContextHandle<crate::folders::FolderCatalog>,
 }
 
 pwt::impl_deref_mut_property!(
@@ -189,8 +192,12 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             move |_| link.send_redraw()
         });
 
+        let (catalog, _catalog_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateCatalog))
+            .expect("no folder catalog");
         let folder = crate::folders::FolderScope::of(ctx.link());
-        let remote_list_columns = remote_list_columns(ctx.link().clone());
+        let remote_list_columns = remote_list_columns(ctx, &catalog, folder.as_deref());
 
         let (acl_context, _acl_context_handle) = ctx
             .link()
@@ -203,6 +210,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             selection,
             remote_list_columns,
             folder,
+            _catalog_handle,
             load_error: None,
             loaded: false,
             refresh_versions: Cell::new(ctx.props().visible),
@@ -277,6 +285,11 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 }
                 true
             }
+            Msg::UpdateCatalog(catalog) => {
+                self.remote_list_columns =
+                    remote_list_columns(ctx, &catalog, self.folder.as_deref());
+                true
+            }
             Msg::UpdateAcl(acl_context) => {
                 self.acl_context = acl_context;
                 true
@@ -300,6 +313,23 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             self.acl_context
                 .check_privs(&["resource", id], PRIV_RESOURCE_AUDIT)
         });
+        let can_remove_home = self
+            .acl_context
+            .check_privs(&["access", "acl"], pdm_api_types::PRIV_ACCESS_MODIFY)
+            || !self.selection.selected_key().is_some_and(|key| {
+                self.store
+                    .read()
+                    .lookup_record(&key)
+                    .is_some_and(|e| e.remote.folder.is_some())
+            });
+        let show_writes = self.folder.is_none()
+            || may_add_or_remove
+            || self
+                .store
+                .read()
+                .data()
+                .iter()
+                .any(|e| may_edit_remote(&self.acl_context, &e.remote.id));
         let has_details = self.selection.selected_key().is_some_and(|key| {
             let store = self.store.read();
             store
@@ -313,7 +343,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
         let toolbar = Toolbar::new()
             .class("pwt-overflow-hidden")
             .class("pwt-border-bottom")
-            .with_child(
+            .with_optional_child(show_writes.then(|| {
                 Tooltip::new(
                     MenuButton::new(tr!("Add"))
                         .show_arrow(true)
@@ -339,25 +369,28 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .tip(
                     (!may_add_or_remove)
                         .then(|| tr!("Requires the {0} privilege", "Resource.Modify")),
-                ),
-            )
+                )
+            }))
             .with_spacer()
-            .with_child(
+            .with_optional_child(show_writes.then(|| {
                 Tooltip::new(
                     Button::new(tr!("Edit"))
                         .disabled(!may_edit)
                         .on_activate(link.change_view_callback(|_| Some(ViewState::Edit))),
                 )
-                .tip(blocked(may_edit, "Resource.Modify")),
-            )
-            .with_child(
+                .tip(blocked(may_edit, "Resource.Modify"))
+            }))
+            .with_optional_child(show_writes.then(|| {
                 Tooltip::new(
                     Button::new(tr!("Remove"))
-                        .disabled(selected.is_none() || !may_add_or_remove)
+                        .disabled(selected.is_none() || !may_add_or_remove || !can_remove_home)
                         .on_activate(link.change_view_callback(|_| Some(ViewState::Remove))),
                 )
-                .tip(blocked(may_add_or_remove, "Resource.Modify")),
-            )
+                .tip(
+                    blocked(may_add_or_remove, "Resource.Modify")
+                        .or_else(|| blocked(can_remove_home, "Access.Modify")),
+                )
+            }))
             .with_child(
                 Tooltip::new(
                     Button::new(tr!("Check Certificate"))
@@ -469,9 +502,17 @@ impl PbsRemoteConfigPanel {
         ctx: &LoadableComponentContext<Self>,
         remote_type: RemoteType,
     ) -> Html {
+        let catalog = crate::folders::FolderCatalog::get(ctx.link());
         super::AddWizard::new(remote_type)
             .on_close(ctx.link().change_view_callback(|_| None))
-            .on_submit(move |ctx| create_remote(ctx, remote_type))
+            .on_submit(move |data| {
+                let catalog = catalog.clone();
+                async move {
+                    create_remote(data, remote_type).await?;
+                    catalog.refresh();
+                    Ok(())
+                }
+            })
             .into()
     }
 
@@ -513,9 +554,12 @@ impl From<RemoteConfigPanel> for VNode {
 }
 
 fn remote_list_columns(
-    link: LoadableComponentScope<PbsRemoteConfigPanel>,
+    ctx: &LoadableComponentContext<PbsRemoteConfigPanel>,
+    catalog: &crate::folders::FolderCatalog,
+    folder: Option<&str>,
 ) -> Rc<Vec<DataTableHeader<RemoteEntry>>> {
-    Rc::new(vec![
+    let link = ctx.link().clone();
+    let mut columns = vec![
         DataTableColumn::new(tr!("Remote ID"))
             .width("200px")
             .render(|item: &RemoteEntry| {
@@ -626,7 +670,30 @@ fn remote_list_columns(
                 }
             })
             .into(),
-    ])
+    ];
+    if catalog.subfolders(folder).next().is_some() {
+        let scope = folder.map(str::to_owned);
+        let catalog = catalog.clone();
+        columns.insert(
+            1,
+            DataTableColumn::new(tr!("Folder"))
+                .width("12rem")
+                .render(move |entry: &RemoteEntry| {
+                    let home = entry.remote.folder.as_deref();
+                    home.and_then(|path| catalog.folder(path))
+                        .filter(|f| f.openable())
+                        .and_then(|f| match &scope {
+                            None => Some(f.path().to_owned()),
+                            // the path below the folder of the page, empty for a remote in it
+                            Some(scope) => folder_relative(scope, f.path()).map(str::to_owned),
+                        })
+                        .unwrap_or_default()
+                        .into()
+                })
+                .into(),
+        );
+    }
+    Rc::new(columns)
 }
 
 /// The connection state, with an action for the details of a state that needs explaining. The

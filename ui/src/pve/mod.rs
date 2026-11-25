@@ -37,6 +37,7 @@ use pdm_ui_shared::guest_actions::NotPossible;
 pub use pdm_ui_shared::guest_actions::{PowerAction, guest_status, is_ha_managed};
 use proxmox_deb_version::Version;
 
+use crate::folders::RemoteFolder;
 use crate::remotes::RemoteCertCheck;
 use crate::renderer::lines;
 use crate::{LoadResult, extract_package_version, get_deep_url, get_remote};
@@ -1137,9 +1138,18 @@ impl LoadableComponent for PveRemoteComp {
 
         let title: Html = Row::new()
             .gap(2)
-            .class(AlignItems::Center)
+            .class(AlignItems::Baseline)
             .with_child(Fa::new("server"))
-            .with_child(tr! {"Remote '{0}'", ctx.props().remote})
+            .with_child(
+                Container::new()
+                    .class("pdm-remote-title")
+                    .with_child(
+                        Container::from_tag("span")
+                            .class("pwt-text-truncate")
+                            .with_child(tr! {"Remote '{0}'", ctx.props().remote}),
+                    )
+                    .with_child(html! { <RemoteFolder remote={ctx.props().remote.clone()} /> }),
+            )
             .into();
 
         let content =

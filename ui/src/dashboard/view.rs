@@ -450,12 +450,15 @@ impl ViewComp {
     fn add_wizard(&self, ctx: &yew::Context<Self>) -> Option<AddWizard> {
         self.show_create_wizard.map(|remote_type| {
             let link = ctx.link().clone();
+            let catalog = crate::folders::FolderCatalog::get(ctx.link());
             AddWizard::new(remote_type)
                 .on_close(ctx.link().callback(|_| Msg::CreateWizard(None)))
                 .on_submit(move |data| {
                     let link = link.clone();
+                    let catalog = catalog.clone();
                     async move {
                         crate::remotes::create_remote(data, remote_type).await?;
+                        catalog.refresh();
                         link.send_message(Msg::RemoteAdded);
                         Ok(())
                     }

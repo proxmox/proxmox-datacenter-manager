@@ -33,6 +33,7 @@ use pdm_api_types::resource::{
 };
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_SYS_CONSOLE};
 
+use crate::folders::RemoteFolder;
 use crate::pbs::node::PbsNodePanel;
 use crate::pbs::tree::PbsTree;
 use crate::remotes::RemoteCertCheck;
@@ -207,9 +208,18 @@ impl LoadableComponent for PbsRemoteComp {
 
         let title: Html = Row::new()
             .gap(2)
-            .class(AlignItems::Center)
+            .class(AlignItems::Baseline)
             .with_child(Fa::new("server"))
-            .with_child(tr! {"Remote '{0}'", ctx.props().remote})
+            .with_child(
+                Container::new()
+                    .class("pdm-remote-title")
+                    .with_child(
+                        Container::from_tag("span")
+                            .class("pwt-text-truncate")
+                            .with_child(tr! {"Remote '{0}'", ctx.props().remote}),
+                    )
+                    .with_child(html! { <RemoteFolder remote={ctx.props().remote.clone()} /> }),
+            )
             .into();
 
         NavigationContainer::new()
