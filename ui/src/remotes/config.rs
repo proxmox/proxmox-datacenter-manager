@@ -603,15 +603,22 @@ fn remote_list_columns(
 /// details of any state open from the toolbar.
 fn render_status(status: &RemoteStatusSummary, on_details: Callback<()>) -> Html {
     let (icon, text) = remote_status_display(&status.status);
-    let on_details = (status.status != RemoteStatus::Good).then_some(on_details);
-    render_connection(Fa::from(icon), text, on_details)
+    let label = match status.same_cluster.len() {
+        0 if status.status == RemoteStatus::Good => None,
+        0 => Some(tr!("Details")),
+        count => Some(tr!(
+            "Same cluster as remote {0}" | "Same cluster as remotes {0}" % count,
+            status.same_cluster.join(", ")
+        )),
+    };
+    render_connection(Fa::from(icon), text, label.map(|label| (label, on_details)))
 }
 
 /// A connection state with the action for its details at the end of the column, so that the
 /// actions line up. Without details the room of the action stays, so all rows keep their height.
-fn render_connection(icon: Fa, text: String, on_details: Option<Callback<()>>) -> Html {
-    let action: Html = match on_details {
-        Some(on_details) => details_action(tr!("Details"), None, on_details).into(),
+fn render_connection(icon: Fa, text: String, details: Option<(String, Callback<()>)>) -> Html {
+    let action: Html = match details {
+        Some((label, on_details)) => details_action(label, None, on_details).into(),
         None => Container::from_tag("i")
             .class("pwt-action-icon")
             .style("visibility", "hidden")
@@ -662,7 +669,11 @@ fn status_details(status: &RemoteStatusSummary, single_endpoint: bool) -> Vec<De
         DetailsSection::new(tr!("Connection"))
             .row(tr!("Result"), result)
             .optional_row(tr!("Error"), status.collection.error.clone())
-            .row(tr!("Last successful metric collection"), last_collection),
+            .row(tr!("Last successful metric collection"), last_collection)
+            .optional_row(
+                tr!("Same cluster as"),
+                (!status.same_cluster.is_empty()).then(|| status.same_cluster.join(", ")),
+            ),
     ];
 
     // The "Error" row of a remote with a single endpoint already says why it is unreachable. The
@@ -851,6 +862,17 @@ mod tests {
                 ("192.0.2.2".to_string(), "connection refused".to_string()),
                 ("192.0.2.3".to_string(), "connection refused".to_string()),
             ]
+        );
+
+        // the other remotes of the same cluster close the connection section
+        let twice = RemoteStatusSummary {
+            same_cluster: vec!["pve-b".to_string(), "pve-c".to_string()],
+            ..cluster
+        };
+        let sections = status_details(&twice, false);
+        assert_eq!(
+            sections[0].rows.last(),
+            Some(&("Same cluster as".to_string(), "pve-b, pve-c".to_string()))
         );
     }
 }
