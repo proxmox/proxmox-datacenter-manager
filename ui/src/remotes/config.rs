@@ -55,6 +55,13 @@ struct RemoteEntry {
     status: Option<RemoteStatusSummary>,
 }
 
+impl RemoteEntry {
+    /// The status that the details show, a disabled remote is not queried and has none of its own.
+    fn details(&self) -> Option<&RemoteStatusSummary> {
+        self.status.as_ref().filter(|_| !self.remote.is_disabled())
+    }
+}
+
 async fn delete_item(key: Key, delete_token: bool) -> Result<(), Error> {
     let id = key.to_string();
     let param = Some(json!({
@@ -267,6 +274,12 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             self.acl_context
                 .check_privs(&["resource", id], PRIV_RESOURCE_AUDIT)
         });
+        let has_details = self.selection.selected_key().is_some_and(|key| {
+            let store = self.store.read();
+            store
+                .lookup_record(&key)
+                .is_some_and(|entry| entry.details().is_some())
+        });
         let blocked = |allowed: bool, privilege: &str| {
             (selected.is_some() && !allowed).then(|| tr!("Requires the {0} privilege", privilege))
         };
@@ -328,6 +341,14 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                         ),
                 )
                 .tip(blocked(may_check, "Resource.Audit")),
+            )
+            .with_child(
+                Button::new(tr!("Details"))
+                    .disabled(!has_details)
+                    .on_activate(link.change_view_callback({
+                        let selection = self.selection.clone();
+                        move |_| selection.selected_key().map(ViewState::Details)
+                    })),
             )
             .with_flex_spacer()
             .with_child({
@@ -400,7 +421,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             ViewState::Details(key) => {
                 let store = self.store.read();
                 let entry = store.lookup_record(key)?;
-                let status = entry.status.as_ref()?;
+                let status = entry.details()?;
                 let dialog = details_dialog(
                     tr!("Remote {0}", key.to_string()),
                     &status_details(status, entry.remote.nodes.len() == 1),
@@ -578,9 +599,12 @@ fn remote_list_columns(
     ])
 }
 
+/// The connection state, with an action for the details of a state that needs explaining. The
+/// details of any state open from the toolbar.
 fn render_status(status: &RemoteStatusSummary, on_details: Callback<()>) -> Html {
     let (icon, text) = remote_status_display(&status.status);
-    render_connection(Fa::from(icon), text, Some(on_details))
+    let on_details = (status.status != RemoteStatus::Good).then_some(on_details);
+    render_connection(Fa::from(icon), text, on_details)
 }
 
 /// A connection state with the action for its details at the end of the column, so that the
