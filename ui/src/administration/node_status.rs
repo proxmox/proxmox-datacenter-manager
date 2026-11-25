@@ -8,15 +8,15 @@ use proxmox_time::epoch_i64;
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
 use proxmox_yew_comp::utils::{copy_text_to_clipboard, render_epoch};
 use proxmox_yew_comp::{
-    ConfirmButton, NodeStatusPanel, RRDGraph, RRDGrid, RRDTimeframe, RRDTimeframeSelector, Series,
-    http_post, rrd_value_renderer,
+    AclContext, ConfirmButton, NodeStatusPanel, RRDGraph, RRDGrid, RRDTimeframe,
+    RRDTimeframeSelector, Series, http_post, rrd_value_renderer,
 };
 use pwt::AsyncAbortGuard;
 use pwt::css::JustifyContent;
 use pwt::prelude::*;
-use pwt::widget::{Button, Column, Container, MessageBox, Row};
+use pwt::widget::{Button, Column, Container, MessageBox, Row, Tooltip};
 
-use pdm_api_types::rrddata::PdmNodeDatapoint;
+use pdm_api_types::{PRIV_SYS_POWER_MANAGEMENT, rrddata::PdmNodeDatapoint};
 
 use crate::{get_nodename, renderer};
 
@@ -49,6 +49,7 @@ enum Msg {
     ShowSystemReport(bool),
     ShowPackageVersions(bool),
     RrdLoadFinished(Result<Vec<PdmNodeDatapoint>, proxmox_client::Error>),
+    UpdateAcl(AclContext),
 }
 
 struct PdmNodeStatus {
@@ -81,6 +82,8 @@ struct PdmNodeStatus {
     power_command_notice: Option<NodePowerCommand>,
     show_system_report: bool,
     show_package_versions: bool,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 
     // replaced by every graph load, which aborts a load for a previous timeframe
     rrd_load_guard: Option<AsyncAbortGuard>,
@@ -259,6 +262,10 @@ impl Component for PdmNodeStatus {
 
     fn create(ctx: &yew::Context<Self>) -> Self {
         ctx.link().send_message(Msg::ReloadRrd);
+        let (acl_context, _acl_context_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::UpdateAcl))
+            .expect("acl context not present");
 
         Self {
             time_data: Rc::new(Vec::new()),
@@ -293,11 +300,17 @@ impl Component for PdmNodeStatus {
             power_command_notice: None,
             show_system_report: false,
             show_package_versions: false,
+            acl_context,
+            _acl_context_handle,
         }
     }
 
     fn update(&mut self, ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
         match msg {
+            Msg::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
+                true
+            }
             Msg::RebootOrShutdown(command) => {
                 self.change_power_state(ctx, command);
                 false
@@ -435,6 +448,12 @@ impl Component for PdmNodeStatus {
     }
 
     fn view(&self, ctx: &yew::Context<Self>) -> Html {
+        let may_power = self
+            .acl_context
+            .check_privs(&["system", "status"], PRIV_SYS_POWER_MANAGEMENT);
+        let power_tip =
+            (!may_power).then(|| tr!("Requires the {0} privilege", "Sys.PowerManagement"));
+
         Column::new()
             .class(pwt::css::FlexFit)
             .with_child(
@@ -462,28 +481,36 @@ impl Component for PdmNodeStatus {
                             )
                             .with_flex_spacer()
                             .with_child(
-                                ConfirmButton::new(tr!("Reboot Datacenter Manager"))
-                                    .dangerous(true)
-                                    .confirm_message(tr!(
-                                        "Are you sure you want to reboot the node?"
-                                    ))
-                                    .on_activate(ctx.link().callback(|_| {
-                                        Msg::RebootOrShutdown(NodePowerCommand::Reboot)
-                                    }))
-                                    .class(pwt::css::ColorScheme::Neutral)
-                                    .icon_class("fa pwt-color-warning fa-undo"),
+                                Tooltip::new(
+                                    ConfirmButton::new(tr!("Reboot Datacenter Manager"))
+                                        .dangerous(true)
+                                        .disabled(!may_power)
+                                        .confirm_message(tr!(
+                                            "Are you sure you want to reboot the node?"
+                                        ))
+                                        .on_activate(ctx.link().callback(|_| {
+                                            Msg::RebootOrShutdown(NodePowerCommand::Reboot)
+                                        }))
+                                        .class(pwt::css::ColorScheme::Neutral)
+                                        .icon_class("fa pwt-color-warning fa-undo"),
+                                )
+                                .tip(power_tip.clone()),
                             )
                             .with_child(
-                                ConfirmButton::new(tr!("Shutdown Datacenter Manager"))
-                                    .dangerous(true)
-                                    .confirm_message(tr!(
-                                        "Are you sure you want to shut down the node?"
-                                    ))
-                                    .on_activate(ctx.link().callback(|_| {
-                                        Msg::RebootOrShutdown(NodePowerCommand::Shutdown)
-                                    }))
-                                    .class(pwt::css::ColorScheme::Neutral)
-                                    .icon_class("fa pwt-color-error fa-power-off"),
+                                Tooltip::new(
+                                    ConfirmButton::new(tr!("Shutdown Datacenter Manager"))
+                                        .dangerous(true)
+                                        .disabled(!may_power)
+                                        .confirm_message(tr!(
+                                            "Are you sure you want to shut down the node?"
+                                        ))
+                                        .on_activate(ctx.link().callback(|_| {
+                                            Msg::RebootOrShutdown(NodePowerCommand::Shutdown)
+                                        }))
+                                        .class(pwt::css::ColorScheme::Neutral)
+                                        .icon_class("fa pwt-color-error fa-power-off"),
+                                )
+                                .tip(power_tip),
                             ),
                     ),
             )
