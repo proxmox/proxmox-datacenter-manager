@@ -71,8 +71,13 @@ every 30 seconds.
   from another remote, the "Add Remote" wizard refuses the duplicate.
 * **Version**: The installed version of Proxmox VE or Proxmox Backup Server, as found by the last
   update check. Update checks run every six hours and when using "Refresh all" under "Remotes >
-  Updates". If the nodes of a cluster run different versions, the highest one is shown with an
-  information icon, which opens the same details with the version of each node.
+  Updates". Proxmox Datacenter Manager also refreshes a node after observing a finished package
+  index update task, such as one started by Proxmox VE's "Refresh" button or daily ``pveupdate``
+  job. For Proxmox VE, this is best effort: only recent tasks are listed, and tasks of other users
+  appear only if the remote's API token has ``Sys.Audit`` on ``/``. For Proxmox Backup Server, it
+  applies to tasks tracked by Proxmox Datacenter Manager, including updates started from it. If the
+  nodes of a cluster run different versions, the highest one is shown with an information icon that
+  opens the details dialog with each node's version.
 
 The column **Last Collection**, the time since metrics were last collected successfully, can be
 shown through the "Columns" entry in the menu of any column header.

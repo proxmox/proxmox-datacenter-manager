@@ -101,10 +101,10 @@ The following widgets are available:
   configured geographic location. Markers are colored by the remote's status,
   and markers that are close together are clustered as you zoom out.
 - The `updates` widget shows how many nodes are up to date, have pending
-  updates, or could not be checked. It uses the update status last fetched from
-  the remotes, which happens every six hours and when refreshing it in the
-  "Updates" tab of the "Remotes" menu. In a view, it covers the nodes of the
-  view. If you have audit access to remotes, clicking a row opens that tab.
+  updates, or could not be checked, using the update status last fetched from
+  the remotes (see :ref:`remote_status`). In a view, it covers the nodes of the
+  view. If you have audit access to remotes, clicking a row opens the "Updates"
+  tab under "Remotes".
 - The `ceph` widget shows how many Ceph clusters report each health state, as
   in the cluster list of the "Ceph" menu. Unreachable clusters count as
   warnings, and clusters that are gone count as errors. If health checks are
