@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gloo_timers::callback::Timeout;
-use pdm_api_types::resource::GuestType;
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 use yew::html::{IntoEventCallback, IntoPropValue};
@@ -18,11 +17,10 @@ use pwt_macros::builder;
 
 use crate::dashboard::view::EditingMessage;
 use crate::dashboard::view::row_element::RowElement;
-use crate::dashboard::view::widget_options::WidgetOptions;
+use crate::dashboard::view::widget_options::{WidgetOptions, widget_type_name};
 
-use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::views::{
-    LeaderboardType, NodeResourceType, RowWidget, TaskSummaryGrouping, ViewLayout, WidgetType,
+    LeaderboardType, RowWidget, TaskSummaryGrouping, ViewLayout, WidgetType,
 };
 
 #[derive(Properties, PartialEq)]
@@ -324,7 +322,8 @@ impl Component for RowViewComp {
                 self.current_layout[coords.row][coords.item].1.flex = Some(flex.max(1) as f32);
             }
             Msg::AddWidget(coords, widget_type) => {
-                add_widget(&mut self.current_layout, coords, widget_type);
+                let position = add_widget(&mut self.current_layout, coords, widget_type);
+                self.edited_widget = Some(position);
             }
             Msg::RemoveWidget(coords) => {
                 let (key, _) = self.current_layout[coords.row].remove(coords.item);
@@ -707,173 +706,40 @@ impl Component for RowViewComp {
 }
 
 fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
-    let create_callback = |widget: WidgetType| {
-        ctx.link()
-            .callback(move |_| Msg::AddWidget(new_coords, widget.clone()))
-    };
-    let create_gauge_menu = |remote_type: Option<RemoteType>| -> Menu {
-        Menu::new()
-            .with_item(
-                MenuItem::new(tr!("All Resources")).on_select(create_callback(
-                    WidgetType::NodeResourceGauge {
-                        resource: None,
-                        remote_type,
-                    },
-                )),
-            )
-            .with_item(MenuItem::new(tr!("CPU")).on_select(create_callback(
-                WidgetType::NodeResourceGauge {
-                    resource: Some(NodeResourceType::Cpu),
-                    remote_type,
-                },
-            )))
-            .with_item(MenuItem::new(tr!("Memory")).on_select(create_callback(
-                WidgetType::NodeResourceGauge {
-                    resource: Some(NodeResourceType::Memory),
-                    remote_type,
-                },
-            )))
-            .with_item(MenuItem::new(tr!("Storage")).on_select(create_callback(
-                WidgetType::NodeResourceGauge {
-                    resource: Some(NodeResourceType::Storage),
-                    remote_type,
-                },
-            )))
-    };
-    Menu::new()
-        .with_item(
-            MenuItem::new(tr!("Remote Panel"))
-                .on_select(create_callback(WidgetType::Remotes { show_wizard: true })),
-        )
-        .with_item(
-            MenuItem::new(tr!("Node Panels")).menu(
-                Menu::new()
-                    .with_item(
-                        MenuItem::new(tr!("All Nodes"))
-                            .on_select(create_callback(WidgetType::Nodes { remote_type: None })),
-                    )
-                    .with_item(MenuItem::new(tr!("PBS Nodes")).on_select(create_callback(
-                        WidgetType::Nodes {
-                            remote_type: Some(RemoteType::Pbs),
-                        },
-                    )))
-                    .with_item(MenuItem::new(tr!("PVE Nodes")).on_select(create_callback(
-                        WidgetType::Nodes {
-                            remote_type: Some(RemoteType::Pve),
-                        },
-                    ))),
+    // the specific variant can be chosen afterwards in the widget options
+    let widget_types = [
+        WidgetType::Remotes { show_wizard: true },
+        WidgetType::Nodes { remote_type: None },
+        WidgetType::Guests { guest_type: None },
+        WidgetType::Subscription,
+        WidgetType::Updates,
+        WidgetType::PbsDatastores,
+        WidgetType::Leaderboard {
+            leaderboard_type: LeaderboardType::GuestCpu,
+        },
+        WidgetType::TaskSummary {
+            grouping: TaskSummaryGrouping::Category,
+        },
+        WidgetType::Sdn,
+        WidgetType::Ceph,
+        WidgetType::Map,
+        WidgetType::ResourceTree,
+        WidgetType::NodeResourceGauge {
+            resource: None,
+            remote_type: None,
+        },
+    ];
+
+    let mut menu = Menu::new();
+    for widget_type in widget_types {
+        menu.add_item(
+            MenuItem::new(widget_type_name(&widget_type)).on_select(
+                ctx.link()
+                    .callback(move |_| Msg::AddWidget(new_coords, widget_type.clone())),
             ),
-        )
-        .with_item(
-            MenuItem::new(tr!("Guest Panels")).menu(
-                Menu::new()
-                    .with_item(
-                        MenuItem::new(tr!("All Guests"))
-                            .on_select(create_callback(WidgetType::Guests { guest_type: None })),
-                    )
-                    .with_item(
-                        MenuItem::new(tr!("Virtual Machines")).on_select(create_callback(
-                            WidgetType::Guests {
-                                guest_type: Some(GuestType::Qemu),
-                            },
-                        )),
-                    )
-                    .with_item(
-                        MenuItem::new(tr!("Linux Containers")).on_select(create_callback(
-                            WidgetType::Guests {
-                                guest_type: Some(GuestType::Lxc),
-                            },
-                        )),
-                    ),
-            ),
-        )
-        .with_item(
-            MenuItem::new(tr!("Subscription Panel"))
-                .on_select(create_callback(WidgetType::Subscription)),
-        )
-        .with_item(
-            MenuItem::new(tr!("Updates Panel")).on_select(create_callback(WidgetType::Updates)),
-        )
-        .with_item(
-            MenuItem::new(tr!("PBS Datastores"))
-                .on_select(create_callback(WidgetType::PbsDatastores)),
-        )
-        .with_item(
-            MenuItem::new(tr!("Leaderboards")).menu(
-                Menu::new()
-                    .with_item(
-                        MenuItem::new(tr!("Guests with Highest CPU Usage")).on_select(
-                            create_callback(WidgetType::Leaderboard {
-                                leaderboard_type: LeaderboardType::GuestCpu,
-                            }),
-                        ),
-                    )
-                    .with_item(
-                        MenuItem::new(tr!("Guests with Highest Memory Usage")).on_select(
-                            create_callback(WidgetType::Leaderboard {
-                                leaderboard_type: LeaderboardType::GuestMemory,
-                            }),
-                        ),
-                    )
-                    .with_item(
-                        MenuItem::new(tr!("Nodes with Highest CPU Usage")).on_select(
-                            create_callback(WidgetType::Leaderboard {
-                                leaderboard_type: LeaderboardType::NodeCpu,
-                            }),
-                        ),
-                    )
-                    .with_item(
-                        MenuItem::new(tr!("Nodes with Highest Memory Usage")).on_select(
-                            create_callback(WidgetType::Leaderboard {
-                                leaderboard_type: LeaderboardType::NodeMemory,
-                            }),
-                        ),
-                    )
-                    .with_item(MenuItem::new(tr!("Storages with Highest Usage")).on_select(
-                        create_callback(WidgetType::Leaderboard {
-                            leaderboard_type: LeaderboardType::StorageUsage,
-                        }),
-                    )),
-            ),
-        )
-        .with_item(
-            MenuItem::new(tr!("Task Summaries")).menu(
-                Menu::new()
-                    .with_item(MenuItem::new(tr!("Task Summary by Category")).on_select(
-                        create_callback(WidgetType::TaskSummary {
-                            grouping: TaskSummaryGrouping::Category,
-                        }),
-                    ))
-                    .with_item(
-                        MenuItem::new(tr!("Task Summary Sorted by Failed Tasks")).on_select(
-                            create_callback(WidgetType::TaskSummary {
-                                grouping: TaskSummaryGrouping::Remote,
-                            }),
-                        ),
-                    ),
-            ),
-        )
-        .with_item(MenuItem::new(tr!("SDN Panel")).on_select(create_callback(WidgetType::Sdn)))
-        .with_item(MenuItem::new(tr!("Ceph Panel")).on_select(create_callback(WidgetType::Ceph)))
-        .with_item(MenuItem::new(tr!("Map")).on_select(create_callback(WidgetType::Map)))
-        .with_item(
-            MenuItem::new(tr!("Resource Tree"))
-                .on_select(create_callback(WidgetType::ResourceTree)),
-        )
-        .with_item(
-            MenuItem::new(tr!("Resource Usage")).menu(
-                Menu::new()
-                    .with_item(MenuItem::new(tr!("All")).menu(create_gauge_menu(None)))
-                    .with_item(
-                        MenuItem::new(tr!("Virtual Environment"))
-                            .menu(create_gauge_menu(Some(RemoteType::Pve))),
-                    )
-                    .with_item(
-                        MenuItem::new(tr!("Backup Server"))
-                            .menu(create_gauge_menu(Some(RemoteType::Pbs))),
-                    ),
-            ),
-        )
+        );
+    }
+    menu
 }
 
 #[cfg(test)]
