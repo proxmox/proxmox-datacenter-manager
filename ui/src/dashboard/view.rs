@@ -267,9 +267,10 @@ fn render_widget(
                 .callback(move |_| Msg::ShowSubscriptionsDialog(true)),
         ),
         WidgetType::Sdn => create_sdn_panel(status),
-        WidgetType::Leaderboard { leaderboard_type } => {
-            create_top_entities_panel(top_entities, *leaderboard_type)
-        }
+        WidgetType::Leaderboard {
+            leaderboard_type,
+            graph_type,
+        } => create_top_entities_panel(top_entities, *leaderboard_type, *graph_type),
         WidgetType::TaskSummary { grouping } => {
             let remotes = match grouping {
                 TaskSummaryGrouping::Category => None,
@@ -331,7 +332,9 @@ fn default_widget_title(
         WidgetType::Remotes { .. } => ("server", tr!("Remotes")),
         WidgetType::Subscription => ("ticket", tr!("Remote Subscription Status")),
         WidgetType::Sdn => ("sdn", tr!("SDN Zones")),
-        WidgetType::Leaderboard { leaderboard_type } => {
+        WidgetType::Leaderboard {
+            leaderboard_type, ..
+        } => {
             let icon = match leaderboard_type {
                 LeaderboardType::GuestCpu | LeaderboardType::GuestMemory => "desktop",
                 LeaderboardType::NodeCpu | LeaderboardType::NodeMemory => "building",
@@ -665,7 +668,9 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                             api_calls.status = true;
                         }
                         WidgetType::Subscription => api_calls.subscriptions = true,
-                        WidgetType::Leaderboard { leaderboard_type } => {
+                        WidgetType::Leaderboard {
+                            leaderboard_type, ..
+                        } => {
                             if !api_calls.leaderboards.contains(&leaderboard_type) {
                                 api_calls.leaderboards.push(leaderboard_type);
                             }

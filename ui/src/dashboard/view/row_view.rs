@@ -716,6 +716,7 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
         WidgetType::PbsDatastores,
         WidgetType::Leaderboard {
             leaderboard_type: LeaderboardType::GuestCpu,
+            graph_type: Default::default(),
         },
         WidgetType::TaskSummary {
             grouping: TaskSummaryGrouping::Category,

@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::rc::Rc;
 
 use web_sys::HtmlElement;
@@ -7,7 +8,8 @@ use proxmox_yew_comp::utils::render_epoch;
 use pwt::dom::DomSizeObserver;
 use pwt::prelude::*;
 use pwt::state::SharedState;
-use pwt::widget::Fa;
+use pwt::widget::canvas::{Canvas, Path, SvgLength};
+use pwt::widget::{Fa, get_unique_element_id};
 use pwt::{
     css::{AlignItems, Display, FlexFit, JustifyContent},
     dom::align::{AlignOptions, align_to},
@@ -20,7 +22,7 @@ use pwt::{
 };
 
 use pdm_api_types::resource::{AsResourceView, PBS_DATASTORE_HIGH_USAGE_THRESHOLD};
-use pdm_api_types::views::LeaderboardType;
+use pdm_api_types::views::{LeaderboardGraphType as GraphType, LeaderboardType};
 use pdm_client::types::{Resource, TopEntity};
 
 use crate::{LoadResult, RemoteList};
@@ -37,6 +39,7 @@ pub struct TopEntities {
     /// The threshold for the oklab color gradient relaying how much load there is.
     /// Will be clamped between 0.001 and 0.999 to ensure invariants to avoid division by zero.
     threshold: f64,
+    graph_type: GraphType,
 }
 
 impl TopEntities {
@@ -45,7 +48,27 @@ impl TopEntities {
             entities,
             metrics_title,
             threshold: threshold.clamp(0.001, 0.999),
+            graph_type: GraphType::default(),
         }
+    }
+
+    /// Builder style method to set how the usage over time is drawn.
+    pub fn graph_type(mut self, graph_type: GraphType) -> Self {
+        self.graph_type = graph_type;
+        self
+    }
+}
+
+/// Target width in pixels used to limit the number of buckets a graph is split into.
+/// The RRD data can contain more points (e.g. 1440 for a day) than the graph is wide in pixels,
+/// and every point makes the style or path data bigger without any visible difference.
+fn pixels_per_bucket(graph_type: GraphType) -> f64 {
+    match graph_type {
+        // the gradient and lines interpolate between the points, so this looks the same as a point
+        // per pixel
+        GraphType::Heatmap | GraphType::Line | GraphType::Area => 2.0,
+        // bars that are too thin cannot be told apart
+        GraphType::Bar => 6.0,
     }
 }
 
@@ -72,15 +95,19 @@ struct TooltipInfo {
 }
 
 struct TopEntitiesComp {
-    /// The graph backgrounds in the same order as the entities, only calculated when the
-    /// properties or the number of buckets change and not on every re-render, e.g. when moving the
-    /// tooltip.
-    graph_backgrounds: Vec<AttrValue>,
+    /// The graph data in the same order as the entities, the CSS background for
+    /// [`GraphType::Heatmap`] and the SVG path data otherwise. Only calculated when the properties
+    /// or the number of buckets change and not on every re-render, e.g. when moving the tooltip.
+    graphs: Vec<AttrValue>,
     /// The maximum number of buckets the data of a graph gets split into.
     max_buckets: usize,
+    /// The width of the graphs, see `measure_graph_width`.
+    width: f64,
     /// Whether the graph width needs to be measured again after the next render, since the
     /// entities and with them the width of the name column changed.
     measure_width: bool,
+    /// The ID of the SVG gradient used by all graphs except [`GraphType::Heatmap`].
+    gradient_id: AttrValue,
     size_observer: Option<DomSizeObserver>,
     root_ref: NodeRef,
     tooltip_info: Option<TooltipInfo>,
@@ -98,19 +125,22 @@ impl Component for TopEntitiesComp {
             .link()
             .context(ctx.link().callback(|_: RemoteList| Msg::RemoteListChanged))
             .expect("no remote list context");
-        // the real width is only known after the first render, see `rendered`
-        let max_buckets = 0;
-        Self {
-            graph_backgrounds: graph_backgrounds(ctx.props(), max_buckets),
-            max_buckets,
+        let mut this = Self {
+            graphs: Vec::new(),
+            max_buckets: 0,
+            // the real width is only known after the first render, see `rendered`
+            width: 0.0,
             measure_width: false,
+            gradient_id: get_unique_element_id().into(),
             size_observer: None,
             root_ref: NodeRef::default(),
             tooltip_info: None,
             tooltip_ref: NodeRef::default(),
             tooltip_anchor: NodeRef::default(),
             _remote_list_handle,
-        }
+        };
+        this.update_graphs(ctx.props(), true);
+        this
     }
 
     fn update(&mut self, ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
@@ -157,12 +187,8 @@ impl Component for TopEntitiesComp {
                 let Some(width) = self.measure_graph_width() else {
                     return false;
                 };
-                let max_buckets = (width / PIXELS_PER_BUCKET).ceil() as usize;
-                if max_buckets == self.max_buckets {
-                    return false;
-                }
-                self.max_buckets = max_buckets;
-                self.graph_backgrounds = graph_backgrounds(props, max_buckets);
+                self.width = width;
+                return self.update_graphs(props, false);
             }
         }
 
@@ -170,7 +196,7 @@ impl Component for TopEntitiesComp {
     }
 
     fn changed(&mut self, ctx: &yew::Context<Self>, _old_props: &Self::Properties) -> bool {
-        self.graph_backgrounds = graph_backgrounds(ctx.props(), self.max_buckets);
+        self.update_graphs(ctx.props(), true);
         self.measure_width = true;
         true
     }
@@ -184,8 +210,9 @@ impl Component for TopEntitiesComp {
             .style("grid-template-columns", "min-content auto")
             .style("gap", "var(--pwt-spacer-3)");
         let mut tooltip = None;
+        let gradient_paint = AttrValue::from(format!("url(#{})", self.gradient_id));
         let data = &props.entities;
-        for (entity, graph_background) in data.iter().zip(&self.graph_backgrounds).rev() {
+        for (entity, graph) in data.iter().zip(&self.graphs).rev() {
             let resource = &entity.resource;
             let remote = &entity.remote;
 
@@ -237,23 +264,56 @@ impl Component for TopEntitiesComp {
                     .style("white-space", "nowrap"),
             );
 
-            list.add_child(
-                Container::new()
-                    .width(CssLength::Fraction(1.0))
-                    .class("line-usage-graph")
-                    .style("background-image", graph_background.clone())
-                    .style("flex", "5 0")
-                    .onpointermove(ctx.link().callback({
-                        let resource = resource.clone();
-                        move |event| Msg::ShowTooltip(event, resource.clone())
-                    }))
-                    .onpointerleave(ctx.link().callback(|_| Msg::HideTooltip))
-                    .style("position", "relative")
-                    .with_optional_child(tooltip_anchor),
-            );
+            let mut graph_container = Container::new()
+                .width(CssLength::Fraction(1.0))
+                .class("line-usage-graph")
+                .style("background-color", BACKGROUND_COLOR)
+                .style("overflow", "hidden")
+                .style("flex", "5 0")
+                .onpointermove(ctx.link().callback({
+                    let resource = resource.clone();
+                    move |event| Msg::ShowTooltip(event, resource.clone())
+                }))
+                .onpointerleave(ctx.link().callback(|_| Msg::HideTooltip))
+                .style("position", "relative")
+                .with_optional_child(tooltip_anchor);
+
+            let len = entity.rrd_data.data.len();
+            match props.graph_type {
+                GraphType::Heatmap => graph_container.set_style("background-image", graph.clone()),
+                GraphType::Line => {
+                    // the line is centered on the edges for no or full usage, so it needs some
+                    // space outside of the graph to not get cut in half
+                    graph_container.set_style("box-sizing", "border-box");
+                    graph_container.set_style("padding-block", "0.75px");
+                    graph_container.add_child(
+                        graph_svg(
+                            len,
+                            Path::new()
+                                .d(graph.clone())
+                                .fill("none")
+                                .stroke(gradient_paint.clone())
+                                .stroke_width(1.5)
+                                // the graph gets stretched, but the line should keep its width
+                                .attribute("vector-effect", "non-scaling-stroke"),
+                        )
+                        .style("overflow", "visible"),
+                    )
+                }
+                GraphType::Area | GraphType::Bar => graph_container.add_child(graph_svg(
+                    len,
+                    Path::new().d(graph.clone()).fill(gradient_paint.clone()),
+                )),
+            }
+
+            list.add_child(graph_container);
         }
         Container::new()
             .class(FlexFit)
+            .with_optional_child(
+                (props.graph_type != GraphType::Heatmap)
+                    .then(|| usage_gradient(self.gradient_id.clone(), props.threshold)),
+            )
             .with_child(list)
             .with_optional_child(tooltip.map(|tooltip| {
                 Container::new()
@@ -310,6 +370,30 @@ impl TopEntitiesComp {
             .query_selector(".line-usage-graph")
             .ok()??;
         Some(graph.get_bounding_client_rect().width())
+    }
+
+    /// Recalculates the graphs if forced or if the number of buckets changed. Returns whether they
+    /// were recalculated.
+    fn update_graphs(&mut self, props: &TopEntities, force: bool) -> bool {
+        let max_buckets = (self.width / pixels_per_bucket(props.graph_type)).ceil() as usize;
+        if !force && max_buckets == self.max_buckets {
+            return false;
+        }
+        self.max_buckets = max_buckets;
+        self.graphs = props
+            .entities
+            .iter()
+            .map(|entity| {
+                let data = &entity.rrd_data.data;
+                match props.graph_type {
+                    GraphType::Heatmap => heatmap_background(data, props.threshold, max_buckets),
+                    GraphType::Line => line_path(data, max_buckets),
+                    GraphType::Area => area_path(data, max_buckets),
+                    GraphType::Bar => bar_path(data, max_buckets),
+                }
+            })
+            .collect();
+        true
     }
 }
 
@@ -369,12 +453,10 @@ const BACKGROUND_COLOR: &str = "var(--pwt-color-surface)";
 
 const COLOR_SPACE: &str = "oklab";
 
-/// Target width in pixels used to limit the number of buckets a graph is split into.
-/// The RRD data can contain more points (e.g. 1440 for a day) than the graph is wide in pixels,
-/// and every point makes the style bigger without any visible difference. Since the gradient
-/// interpolates between the color stops, this looks the same as a stop per pixel.
-const PIXELS_PER_BUCKET: f64 = 2.0;
+/// The relative width of the gap between two bars of a [`GraphType::Bar`] graph.
+const BAR_GAP: f64 = 0.25;
 
+/// The color representing the given usage.
 fn usage_color(value: f64, threshold: f64) -> String {
     let (ratio, high_color, low_color) = if value < threshold {
         (value / threshold, WARN_COLOR, GOOD_COLOR)
@@ -437,8 +519,8 @@ fn buckets(data: &[Option<f64>], max_buckets: usize) -> impl Iterator<Item = Buc
     })
 }
 
-/// Returns the CSS 'background-image' value for the usage graph of the given data.
-fn graph_background(data: &[Option<f64>], threshold: f64, max_buckets: usize) -> AttrValue {
+/// Returns the CSS 'background-image' value for a [`GraphType::Heatmap`] graph.
+fn heatmap_background(data: &[Option<f64>], threshold: f64, max_buckets: usize) -> AttrValue {
     let len = data.len() as f64;
 
     // color stops as (color, start, end), with the positions in percent
@@ -490,13 +572,142 @@ fn graph_background(data: &[Option<f64>], threshold: f64, max_buckets: usize) ->
     .into()
 }
 
-/// Returns the graph backgrounds for all entities.
-fn graph_backgrounds(props: &TopEntities, max_buckets: usize) -> Vec<AttrValue> {
-    props
-        .entities
-        .iter()
-        .map(|entity| graph_background(&entity.rrd_data.data, props.threshold, max_buckets))
-        .collect()
+// The SVG graphs use a coordinate system where the x coordinate is the index of the data point and
+// the y coordinate goes from 1 for no usage at the bottom to 0 for full usage at the top, see
+// `graph_svg`.
+
+/// The SVG y coordinate of the given usage.
+fn usage_y(value: f64) -> f64 {
+    1.0 - value.clamp(0.0, 1.0)
+}
+
+/// Splits the bucketed data into segments without gaps, as (x, y) points in SVG coordinates. The
+/// returned segments are never empty and contain at least two points.
+fn line_segments(data: &[Option<f64>], max_buckets: usize) -> Vec<Vec<(f64, f64)>> {
+    let mut segments = Vec::new();
+    let mut segment = Vec::new();
+
+    // a single point would not be visible, so draw it across its whole interval instead
+    let finish = |segment: Vec<(Bucket, f64)>| match segment.as_slice() {
+        [(bucket, y)] => vec![(bucket.start as f64, *y), (bucket.end as f64, *y)],
+        _ => segment
+            .iter()
+            .map(|(bucket, y)| (bucket.center(), *y))
+            .collect(),
+    };
+
+    for bucket in buckets(data, max_buckets) {
+        match bucket.value {
+            Some(value) => segment.push((bucket, usage_y(value))),
+            None if !segment.is_empty() => segments.push(finish(std::mem::take(&mut segment))),
+            None => {}
+        }
+    }
+
+    if !segment.is_empty() {
+        segments.push(finish(segment));
+    }
+
+    segments
+}
+
+/// Returns the SVG path data for a [`GraphType::Line`] graph.
+fn line_path(data: &[Option<f64>], max_buckets: usize) -> AttrValue {
+    let mut path = String::new();
+
+    for segment in line_segments(data, max_buckets) {
+        let mut command = 'M';
+        for (x, y) in segment {
+            let _ = write!(path, "{command}{x:.1},{y:.3}");
+            command = 'L';
+        }
+    }
+
+    path.into()
+}
+
+/// Returns the SVG path data for a [`GraphType::Area`] graph.
+fn area_path(data: &[Option<f64>], max_buckets: usize) -> AttrValue {
+    let mut path = String::new();
+
+    for segment in line_segments(data, max_buckets) {
+        // start at the bottom, follow the line and go back to the bottom to close the area
+        let (start_x, _) = segment[0];
+        let _ = write!(path, "M{start_x:.1},1");
+        for (x, y) in segment {
+            let _ = write!(path, "L{x:.1},{y:.3}");
+        }
+        path.push_str("V1Z");
+    }
+
+    path.into()
+}
+
+/// Returns the SVG path data for a [`GraphType::Bar`] graph.
+fn bar_path(data: &[Option<f64>], max_buckets: usize) -> AttrValue {
+    let mut path = String::new();
+
+    for bucket in buckets(data, max_buckets) {
+        let Some(value) = bucket.value else {
+            continue;
+        };
+
+        // centered on the bucket position, like the points of the other graph types
+        let width = (bucket.end - bucket.start) as f64 * (1.0 - BAR_GAP);
+        let x = bucket.center() - width / 2.0;
+        let _ = write!(path, "M{x:.2},1V{:.3}h{width:.2}V1Z", usage_y(value));
+    }
+
+    path.into()
+}
+
+/// Creates an SVG for the path of a graph with `len` data points, stretched to the size of its
+/// parent.
+fn graph_svg(len: usize, path: Path) -> Canvas {
+    Canvas::new()
+        .width(SvgLength::Fraction(1.0))
+        .height(SvgLength::Fraction(1.0))
+        .attribute("viewBox", format!("0 0 {len} 1"))
+        .attribute("preserveAspectRatio", "none")
+        .style("display", "block")
+        // so that the pointer events for the tooltip always target the graph container
+        .style("pointer-events", "none")
+        .with_child(path)
+}
+
+/// Creates an invisible SVG with the vertical gradient used by the SVG graphs, which colors every
+/// height with the color of the usage it represents. The stops in between approximate the
+/// interpolation in the color space used by the heatmap graphs.
+fn usage_gradient(id: AttrValue, threshold: f64) -> Canvas {
+    const STEPS: u32 = 4;
+    let below = (0..STEPS).map(|step| threshold * step as f64 / STEPS as f64);
+    let above = (0..=STEPS).map(|step| threshold + (1.0 - threshold) * step as f64 / STEPS as f64);
+    let stops: Html = below
+        .chain(above)
+        .map(|value| {
+            html! {
+                <stop
+                    offset={value.to_string()}
+                    style={format!("stop-color: {}", usage_color(value, threshold))}
+                />
+            }
+        })
+        .collect();
+
+    // not using 'display: none', since some browsers then do not render the gradient at all
+    Canvas::new()
+        .width(0)
+        .height(0)
+        .style("position", "absolute")
+        .with_child(html! {
+            <defs>
+                // user space coordinates, so that the colors map to the same values in every graph,
+                // and a dynamic tag, since the html macro would lowercase the name
+                <@{"linearGradient"} {id} gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="0">
+                    {stops}
+                </@>
+            </defs>
+        })
 }
 
 /// Create a leaderboard panel from the data of the calculated leaderboards.
@@ -508,6 +719,7 @@ pub fn create_top_entities_panel(
         >,
     >,
     leaderboard_type: LeaderboardType,
+    graph_type: GraphType,
 ) -> Panel {
     let top_entities = top_entities.read();
     // a leaderboard added in the layout editor is only calculated once the layout is saved
@@ -559,7 +771,9 @@ pub fn create_top_entities_panel(
                     .with_child(&metrics_empty_message)
                     .into()
             } else {
-                TopEntities::new(entities, metrics_title, threshold).into()
+                TopEntities::new(entities, metrics_title, threshold)
+                    .graph_type(graph_type)
+                    .into()
             };
 
             Some(html)

@@ -9,7 +9,8 @@ use pwt_macros::builder;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::GuestType;
 use pdm_api_types::views::{
-    LeaderboardType, NodeResourceType, RowWidget, TaskSummaryGrouping, WidgetType,
+    LeaderboardGraphType, LeaderboardType, NodeResourceType, RowWidget, TaskSummaryGrouping,
+    WidgetType,
 };
 
 use super::leaderboard_label;
@@ -143,11 +144,14 @@ impl Component for WidgetOptionsComp {
                     ),
                 );
             }
-            WidgetType::Leaderboard { leaderboard_type } => {
+            &WidgetType::Leaderboard {
+                leaderboard_type,
+                graph_type,
+            } => {
                 panel.add_field(
                     tr!("Ranking"),
                     option_selector(
-                        *leaderboard_type,
+                        leaderboard_type,
                         [
                             LeaderboardType::GuestCpu,
                             LeaderboardType::GuestMemory,
@@ -158,8 +162,25 @@ impl Component for WidgetOptionsComp {
                         .into_iter()
                         .map(|ty| (ty, leaderboard_label(ty)))
                         .collect(),
-                        set_type.reform(|leaderboard_type| WidgetType::Leaderboard {
+                        set_type.reform(move |leaderboard_type| WidgetType::Leaderboard {
                             leaderboard_type,
+                            graph_type,
+                        }),
+                    ),
+                );
+                panel.add_field(
+                    tr!("Graph Type"),
+                    option_selector(
+                        graph_type,
+                        vec![
+                            (LeaderboardGraphType::Heatmap, tr!("Heatmap")),
+                            (LeaderboardGraphType::Line, tr!("Line Graph")),
+                            (LeaderboardGraphType::Area, tr!("Area Graph")),
+                            (LeaderboardGraphType::Bar, tr!("Bar Graph")),
+                        ],
+                        set_type.reform(move |graph_type| WidgetType::Leaderboard {
+                            leaderboard_type,
+                            graph_type,
                         }),
                     ),
                 );

@@ -333,6 +333,8 @@ pub enum WidgetType {
     #[serde(rename_all = "kebab-case")]
     Leaderboard {
         leaderboard_type: LeaderboardType,
+        #[serde(default, skip_serializing_if = "LeaderboardGraphType::is_default")]
+        graph_type: LeaderboardGraphType,
     },
     TaskSummary {
         grouping: TaskSummaryGrouping,
@@ -388,6 +390,29 @@ impl LeaderboardType {
     pub const DEFAULT_LISTS: &'static [Self] = &[Self::GuestCpu, Self::NodeCpu, Self::NodeMemory];
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Clone, Copy, Default)]
+#[serde(rename_all = "kebab-case")]
+/// How the usage over time of an entity is drawn. Except for [`LeaderboardGraphType::Heatmap`],
+/// the graphs are colored by height, so the colors match the ones of the heatmap for the same
+/// usage.
+pub enum LeaderboardGraphType {
+    /// A bar colored by the usage at each point in time.
+    #[default]
+    Heatmap,
+    /// A line showing the usage.
+    Line,
+    /// The filled area below the usage line.
+    Area,
+    /// Vertical bars showing the usage.
+    Bar,
+}
+
+impl LeaderboardGraphType {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskSummaryGrouping {
@@ -438,6 +463,37 @@ mod test {
 
         assert!(parse_and_check_display("exact:remote=someremote").unwrap());
         assert!(parse_and_check_display("remote:a").is_err());
+    }
+
+    #[test]
+    fn test_leaderboard_graph_type() -> Result<(), Error> {
+        let widget = |graph_type| WidgetType::Leaderboard {
+            leaderboard_type: LeaderboardType::GuestCpu,
+            graph_type,
+        };
+        let minimal = r#"{"widget-type":"leaderboard","leaderboard-type":"guest-cpu"}"#;
+        let explicit_heatmap = r#"{"widget-type":"leaderboard","leaderboard-type":"guest-cpu","graph-type":"heatmap"}"#;
+        let bar =
+            r#"{"widget-type":"leaderboard","leaderboard-type":"guest-cpu","graph-type":"bar"}"#;
+
+        assert_eq!(
+            serde_json::to_string(&widget(LeaderboardGraphType::Heatmap))?,
+            minimal
+        );
+        assert_eq!(
+            serde_json::to_string(&widget(LeaderboardGraphType::Bar))?,
+            bar
+        );
+        assert!(
+            serde_json::from_str::<WidgetType>(minimal)? == widget(LeaderboardGraphType::Heatmap)
+        );
+        assert!(
+            serde_json::from_str::<WidgetType>(explicit_heatmap)?
+                == widget(LeaderboardGraphType::Heatmap)
+        );
+        assert!(serde_json::from_str::<WidgetType>(bar)? == widget(LeaderboardGraphType::Bar));
+
+        Ok(())
     }
 
     #[test]
