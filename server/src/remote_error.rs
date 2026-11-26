@@ -15,6 +15,7 @@ use nix::errno::Errno;
 use openssl::error::ErrorStack;
 
 use proxmox_client::Error as ClientError;
+use proxmox_router::HttpError;
 
 /// PVE's proxy answers with this status when it cannot connect to the node a request is for.
 const FORWARDING_FAILED: u16 = 595;
@@ -83,6 +84,19 @@ impl FailureKind {
         )
     }
 
+    /// The status of PDM's answer to a request that failed like this. Failures of the remote are
+    /// those of a gateway, also a refusal of the credentials of PDM: PDM's own 401 would log the
+    /// user out, and its 403 would say that they lack a privilege on PDM.
+    pub fn status(self) -> StatusCode {
+        match self {
+            Self::TimedOut => StatusCode::GATEWAY_TIMEOUT,
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Self::Remote | Self::Other => StatusCode::BAD_REQUEST,
+            _ => StatusCode::BAD_GATEWAY,
+        }
+    }
+
     /// Whether the remote answered, with an error.
     pub fn is_answer(self) -> bool {
         matches!(
@@ -144,6 +158,28 @@ pub fn classify_error(err: &anyhow::Error) -> Option<FailureKind> {
     err.chain()
         .find_map(|cause| cause.downcast_ref::<ClientError>())
         .map(classify)
+}
+
+/// Turn an error that a failed request to a remote caused into the error PDM's API answers with:
+/// its description, with the status of [`FailureKind::status`]. Errors that already are an
+/// [`HttpError`], or that no failed request to a remote caused, stay as they are.
+pub fn into_http_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
+    let err = err.into();
+    if err.is::<HttpError>() {
+        return err;
+    }
+    match classify_error(&err) {
+        Some(kind) => HttpError::new(kind.status(), describe_error(&err)).into(),
+        None => err,
+    }
+}
+
+/// The error PDM's API answers with if `what` failed because of `err`: what failed and the
+/// description of `err`, with the status of [`FailureKind::status`], or 400 if no failed request
+/// to a remote caused it.
+pub fn http_error(what: impl fmt::Display, err: &anyhow::Error) -> anyhow::Error {
+    let status = classify_error(err).map_or(StatusCode::BAD_REQUEST, FailureKind::status);
+    HttpError::new(status, format!("{what} - {}", describe_error(err))).into()
 }
 
 /// The certificate fingerprint a connection to an endpoint accepts besides the certificates the
@@ -951,6 +987,23 @@ mod tests {
         assert_eq!(classify(&other), FailureKind::Other);
         assert!(!FailureKind::Other.is_answer() && !FailureKind::Other.is_unreachable());
 
+        assert_eq!(
+            classify(&api(408, "Request Timeout")).status(),
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        assert_eq!(
+            classify(&api(504, "Gateway Timeout")).status(),
+            StatusCode::GATEWAY_TIMEOUT
+        );
+        assert_eq!(
+            classify(&api(502, "<html>Bad Gateway</html>")).status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            classify(&api(503, "Service Unavailable")).status(),
+            StatusCode::BAD_GATEWAY
+        );
+
         let err = anyhow::Error::new(api(403, "x")).context("storages");
         assert_eq!(classify_error(&err), Some(FailureKind::Forbidden));
         assert_eq!(classify_error(&anyhow::format_err!("x")), None);
@@ -1126,6 +1179,132 @@ mod tests {
         );
         let err = anyhow::format_err!("remote 'a' is not a pbs remote");
         assert_eq!(describe_error(&err), "remote 'a' is not a pbs remote");
+    }
+
+    #[test]
+    fn answers_of_the_api() {
+        for (err, status, message) in [
+            (
+                connect("x (os error 111)"),
+                502,
+                "'pbs.example.com:8007' refused the connection",
+            ),
+            (
+                tls(VERIFY_FAILED),
+                502,
+                "the certificate of the remote cannot be verified or does not match the \
+                 fingerprint",
+            ),
+            (
+                endpoint(Fingerprint::Unknown).timeout_error(60),
+                504,
+                "'pbs.example.com:8007' did not answer within 60 seconds",
+            ),
+            (
+                connect("x (os error 110)"),
+                504,
+                "'pbs.example.com:8007' did not answer",
+            ),
+            (
+                ClientError::Unauthorized,
+                502,
+                "authentication failed - the remote rejected the credentials",
+            ),
+            (
+                api(403, "Permission check failed (/, Sys.Audit)\n"),
+                502,
+                "the remote refused the request because a privilege is missing - Permission check \
+                 failed (/, Sys.Audit)",
+            ),
+            (
+                api(595, "HTTP error 595"),
+                502,
+                "the remote could not reach the node for this request - it may be offline",
+            ),
+            (
+                api(502, "HTTP error 502"),
+                502,
+                "the remote answered with HTTP error 502 and no message",
+            ),
+            (
+                api(502, "<html>Bad Gateway</html>"),
+                502,
+                "the remote reported an error - <html>Bad Gateway</html>",
+            ),
+            (
+                api(503, "Service Unavailable"),
+                502,
+                "the remote reported an error - Service Unavailable",
+            ),
+            (
+                api(504, "Gateway Timeout"),
+                504,
+                "the remote reported an error - Gateway Timeout",
+            ),
+            (
+                api(408, "Request Timeout"),
+                504,
+                "the remote reported an error - Request Timeout",
+            ),
+            (
+                ClientError::BadApi("expected json body, got text/html".into(), None),
+                502,
+                "unexpected answer from the remote - expected json body, got text/html",
+            ),
+            (
+                api(501, "Method 'GET /x' not implemented\n"),
+                501,
+                "the remote does not support this request - Method 'GET /x' not implemented",
+            ),
+            (
+                api(404, "no such guest\n"),
+                404,
+                "the remote reported an error - no such guest",
+            ),
+            (
+                api(500, "VM 100 is locked (backup)\n"),
+                400,
+                "the remote reported an error - VM 100 is locked (backup)",
+            ),
+            (
+                api(409, "conflict\n"),
+                400,
+                "the remote reported an error - conflict",
+            ),
+        ] {
+            let err = into_http_error(anyhow::Error::new(err).context("listing guests"))
+                .downcast::<HttpError>()
+                .unwrap();
+            assert_eq!(err.code.as_u16(), status, "{message}");
+            assert_eq!(err.message, format!("listing guests: {message}"));
+        }
+
+        // already an answer, or no failed request to a remote
+        let err = into_http_error(HttpError::new(StatusCode::NOT_FOUND, "x".into()));
+        assert_eq!(
+            err.downcast::<HttpError>().unwrap().code,
+            StatusCode::NOT_FOUND
+        );
+        let err = into_http_error(anyhow::format_err!("no such remote"));
+        assert!(!err.is::<HttpError>());
+
+        let err = http_error(
+            "ceph cluster c: failed to list pools",
+            &api(403, "x").into(),
+        )
+        .downcast::<HttpError>()
+        .unwrap();
+        assert_eq!(err.code, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            err.message,
+            "ceph cluster c: failed to list pools - the remote refused the request because a \
+             privilege is missing - x"
+        );
+        let err = http_error("check failed", &anyhow::format_err!("no such node"))
+            .downcast::<HttpError>()
+            .unwrap();
+        assert_eq!(err.code, StatusCode::BAD_REQUEST);
+        assert_eq!(err.message, "check failed - no such node");
     }
 
     /// A remote that is being added is known by the host name as entered, maybe without the port.

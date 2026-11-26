@@ -4,7 +4,7 @@
 //! the cluster (see [`crate::ceph::dispatch`]); access is enforced per cluster
 //! via the registry, derived from the underlying remote's `Resource.Audit`.
 
-use anyhow::{Context, Error, format_err};
+use anyhow::{Context, Error};
 use serde_json::Value;
 
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
@@ -154,9 +154,9 @@ async fn cached_or_fetch_status(
         .cluster_ceph_status()
         .await
         .map_err(|err| {
-            format_err!(
-                "ceph cluster {cluster}: failed to read status - {}",
-                crate::remote_error::describe(&err)
+            crate::remote_error::http_error(
+                format_args!("ceph cluster {cluster}: failed to read status"),
+                &Error::from(err),
             )
         })?;
     cache::store_status(cluster, &status).await?;
@@ -312,9 +312,9 @@ pub async fn list_flags(
 ) -> Result<Vec<CephFlagInfo>, Error> {
     let conn = connect(&auth_id(rpcenv)?, &cluster)?;
     conn.client.cluster_ceph_flags().await.map_err(|err| {
-        format_err!(
-            "ceph cluster {cluster}: failed to read flags - {}",
-            crate::remote_error::describe(&err)
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to read flags"),
+            &Error::from(err),
         )
     })
 }
@@ -344,9 +344,9 @@ pub async fn list_mon(
         .as_deref()
         .context("pve ceph member has no node")?;
     conn.client.list_ceph_mon(node).await.map_err(|err| {
-        format_err!(
-            "ceph cluster {cluster}: failed to list monitors - {}",
-            crate::remote_error::describe(&err)
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to list monitors"),
+            &Error::from(err),
         )
     })
 }
@@ -376,9 +376,9 @@ pub async fn list_mgr(
         .as_deref()
         .context("pve ceph member has no node")?;
     conn.client.list_ceph_mgr(node).await.map_err(|err| {
-        format_err!(
-            "ceph cluster {cluster}: failed to list managers - {}",
-            crate::remote_error::describe(&err)
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to list managers"),
+            &Error::from(err),
         )
     })
 }
@@ -408,9 +408,9 @@ pub async fn list_mds(
         .as_deref()
         .context("pve ceph member has no node")?;
     conn.client.list_ceph_mds(node).await.map_err(|err| {
-        format_err!(
-            "ceph cluster {cluster}: failed to list metadata servers - {}",
-            crate::remote_error::describe(&err)
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to list metadata servers"),
+            &Error::from(err),
         )
     })
 }
@@ -440,9 +440,9 @@ pub async fn list_fs(
         .as_deref()
         .context("pve ceph member has no node")?;
     conn.client.list_ceph_fs(node).await.map_err(|err| {
-        format_err!(
-            "ceph cluster {cluster}: failed to list file systems - {}",
-            crate::remote_error::describe(&err)
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to list file systems"),
+            &Error::from(err),
         )
     })
 }
@@ -472,9 +472,9 @@ pub async fn list_pools(
         .as_deref()
         .context("pve ceph member has no node")?;
     conn.client.list_ceph_pools(node).await.map_err(|err| {
-        format_err!(
-            "ceph cluster {cluster}: failed to list pools - {}",
-            crate::remote_error::describe(&err)
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to list pools"),
+            &Error::from(err),
         )
     })
 }
@@ -500,9 +500,9 @@ pub async fn get_osd_tree(
         .as_deref()
         .context("pve ceph member has no node")?;
     conn.client.get_ceph_osd_tree(node).await.map_err(|err| {
-        format_err!(
-            "ceph cluster {cluster}: failed to read OSD tree - {}",
-            crate::remote_error::describe(&err)
+        crate::remote_error::http_error(
+            format_args!("ceph cluster {cluster}: failed to read OSD tree"),
+            &Error::from(err),
         )
     })
 }

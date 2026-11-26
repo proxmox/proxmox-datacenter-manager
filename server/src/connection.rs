@@ -13,15 +13,15 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Error, bail, format_err};
 use futures::StreamExt;
-use http::Method;
 use http::uri::Authority;
+use http::{Method, StatusCode};
 use http_body_util::BodyExt;
 use openssl::x509::X509StoreContextRef;
 use serde::Serialize;
 
 use proxmox_acme_api::CertificateInfo;
 use proxmox_client::{Client, HttpApiClient, HttpApiResponse, HttpApiResponseStream, TlsOptions};
-use proxmox_router::http_err;
+use proxmox_router::{HttpError, http_err};
 use proxmox_time::epoch_i64;
 
 use pdm_api_types::remotes::{
@@ -32,7 +32,7 @@ use pve_api_types::client::PveClientImpl;
 use crate::context;
 use crate::pbs_client::PbsClient;
 use crate::remote_cache::ConnectionState;
-use crate::remote_error::{self, Endpoint, Fingerprint};
+use crate::remote_error::{self, Endpoint, FailureKind, Fingerprint};
 
 /// Deadline for one complete remote onboarding operation.
 pub const ONBOARDING_TIMEOUT: Duration = Duration::from_secs(REMOTE_ONBOARDING_TIMEOUT_SECS);
@@ -41,22 +41,18 @@ pub const ONBOARDING_TIMEOUT: Duration = Duration::from_secs(REMOTE_ONBOARDING_T
 /// onboarding deadline.
 ///
 /// The clients used for onboarding do not know the endpoint, so a failed request is described
-/// with it and the `fingerprint` it accepts here. Nothing after the operation checks the error of
-/// the request, it only goes to the person adding the remote.
+/// with it and the `fingerprint` it accepts here, and answered like other failed requests to
+/// remotes. Nothing after the operation checks the error of the request, it only goes to the
+/// person adding the remote.
 pub async fn run_remote_operation<T>(
     endpoint: &str,
     fingerprint: Fingerprint,
     future: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
     match tokio::time::timeout(ONBOARDING_TIMEOUT, future).await {
-        Ok(result) => result.map_err(|err| {
-            if err.chain().any(|cause| cause.is::<proxmox_client::Error>()) {
-                let endpoint = Endpoint::new(endpoint, fingerprint);
-                format_err!("{}", endpoint.describe_error(&err))
-            } else {
-                err
-            }
-        }),
+        Ok(result) => {
+            result.map_err(|err| onboarding_http_error(&Endpoint::new(endpoint, fingerprint), err))
+        }
         Err(_) => {
             let limit = ONBOARDING_TIMEOUT.as_secs();
             Err(http_err!(
@@ -64,6 +60,28 @@ pub async fn run_remote_operation<T>(
                 "remote operation for '{endpoint}' timed out after {limit} seconds"
             ))
         }
+    }
+}
+
+/// The error to answer with for an operation against a remote that is being onboarded or probed,
+/// which failed at `endpoint`: like other failed requests to remotes, with the status of
+/// [`onboarding_status`].
+pub fn onboarding_http_error(endpoint: &Endpoint, err: Error) -> Error {
+    match remote_error::classify_error(&err) {
+        Some(kind) if !err.is::<HttpError>() => {
+            HttpError::new(onboarding_status(kind), endpoint.describe_error(&err)).into()
+        }
+        _ => err,
+    }
+}
+
+/// The status to answer with for a request to a remote that is being onboarded or probed and failed
+/// like `kind`: that of other failed requests to remotes, except that a request that timed out
+/// answers 502, as the add-remote wizard takes 504 for the onboarding deadline.
+pub fn onboarding_status(kind: FailureKind) -> StatusCode {
+    match kind {
+        FailureKind::TimedOut => StatusCode::BAD_GATEWAY,
+        kind => kind.status(),
     }
 }
 
@@ -1880,11 +1898,29 @@ mod tests {
             Err::<(), _>(Error::new(ClientError::Unauthorized).context("could not login"))
         })
         .await
-        .expect_err("failed request unexpectedly succeeded");
+        .expect_err("failed request unexpectedly succeeded")
+        .downcast::<HttpError>()
+        .unwrap();
 
+        assert_eq!(error.code, http::StatusCode::BAD_GATEWAY);
         assert_eq!(
-            error.to_string(),
+            error.message,
             "could not login: authentication failed - the remote rejected the credentials"
+        );
+
+        // only the deadline of the whole operation answers with 504
+        let error = run_remote_operation("pbs.example.test", Fingerprint::Unknown, async {
+            let endpoint = Endpoint::new("pbs.example.test:8007", Fingerprint::Unknown);
+            Err::<(), _>(Error::new(endpoint.timeout_error(60)))
+        })
+        .await
+        .expect_err("failed request unexpectedly succeeded")
+        .downcast::<HttpError>()
+        .unwrap();
+        assert_eq!(error.code, http::StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            error.message,
+            "'pbs.example.test:8007' did not answer within 60 seconds"
         );
     }
 }

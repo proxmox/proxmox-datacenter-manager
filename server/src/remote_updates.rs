@@ -293,7 +293,7 @@ fn remote_apt_error(err: proxmox_client::Error, missing: &str) -> Error {
                 http_err!(NOT_FOUND, "{message}")
             }
         }
-        err => err.into(),
+        err => crate::remote_error::into_http_error(err),
     }
 }
 

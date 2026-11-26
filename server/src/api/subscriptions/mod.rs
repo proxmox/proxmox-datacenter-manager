@@ -1119,8 +1119,7 @@ async fn check_subscription(
     check_subscription_on_remote(&app, remote_entry, product_type, &node)
         .await
         .map_err(|err| {
-            let err = crate::remote_error::describe_error(&err);
-            http_err!(BAD_REQUEST, "check failed on {remote}/{node}: {err}")
+            crate::remote_error::http_error(format_args!("check failed on {remote}/{node}"), &err)
         })?;
     invalidate_subscription_info_for_remote(app.api_cache(), &remote).await;
     Ok(())
@@ -1191,10 +1190,9 @@ async fn adopt_key(
     let live = get_subscription_info_for_remote(&app, remote_entry, FRESH_NODE_STATUS_MAX_AGE)
         .await
         .map_err(|err| {
-            let err = crate::remote_error::describe_error(&err);
-            http_err!(
-                BAD_REQUEST,
-                "could not read subscription on {remote}/{node}: {err}"
+            crate::remote_error::http_error(
+                format_args!("could not read subscription on {remote}/{node}"),
+                &err,
             )
         })?;
     let live_current_key: String = live

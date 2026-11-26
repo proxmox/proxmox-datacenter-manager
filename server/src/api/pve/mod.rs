@@ -565,10 +565,13 @@ pub async fn scan_remote_pve(
         };
 
         let client = connect_or_login(&remote).await.map_err(|err| {
-            format_err!(
-                "could not login: {}",
-                crate::remote_error::describe_error(&err)
-            )
+            // a failed request keeps its type for the status of the answer, other errors keep
+            // their causes in the text, which the answer would leave out
+            if crate::remote_error::classify_error(&err).is_some() {
+                err.context("could not login")
+            } else {
+                format_err!("could not login: {err:#}")
+            }
         })?;
 
         let nodes: Vec<_> = client

@@ -308,15 +308,16 @@ pub async fn scan_remote_pbs(
         };
 
         let client = connect_or_login(&remote).await.map_err(|err| {
-            format_err!(
-                "could not login: {}",
-                crate::remote_error::describe_error(&err)
-            )
+            // a failed request keeps its type for the status of the answer, other errors keep
+            // their causes in the text, which the answer would leave out
+            if crate::remote_error::classify_error(&err).is_some() {
+                err.context("could not login")
+            } else {
+                format_err!("could not login: {err:#}")
+            }
         })?;
         if remote.authid.is_token() {
-            validate_credentials(&client)
-                .await
-                .context("could not login")?;
+            validate_credentials(&client).await?;
         }
 
         Ok(remote)

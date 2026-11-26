@@ -9,7 +9,8 @@ use pdm_config::remotes::RemoteConfig;
 use proxmox_access_control::CachedUserInfo;
 use proxmox_product_config::ApiLockGuard;
 use proxmox_router::{
-    Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err, list_subdirs_api_method,
+    HttpError, Permission, Router, RpcEnvironment, SubdirMap, http_bail, http_err,
+    list_subdirs_api_method,
 };
 use proxmox_rrd_api_types::RrdMode;
 use proxmox_rrd_api_types::RrdTimeframe;
@@ -398,7 +399,13 @@ async fn create_token_with_timeout<T>(
     future: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
     match tokio::time::timeout(connection::ONBOARDING_TIMEOUT, future).await {
-        Ok(result) => result,
+        Ok(result) => result.map_err(|err| {
+            let endpoint = crate::remote_error::Endpoint::new(
+                endpoint,
+                crate::remote_error::Fingerprint::Unknown,
+            );
+            connection::onboarding_http_error(&endpoint, err)
+        }),
         Err(_) => {
             let secs = connection::ONBOARDING_TIMEOUT.as_secs();
             http_bail!(
@@ -419,17 +426,25 @@ fn short_create_err(err: proxmox_client::Error) -> Error {
     use http::StatusCode;
 
     let detail = remote_error::describe(&err);
-    match err {
-        proxmox_client::Error::Connect(_) => format_err!("error creating token: {detail}"),
+    let message = match &err {
+        proxmox_client::Error::Connect(_) => format!("error creating token: {detail}"),
         proxmox_client::Error::Unauthorized
         | proxmox_client::Error::Api(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _) => {
-            format_err!("error creating token: {detail}")
+            format!("error creating token: {detail}")
         }
-        _ => format_err!(
+        _ => format!(
             "error creating token: {detail} - check whether the token exists on the remote before \
              retrying"
         ),
-    }
+    };
+    token_error(&err, message)
+}
+
+/// The error of a failed request for the token of a remote that is being added, described in
+/// `message`, with the status of other failed requests while adding a remote.
+fn token_error(err: &proxmox_client::Error, message: String) -> Error {
+    let status = connection::onboarding_status(remote_error::classify(err));
+    HttpError::new(status, message).into()
 }
 
 /// The remote answered with a token ID PDM cannot use, so the token exists but cannot be adopted.
@@ -451,19 +466,20 @@ fn unusable_token_id_err(err: impl std::fmt::Display, cleaned_up: bool) -> Error
 /// Granting privileges to a new token failed, so it got deleted again, or may remain without any.
 fn token_acl_err(err: proxmox_client::Error, cleaned_up: bool) -> Error {
     let detail = remote_error::describe(&err);
-    if cleaned_up {
-        format_err!(
+    let message = if cleaned_up {
+        format!(
             "error creating token: the token policy of the remote requires privilege separation, \
              but granting privileges to the new token failed ({detail}), the new token was deleted"
         )
     } else {
-        format_err!(
+        format!(
             "error creating token: the token policy of the remote requires privilege separation, \
              but granting privileges to the new token failed ({detail}), and deleting the new \
              token could not be confirmed - check whether the token exists on the remote before \
              retrying"
         )
-    }
+    };
+    token_error(&err, message)
 }
 
 /// Create an API token on the remote and switch the entry's authentication to it.
@@ -525,10 +541,11 @@ async fn pve_token_expire(
                 .node_time("localhost")
                 .await
                 .map_err(|err| {
-                    format_err!(
+                    let message = format!(
                         "error reading the time of the remote: {}",
                         remote_error::describe(&err)
-                    )
+                    );
+                    token_error(&err, message)
                 })?
                 .time;
             Ok(Some(now.saturating_add(max_lifetime)))
@@ -643,8 +660,9 @@ async fn delete_remote_token(remote: &Remote) -> Result<(), Error> {
         .tokenname()
         .ok_or_else(|| format_err!("Unable to find the token for the remote {:?}", remote.id))?;
 
-    let short_delete_err = |err: proxmox_client::Error| {
-        format_err!("error deleting token: {}", remote_error::describe(&err))
+    let short_delete_err = |err: proxmox_client::Error| -> Error {
+        let message = format!("error deleting token: {}", remote_error::describe(&err));
+        HttpError::new(remote_error::classify(&err).status(), message).into()
     };
 
     match remote.ty {
@@ -989,6 +1007,7 @@ mod tests {
         short_create_err, update_remote,
     };
     use crate::pbs_client::{CreateToken, PbsClient};
+    use crate::remote_error;
     use pve_api_types::client::PveClientImpl;
 
     /// Parse a `remotes.cfg`-style string into a [`SectionConfigData`].
@@ -1186,6 +1205,25 @@ pbs: pbs-offsite
                 uncertain,
                 "{message}"
             );
+        }
+        // answered like other failed requests while adding a remote, so a timeout is no 504
+        let timeout = remote_error::Endpoint::new("pve1:8006", remote_error::Fingerprint::Unknown)
+            .timeout_error(60);
+        for (error, status) in [
+            (ClientError::Unauthorized, StatusCode::BAD_GATEWAY),
+            (
+                ClientError::Api(StatusCode::NOT_IMPLEMENTED, "detail".into()),
+                StatusCode::NOT_IMPLEMENTED,
+            ),
+            (
+                ClientError::Api(StatusCode::BAD_REQUEST, "detail".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (timeout, StatusCode::BAD_GATEWAY),
+        ] {
+            let error = short_create_err(error);
+            let code = error.downcast_ref::<HttpError>().map(|error| error.code);
+            assert_eq!(code, Some(status), "{error}");
         }
     }
 
