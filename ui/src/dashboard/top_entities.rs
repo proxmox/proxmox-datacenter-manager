@@ -110,9 +110,14 @@ impl Component for TopEntitiesComp {
                         if entity.resource != resource {
                             continue;
                         }
+                        if rrd.data.is_empty() {
+                            self.tooltip_info = None;
+                            break;
+                        }
 
+                        // every data point covers the interval up to the next one
                         let idx = (relative_pos * rrd.data.len() as f64)
-                            .round()
+                            .floor()
                             .clamp(0.0, (rrd.data.len() - 1) as f64)
                             as usize;
 
@@ -323,7 +328,7 @@ fn graph_background(data: &[Option<f64>], threshold: f64) -> AttrValue {
                     WARN_COLOR,
                     (1.0 - point) * 100.0,
                     GOOD_COLOR,
-                    (i as f64) * 100.0 / data.len() as f64,
+                    (i as f64 + 0.5) * 100.0 / data.len() as f64,
                 )
             } else {
                 let point = ((point - threshold) / (1.0 - threshold)).clamp(0.0, 1.0);
@@ -332,7 +337,7 @@ fn graph_background(data: &[Option<f64>], threshold: f64) -> AttrValue {
                     ERR_COLOR,
                     (1.0 - point) * 100.0,
                     WARN_COLOR,
-                    (i as f64) * 100.0 / data.len() as f64,
+                    (i as f64 + 0.5) * 100.0 / data.len() as f64,
                 )
             };
             list.push(format!(
@@ -343,7 +348,7 @@ fn graph_background(data: &[Option<f64>], threshold: f64) -> AttrValue {
             // data points that were not collected yet.
             list.push(format!(
                 "{BACKGROUND_COLOR} {:.0}% {:.0}%",
-                (i as f64 - 1.0) * 100.0 / data.len() as f64,
+                i as f64 * 100.0 / data.len() as f64,
                 (i as f64 + 1.0) * 100.0 / data.len() as f64,
             ));
         };
