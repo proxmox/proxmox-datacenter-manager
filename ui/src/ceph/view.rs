@@ -2,7 +2,7 @@
 //! cluster's detail panel on the right.
 //!
 //! Mirrors the PVE remote view (`crate::pve`): both panes are always visible, selecting a cluster
-//! in the list updates the right pane. Selection is component-local state, no router route.
+//! in the list updates the right pane and syncs the selected cluster with the URL route.
 
 use std::rc::Rc;
 
@@ -34,7 +34,7 @@ impl From<CephView> for VNode {
 }
 
 pub enum Msg {
-    Select(CephClusterListEntry),
+    Select(Option<CephClusterListEntry>),
 }
 
 pub struct PdmCephView {
@@ -51,9 +51,14 @@ impl yew::Component for PdmCephView {
 
     fn update(&mut self, _ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            Msg::Select(entry) => self.selected = Some(entry),
+            Msg::Select(entry) => {
+                if self.selected == entry {
+                    return false;
+                }
+                self.selected = entry;
+                true
+            }
         }
-        true
     }
 
     fn view(&self, ctx: &yew::Context<Self>) -> Html {

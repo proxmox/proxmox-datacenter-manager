@@ -16,7 +16,7 @@ use proxmox_human_byte::HumanByte;
 
 use pwt::css::{AlignItems, FontColor};
 use pwt::prelude::*;
-use pwt::state::{Selection, Store};
+use pwt::state::{NavigationContext, NavigationContextExt, Selection, Store};
 use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
 use pwt::widget::{Button, Container, Fa, Meter, Panel, Row};
 
@@ -154,11 +154,27 @@ async fn load_clusters() -> Result<Vec<CephClusterListEntry>, Error> {
     proxmox_yew_comp::http_get("/ceph/clusters", None).await
 }
 
+fn route_key(path: &str) -> Option<Key> {
+    if path.is_empty() || path == "_" {
+        None
+    } else {
+        Some(Key::from(path))
+    }
+}
+
+fn route_matches_current(current: &str, route: &str) -> bool {
+    if route.is_empty() {
+        current.is_empty() || current == "_"
+    } else {
+        current == route
+    }
+}
+
 #[derive(PartialEq, Properties)]
 pub struct CephClusterListPanel {
-    /// Invoked with the chosen cluster when a row is activated (double-click).
+    /// Invoked with the selected cluster, or `None` when the selection is cleared.
     #[prop_or_default]
-    on_select: Option<Callback<CephClusterListEntry>>,
+    on_select: Option<Callback<Option<CephClusterListEntry>>>,
 }
 
 impl CephClusterListPanel {
@@ -166,11 +182,17 @@ impl CephClusterListPanel {
         yew::props!(Self {})
     }
 
-    /// Set the callback fired when the user activates a cluster row.
-    pub fn on_select(mut self, cb: Callback<CephClusterListEntry>) -> Self {
+    /// Set the callback fired when the selected cluster changes.
+    pub fn on_select(mut self, cb: Callback<Option<CephClusterListEntry>>) -> Self {
         self.on_select = Some(cb);
         self
     }
+}
+
+pub enum Msg {
+    Loaded(Vec<CephClusterListEntry>),
+    KeySelected(Option<Key>),
+    RouteChanged(String),
 }
 
 pub struct PdmCephClusterListPanel {
@@ -178,12 +200,27 @@ pub struct PdmCephClusterListPanel {
     selection: Selection,
     store: Store<CephClusterListEntry>,
     columns: Rc<Vec<DataTableHeader<CephClusterListEntry>>>,
+    pending_key: Option<Key>,
+    loaded: bool,
+    _nav_handle: Option<ContextHandle<NavigationContext>>,
 }
 
 pwt::impl_deref_mut_property!(PdmCephClusterListPanel, state, LoadableComponentState<()>);
 
+impl PdmCephClusterListPanel {
+    fn emit_select(
+        &self,
+        ctx: &LoadableComponentContext<Self>,
+        entry: Option<CephClusterListEntry>,
+    ) {
+        if let Some(cb) = &ctx.props().on_select {
+            cb.emit(entry);
+        }
+    }
+}
+
 impl LoadableComponent for PdmCephClusterListPanel {
-    type Message = ();
+    type Message = Msg;
     type Properties = CephClusterListPanel;
     type ViewState = ();
 
@@ -194,37 +231,123 @@ impl LoadableComponent for PdmCephClusterListPanel {
             Store::with_extract_key(|item: &CephClusterListEntry| Key::from(item.cluster.clone()));
 
         // Single-click selection drives the master/detail split.
-        let selection = {
-            let store = store.clone();
-            let on_select = ctx.props().on_select.clone();
-            Selection::new().on_select(move |selection: Selection| {
-                if let Some(cb) = &on_select {
-                    if let Some(entry) = store.selected_record(&selection) {
-                        cb.emit(entry);
-                    }
+        let selection = Selection::new().on_select(
+            ctx.link()
+                .callback(|selection: Selection| Msg::KeySelected(selection.selected_key())),
+        );
+
+        let (nav_ctx, _nav_handle) = ctx
+            .link()
+            .context::<NavigationContext>(Callback::from({
+                let link = ctx.link().clone();
+                move |nav_ctx: NavigationContext| {
+                    link.send_message(Msg::RouteChanged(nav_ctx.path()));
                 }
-            })
-        };
+            }))
+            .unzip();
+        let pending_key = nav_ctx.as_ref().and_then(|nav| route_key(&nav.path()));
 
         Self {
             state: LoadableComponentState::new(),
             selection,
             store,
             columns: columns(),
+            pending_key,
+            loaded: false,
+            _nav_handle,
         }
     }
 
     fn load(
         &self,
-        _ctx: &LoadableComponentContext<Self>,
+        ctx: &LoadableComponentContext<Self>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
-        let store = self.store.clone();
+        let link = ctx.link().clone();
         Box::pin(async move {
-            // Resolve the data before taking the store's write borrow to keep RefCell's contract
             let data = load_clusters().await.map_err(crate::shown_error)?;
-            store.write().set_data(data);
+            link.send_message(Msg::Loaded(data));
             Ok(())
         })
+    }
+
+    fn update(&mut self, ctx: &LoadableComponentContext<Self>, msg: Self::Message) -> bool {
+        match msg {
+            Msg::Loaded(data) => {
+                self.store.write().set_data(data);
+                if !self.loaded {
+                    self.loaded = true;
+                    let select_key = self
+                        .pending_key
+                        .take()
+                        .or_else(|| self.selection.selected_key());
+                    let entry = select_key
+                        .as_ref()
+                        .and_then(|key| self.store.read().lookup_record(key).cloned());
+                    if let (Some(key), Some(entry)) = (select_key, entry) {
+                        self.selection.select(key);
+                        self.emit_select(ctx, Some(entry));
+                    } else {
+                        self.selection.clear();
+                        self.emit_select(ctx, None);
+                    }
+                } else if let Some(key) = self.selection.selected_key() {
+                    let entry = self.store.read().lookup_record(&key).cloned();
+                    if let Some(entry) = entry {
+                        self.emit_select(ctx, Some(entry));
+                    } else {
+                        self.selection.clear();
+                        self.emit_select(ctx, None);
+                    }
+                }
+                true
+            }
+            Msg::KeySelected(None) if !self.loaded => false,
+            Msg::KeySelected(Some(key)) => {
+                if !self.loaded {
+                    self.pending_key = Some(key.clone());
+                }
+                let entry = self.store.read().lookup_record(&key).cloned();
+                if let Some(entry) = entry {
+                    if let Some(nav) = ctx.link().nav_context() {
+                        if !route_matches_current(&nav.path(), &entry.cluster) {
+                            ctx.link().push_relative_route(&entry.cluster);
+                        }
+                    }
+                    self.emit_select(ctx, Some(entry));
+                }
+                true
+            }
+            Msg::KeySelected(None) => {
+                self.emit_select(ctx, None);
+                if let Some(nav) = ctx.link().nav_context() {
+                    if !route_matches_current(&nav.path(), "") {
+                        ctx.link().push_relative_route("");
+                    }
+                }
+                true
+            }
+            Msg::RouteChanged(path) => {
+                let key = route_key(&path);
+                if self.loaded {
+                    let found = key
+                        .as_ref()
+                        .is_some_and(|k| self.store.read().lookup_record(k).is_some());
+                    if let (Some(key), true) = (key, found) {
+                        if self.selection.selected_key().as_ref() != Some(&key) {
+                            self.selection.select(key);
+                        }
+                    } else {
+                        if !self.selection.is_empty() {
+                            self.selection.clear();
+                        }
+                        self.emit_select(ctx, None);
+                    }
+                } else {
+                    self.pending_key = key;
+                }
+                true
+            }
+        }
     }
 
     fn main_view(&self, ctx: &LoadableComponentContext<Self>) -> Html {
@@ -360,4 +483,30 @@ fn columns() -> Rc<Vec<DataTableHeader<CephClusterListEntry>>> {
             .render(activity_cell)
             .into(),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Key, route_key, route_matches_current};
+
+    #[test]
+    fn route_key_maps_empty_placeholder_and_fsid() {
+        assert_eq!(route_key(""), None);
+        assert_eq!(route_key("_"), None);
+        assert_eq!(
+            route_key("4b4f7f8e-1234-5678-abcd-ef0123456789"),
+            Some(Key::from("4b4f7f8e-1234-5678-abcd-ef0123456789"))
+        );
+    }
+
+    #[test]
+    fn route_matches_current_handles_empty_placeholder_and_fsid() {
+        assert!(route_matches_current("", ""));
+        assert!(route_matches_current("_", ""));
+        assert!(!route_matches_current("4b4f7f8e", ""));
+        assert!(route_matches_current("4b4f7f8e", "4b4f7f8e"));
+        assert!(!route_matches_current("", "4b4f7f8e"));
+        assert!(!route_matches_current("_", "4b4f7f8e"));
+        assert!(!route_matches_current("other", "4b4f7f8e"));
+    }
 }
