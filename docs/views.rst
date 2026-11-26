@@ -58,9 +58,11 @@ in these widgets.
 
 To edit the layout of a view, click the pencil icon at the top right of the view. This requires the
 `Resource.Modify` privilege on the view. While editing, you can add and remove rows and widgets,
-move widgets by dragging them, and change their relative width with the "Flex" controls. The pencil
-icon of a widget sets its title, for example to tell apart two widgets of the same type. Click the
-check mark to save the layout, or the cross to discard the changes.
+move widgets by dragging them, and change their relative width with the "Flex" controls. Adding a
+widget, or clicking a widget's pencil icon, opens the "Widget Options" panel on the right. There
+you can set a custom title, for example to tell apart two widgets of the same type, and change
+widget-specific options such as its variant or graph type. Changes are previewed immediately in the
+layout. Click the check mark to save the layout, or the cross to discard the changes.
 
 The "Bulk Actions" menu in the same bar lets you start, shut down, hibernate, or migrate the
 Proxmox VE guests shown by the view (see :ref:`guests`). It acts only on guests for which you hold
@@ -91,8 +93,9 @@ The following widgets are available:
   the last day and shows their usage history. Guests and nodes are ranked by CPU
   usage or by used memory relative to total memory; Proxmox VE storages and
   Proxmox Backup Server datastores are ranked by used space relative to total
-  space. External links to a remote's web interface are hidden unless you have
-  direct audit access on that remote.
+  space. Usage over time is shown as a heatmap by default, or as a line, area,
+  or bar graph. External links to a remote's web interface are hidden unless you
+  have direct audit access on that remote.
 - The `task-summary` widget summarizes recent tasks, grouped by a chosen
   criterion. Opening a task's status or log from the summary requires direct
   `Resource.Audit` on `/resource/{remote}`.
