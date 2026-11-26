@@ -725,4 +725,43 @@ mod tests {
         assert_eq!(node.hostname, "node-a");
         assert_eq!(node.fingerprint.as_deref(), Some("AA:BB:CC"));
     }
+
+    /// The guests and tasks of a cluster are listed per node: if every node fails, the client
+    /// error stays typed so the REST server mapper can answer with a gateway status.
+    #[tokio::test]
+    async fn all_nodes_failing_keep_typed_client_error() {
+        use std::sync::Arc;
+
+        use http::StatusCode;
+        use pve_api_types::ClusterNodeIndexResponse;
+
+        use super::{PveClient, query_all_nodes};
+        use crate::remote_error::{FailureKind, classify_error};
+
+        struct Cluster;
+
+        #[async_trait::async_trait]
+        impl pve_api_types::client::PveClient for Cluster {
+            async fn list_nodes(
+                &self,
+            ) -> Result<Vec<ClusterNodeIndexResponse>, proxmox_client::Error> {
+                let nodes = json!([
+                    { "node": "n1", "status": "online" },
+                    { "node": "n2", "status": "online" },
+                ]);
+                Ok(serde_json::from_value(nodes).unwrap())
+            }
+        }
+
+        let pve: Arc<PveClient> = Arc::new(Cluster);
+        let err = query_all_nodes("remote", &pve, |_, _| async {
+            Err::<Vec<()>, _>(proxmox_client::Error::Api(
+                StatusCode::FORBIDDEN,
+                "Permission check failed (/nodes/n2, Sys.Audit)".into(),
+            ))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(classify_error(&err), Some(FailureKind::Forbidden));
+    }
 }

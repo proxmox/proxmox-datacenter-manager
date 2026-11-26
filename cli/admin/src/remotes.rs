@@ -257,7 +257,9 @@ async fn remote_version(param: Value, rpcenv: &mut dyn RpcEnvironment) -> Result
 
     let info = &dc_api::remotes::API_METHOD_VERSION;
     let mut data = match info.handler {
-        ApiHandler::Async(handler) => (handler)(param, info, rpcenv).await?,
+        ApiHandler::Async(handler) => (handler)(param, info, rpcenv)
+            .await
+            .map_err(server::remote_error::into_http_error)?,
         _ => unreachable!(),
     };
 

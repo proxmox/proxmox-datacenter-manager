@@ -53,7 +53,7 @@ proxmox-lang = "1.1"
 proxmox-log = "1"
 proxmox-login = "1.0.2"
 proxmox-procfs = "0.1"
-proxmox-rest-server = "1.2.0"
+proxmox-rest-server = "1.4.0"
 # some use "cli", some use "cli" and "server", pbs-config uses nothing
 proxmox-router = { version = "3.3.0", default-features = false }
 proxmox-rrd = { version = "1", default-features = false}

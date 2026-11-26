@@ -173,6 +173,7 @@ async fn run(app: PdmApplication, debug: bool) -> Result<(), Error> {
         )
         .index_handler_func(|e, p| Box::pin(get_index_future(e, p)))
         .auth_handler_func(|h, m| Box::pin(auth::check_auth(h, m)))
+        .error_mapper(server::remote_error::into_http_error)
         .register_template("index", &indexpath)?
         .register_template("console", "/usr/share/pve-xtermjs/index.html.hbs")?
         .register_template("novnc", "/usr/share/novnc-pve/index.html.hbs")?

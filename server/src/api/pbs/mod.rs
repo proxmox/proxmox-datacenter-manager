@@ -189,11 +189,11 @@ async fn list_snapshots(
     ns: Option<String>,
 ) -> Result<proxmox_router::Stream, Error> {
     let (remotes, _) = pdm_config::remotes::config()?;
+    let remote = get_remote(&remotes, &remote)?;
+    let mut snapshots = connection::make_pbs_client(remote)?
+        .list_snapshots(&datastore, ns.as_deref())
+        .await?;
     Ok(async_stream::try_stream! {
-        let remote = get_remote(&remotes, &remote)?;
-        let mut snapshots = connection::make_pbs_client(remote)?
-            .list_snapshots(&datastore, ns.as_deref())
-            .await?;
         while let Some(elem) = snapshots.next().await {
             if let Err(err) = &elem {
                 log::error!(
