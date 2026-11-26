@@ -34,18 +34,19 @@ columns:
 * **Name** and **Remote**: the cluster name and the Proxmox VE remote that backs
   it.
 * **Capacity** and **Available**: the raw total and free capacity of the
-  cluster.
+  cluster. **Available** is hidden by default and can be shown through the
+  "Columns" entry in a column header menu.
 * **Usage**: a threshold-colored meter with the used percentage.
 * **OSDs**: the object storage daemon counts, phrased as ``{up} up,
   {in}/{total} in`` so the running count, which is the availability concern, and
   the in-cluster fraction, which is the data-placement concern, stay readable in
   one cell.
-* **Monitors**: the monitor quorum, phrased as ``{in quorum} / {total} in
-  quorum``.
+* **Monitors**: the monitor quorum, phrased as ``{in quorum} / {total}``.
 * **Activity**: a short status such as "Near full", "Degraded", or "Recovering"
   when the cluster is not in a clean state.
 
-Select a cluster to open its detail panel.
+Select a cluster to open its detail panel. The URL updates with the selected
+cluster and active tab so you can bookmark or reload it.
 
 Cluster Detail
 --------------
@@ -66,7 +67,9 @@ The Dashboard tab is the at-a-glance summary of the cluster:
   placement groups, plus the running Ceph version. A mixed-version cluster is
   marked as such.
 * **Members**: the Proxmox VE remotes, and their nodes, that back this cluster.
-* **Performance**: client and recovery throughput, shown while there is activity.
+* **Performance**: client read and write throughput and IOPS (always shown, as
+  zero when idle), recovery throughput when Ceph reports it, and the misplaced
+  object share while any objects are misplaced.
 
 Monitors, Managers, OSDs, Pools, CephFS, and Flags
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -81,10 +84,11 @@ The remaining tabs each list one class of Ceph component:
 
 * **Monitors**: the monitors with their host, quorum status, address, and
   version.
-* **Managers**: the Ceph managers and the metadata servers, each with host,
-  state, address, and version.
-* **OSDs**: the OSDs, either as a host or OSD tree or as a flat list, with their
-  up and in status, device class, usage, placement-group count, and latency.
+* **Managers**: the Ceph managers (with host, state, address, and version) and
+  the metadata servers (with host, rank, state, file system, and version).
+* **OSDs**: the OSDs, either as a CRUSH tree of hosts and OSDs or as a flat
+  list, with their up and in status, device class, usage, placement-group count,
+  and latency.
 * **Pools**: the pools with their type, size and minimum size, placement-group
   count, usage, autoscale mode, CRUSH rule, and assigned application.
 * **CephFS**: the Ceph file systems with their data and metadata pools.
