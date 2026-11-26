@@ -33,8 +33,8 @@ use crate::dashboard::{
     DashboardStatusRow, RunningMigration, create_ceph_panel, create_gauge_panel,
     create_guest_panel, create_map_panel, create_node_panel, create_pbs_datastores_panel,
     create_refresh_config_edit_window, create_remote_panel, create_resource_tree, create_sdn_panel,
-    create_subscription_panel, create_task_summary_panel, create_top_entities_panel,
-    create_updates_panel, load_running_migrations,
+    create_subscription_panel, create_task_summary_panel, create_title_with_icon,
+    create_top_entities_panel, create_updates_panel, load_running_migrations,
 };
 use crate::guests::GuestEntry;
 use crate::pve::blocked_reason;
@@ -46,11 +46,11 @@ use crate::{LoadResult, RemoteList, pdm_client};
 use pdm_api_types::ceph::CephClusterListEntry;
 use pdm_api_types::remote_updates::UpdateSummary;
 use pdm_api_types::remotes::RemoteType;
-use pdm_api_types::resource::{RemoteResources, Resource, ResourcesStatus};
+use pdm_api_types::resource::{GuestType, RemoteResources, Resource, ResourcesStatus};
 use pdm_api_types::subscription::RemoteSubscriptions;
 use pdm_api_types::views::{
-    LeaderboardType, RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout, ViewTemplate,
-    WidgetType,
+    LeaderboardType, NodeResourceType, RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout,
+    ViewTemplate, WidgetType,
 };
 use pdm_api_types::{
     CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid, TaskFilters,
@@ -243,6 +243,8 @@ fn render_widget(
         redraw_controller,
     } = render_args;
 
+    let (task_hours, task_since) = get_task_options(refresh_config.task_last_hours);
+
     let mut widget = match &item.r#type {
         WidgetType::Nodes { remote_type } => create_node_panel(*remote_type, status),
         WidgetType::Guests { guest_type } => {
@@ -271,8 +273,7 @@ fn render_widget(
                 TaskSummaryGrouping::Category => None,
                 TaskSummaryGrouping::Remote => Some(5),
             };
-            let (hours, since) = get_task_options(refresh_config.task_last_hours);
-            create_task_summary_panel(statistics, remotes, hours, since)
+            create_task_summary_panel(statistics, remotes, task_since)
         }
         WidgetType::ResourceTree => create_resource_tree(redraw_controller),
         WidgetType::NodeResourceGauge {
@@ -286,11 +287,84 @@ fn render_widget(
         WidgetType::UnknownWidget { widget_type, .. } => create_unknown_widget_panel(widget_type),
     };
 
-    if let Some(title) = &item.title {
-        widget.set_title(title.clone());
+    let (icon, default_title) = default_widget_title(&item.r#type, task_hours);
+    if let Some(title) = item.title.clone().or(default_title) {
+        match icon {
+            Some(icon) => widget.set_title(create_title_with_icon(icon, title)),
+            None => widget.set_title(title),
+        }
     }
 
     widget.border(false).class(css::FlexFit).into()
+}
+
+/// Returns the default icon and title of a widget, if it has any.
+fn default_widget_title(
+    widget_type: &WidgetType,
+    task_hours: u32,
+) -> (Option<&'static str>, Option<String>) {
+    let (icon, title) = match widget_type {
+        WidgetType::Nodes { remote_type } => match remote_type {
+            Some(RemoteType::Pve) => ("building", tr!("Virtual Environment Nodes")),
+            Some(RemoteType::Pbs) => ("building-o", tr!("Backup Server Nodes")),
+            None => ("building", tr!("Nodes")),
+        },
+        WidgetType::Guests { guest_type } => match guest_type {
+            Some(GuestType::Qemu) => ("desktop", tr!("Virtual Machines")),
+            Some(GuestType::Lxc) => ("cubes", tr!("Linux Containers")),
+            None => ("desktop", tr!("Guests")),
+        },
+        WidgetType::PbsDatastores => ("database", tr!("Backup Server Datastores")),
+        WidgetType::Remotes { .. } => ("server", tr!("Remotes")),
+        WidgetType::Subscription => ("ticket", tr!("Remote Subscription Status")),
+        WidgetType::Sdn => ("sdn", tr!("SDN Zones")),
+        WidgetType::Leaderboard { leaderboard_type } => match leaderboard_type {
+            LeaderboardType::GuestCpu => ("desktop", tr!("Guests With the Highest CPU Usage")),
+            LeaderboardType::GuestMemory => {
+                ("desktop", tr!("Guests With the Highest Memory Usage"))
+            }
+            LeaderboardType::NodeCpu => ("building", tr!("Nodes With the Highest CPU Usage")),
+            LeaderboardType::NodeMemory => ("building", tr!("Nodes With the Highest Memory Usage")),
+            LeaderboardType::StorageUsage => ("database", tr!("Storages With the Highest Usage")),
+        },
+        WidgetType::TaskSummary { grouping } => match grouping {
+            TaskSummaryGrouping::Category => (
+                "list",
+                tr!("Task Summary by Category (Last {0}h)", task_hours),
+            ),
+            TaskSummaryGrouping::Remote => (
+                "list",
+                tr!(
+                    "Task Summary Sorted by Failed Tasks (Last {0}h)",
+                    task_hours
+                ),
+            ),
+        },
+        WidgetType::NodeResourceGauge {
+            resource,
+            remote_type,
+        } => {
+            let (icon, title) = match resource {
+                Some(NodeResourceType::Cpu) => ("cpu", tr!("CPU Usage")),
+                Some(NodeResourceType::Memory) => ("memory", tr!("Memory Usage")),
+                Some(NodeResourceType::Storage) => ("database", tr!("Storage Usage")),
+                None => ("tachometer", tr!("Resource Usage")),
+            };
+            let title = match remote_type {
+                Some(RemoteType::Pve) => tr!("{0} - Virtual Environment", &title),
+                Some(RemoteType::Pbs) => tr!("{0} - Backup Server", &title),
+                None => title,
+            };
+            (icon, title)
+        }
+        WidgetType::Updates => ("refresh", tr!("Remote Updates")),
+        WidgetType::Ceph => ("ceph", tr!("Ceph Clusters")),
+        WidgetType::ResourceTree => return (None, Some(tr!("Resources"))),
+        WidgetType::Map => return (None, None),
+        WidgetType::UnknownWidget { .. } => return (None, Some(tr!("Unknown Widget"))),
+    };
+
+    (Some(icon), Some(title))
 }
 
 // Migrations come and go much faster than the other data changes. The server finds migrations that
@@ -1366,22 +1440,19 @@ pub fn add_current_view_to_search<T: yew::Component>(ctx: &yew::Context<T>, sear
 }
 
 fn create_unknown_widget_panel(widget_type: &str) -> Panel {
-    Panel::new()
-        .title(tr!("Unknown Widget"))
-        .border(true)
-        .with_child(
-            Column::new()
-                .class(css::FlexFit)
-                .class(css::JustifyContent::Center)
-                .class(css::AlignItems::Center)
-                .with_child(
-                    Row::new()
-                        .gap(1)
-                        .class(css::AlignItems::Center)
-                        .with_child(Fa::from(Status::Warning).large_2x())
-                        .with_child(span(tr!("Unknown Widget of type '{0}'", widget_type))),
-                ),
-        )
+    Panel::new().border(true).with_child(
+        Column::new()
+            .class(css::FlexFit)
+            .class(css::JustifyContent::Center)
+            .class(css::AlignItems::Center)
+            .with_child(
+                Row::new()
+                    .gap(1)
+                    .class(css::AlignItems::Center)
+                    .with_child(Fa::from(Status::Warning).large_2x())
+                    .with_child(span(tr!("Unknown Widget of type '{0}'", widget_type))),
+            ),
+    )
 }
 
 fn extract_view_guests(remotes: Vec<RemoteResources>) -> Rc<Vec<GuestEntry>> {

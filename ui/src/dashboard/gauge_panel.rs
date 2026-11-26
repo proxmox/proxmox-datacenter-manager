@@ -12,15 +12,13 @@ use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::{resource::ResourcesStatus, views::NodeResourceType};
 
 use crate::LoadResult;
-use crate::dashboard::{create_title_with_icon, loading_column};
+use crate::dashboard::loading_column;
 
 struct PanelConfig {
     show_cpu: bool,
     show_mem: bool,
     show_storage: bool,
-    title: String,
     subtitle: bool,
-    icon: &'static str,
 }
 
 impl PanelConfig {
@@ -30,33 +28,25 @@ impl PanelConfig {
                 show_cpu: true,
                 show_mem: false,
                 show_storage: false,
-                title: tr!("CPU Usage"),
                 subtitle: false,
-                icon: "cpu",
             },
             Some(NodeResourceType::Memory) => PanelConfig {
                 show_cpu: false,
                 show_mem: true,
                 show_storage: false,
-                title: tr!("Memory Usage"),
                 subtitle: false,
-                icon: "memory",
             },
             Some(NodeResourceType::Storage) => PanelConfig {
                 show_cpu: false,
                 show_mem: false,
                 show_storage: true,
-                title: tr!("Storage Usage"),
                 subtitle: false,
-                icon: "database",
             },
             None => PanelConfig {
                 show_cpu: true,
                 show_mem: true,
                 show_storage: true,
-                title: tr!("Resource Usage"),
                 subtitle: true,
-                icon: "tachometer",
             },
         }
     }
@@ -74,16 +64,9 @@ pub fn create_gauge_panel(
     let status = status.read();
     let conf = PanelConfig::new(resource_type);
 
-    let title = match remote_type {
-        Some(RemoteType::Pve) => tr!("{0} - Virtual Environment", &conf.title),
-        Some(RemoteType::Pbs) => tr!("{0} - Backup Server", &conf.title),
-        None => conf.title.clone(),
-    };
-
     let is_loading = !status.has_data();
 
     Panel::new()
-        .title(create_title_with_icon(conf.icon, title))
         .border(true)
         .with_optional_child(status.data.as_ref().map(|data| {
             let (cpu, mem, storage) = match remote_type {

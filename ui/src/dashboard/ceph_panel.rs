@@ -16,9 +16,7 @@ use pdm_api_types::ceph::{CephClusterListEntry, CephClusterState};
 use crate::LoadResult;
 use crate::ceph::clusters::health_cell;
 use crate::ceph::renderer::ceph_muted_icon;
-use crate::dashboard::{
-    create_title_with_icon, empty_panel_message, interactive_tile, loading_column, tile_list,
-};
+use crate::dashboard::{empty_panel_message, interactive_tile, loading_column, tile_list};
 
 /// Number of clusters by their health, as shown in the Ceph cluster list, and of those with
 /// muted health checks, which Ceph leaves out of the health.
@@ -137,7 +135,6 @@ pub fn create_ceph_panel(
 ) -> Panel {
     let clusters = clusters.read();
     Panel::new()
-        .title(create_title_with_icon("ceph", tr!("Ceph Clusters")))
         .with_optional_child(clusters.data.as_deref().map(|clusters| CephPanel {
             counts: clusters.into(),
             may_audit_remotes,

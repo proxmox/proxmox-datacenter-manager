@@ -163,16 +163,8 @@ pub fn create_subscription_panel(
     subs: SharedState<LoadResult<Vec<RemoteSubscriptions>, Error>>,
     on_details_clicked: Callback<MouseEvent>,
 ) -> Panel {
-    let title: Html = Row::new()
-        .class(AlignItems::Center)
-        .gap(2)
-        .with_child(Fa::new("ticket"))
-        .with_child(tr!("Remote Subscription Status"))
-        .into();
-
     let subs = subs.read();
     let mut panel = Panel::new()
-        .title(title)
         .border(true)
         .with_child(SubscriptionInfo::new(subs.data.clone()))
         .with_optional_child(

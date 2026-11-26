@@ -12,9 +12,7 @@ use pwt::widget::{ListTile, Panel, error_message};
 use pdm_api_types::remote_updates::{RemoteUpdateStatus, UpdateSummary};
 
 use crate::LoadResult;
-use crate::dashboard::{
-    create_title_with_icon, empty_panel_message, interactive_tile, loading_column, tile_list,
-};
+use crate::dashboard::{empty_panel_message, interactive_tile, loading_column, tile_list};
 use crate::remotes::updates::{StatusIcon, count_remote_node_updates, render_status_icon};
 
 /// Number of nodes and remotes by their update status.
@@ -150,7 +148,6 @@ pub fn create_updates_panel(
 ) -> Panel {
     let summary = summary.read();
     Panel::new()
-        .title(create_title_with_icon("refresh", tr!("Remote Updates")))
         .with_optional_child(summary.data.as_ref().map(|summary| UpdatesPanel {
             counts: summary.into(),
             drill_down,

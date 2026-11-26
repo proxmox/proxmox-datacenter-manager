@@ -48,6 +48,5 @@ fn ResourceTreeWithSearch(props: &ResourceTreeWithSearchProps) -> Html {
 pub fn create_resource_tree(redraw_controller: RedrawController) -> Panel {
     Panel::new()
         .class(css::FlexFit)
-        .title(tr!("Resources"))
         .with_child(html! {<ResourceTreeWithSearch {redraw_controller} />})
 }

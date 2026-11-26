@@ -17,7 +17,7 @@ use yew::{
 
 use crate::LoadResult;
 use crate::dashboard::view::add_current_view_to_search;
-use crate::dashboard::{count_tile, create_title_with_icon, tile_list};
+use crate::dashboard::{count_tile, tile_list};
 use crate::search_provider::get_search_provider;
 
 use super::loading_column;
@@ -155,7 +155,6 @@ pub fn create_sdn_panel(status: SharedState<LoadResult<ResourcesStatus, Error>>)
     let sdn_zones_status = status.data.as_ref().map(|status| status.sdn_zones.clone());
 
     Panel::new()
-        .title(create_title_with_icon("sdn", tr!("SDN Zones")))
         .with_child(SdnZonePanel::new(sdn_zones_status))
         .with_optional_child(
             status

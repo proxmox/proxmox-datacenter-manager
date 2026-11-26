@@ -14,7 +14,6 @@ use pdm_api_types::resource::NodeStatusCount;
 use pdm_api_types::{remotes::RemoteType, resource::ResourcesStatus};
 
 use crate::LoadResult;
-use crate::dashboard::create_title_with_icon;
 use crate::dashboard::view::add_current_view_to_search;
 use crate::search_provider::get_search_provider;
 
@@ -169,12 +168,6 @@ pub fn create_node_panel(
     remote_type: Option<RemoteType>,
     status: SharedState<LoadResult<ResourcesStatus, Error>>,
 ) -> Panel {
-    let (icon, title) = match remote_type {
-        Some(RemoteType::Pve) => ("building", tr!("Virtual Environment Nodes")),
-        Some(RemoteType::Pbs) => ("building-o", tr!("Backup Server Nodes")),
-        None => ("building", tr!("Nodes")),
-    };
-
     let status = status.read();
 
     let (nodes_status, failed_remotes) = match &status.data {
@@ -202,7 +195,6 @@ pub fn create_node_panel(
     };
 
     Panel::new()
-        .title(create_title_with_icon(icon, title))
         .border(true)
         .with_child(NodeStatusPanel::new(
             remote_type,

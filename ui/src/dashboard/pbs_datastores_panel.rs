@@ -12,7 +12,7 @@ use pwt::widget::{Fa, ListTile, Panel, error_message};
 
 use crate::LoadResult;
 use crate::dashboard::view::add_current_view_to_search;
-use crate::dashboard::{count_tile, create_title_with_icon, tile_list};
+use crate::dashboard::{count_tile, tile_list};
 use crate::search_provider::get_search_provider;
 
 use super::loading_column;
@@ -168,10 +168,6 @@ pub fn create_pbs_datastores_panel(
         .map(|status| status.pbs_datastores.clone());
 
     Panel::new()
-        .title(create_title_with_icon(
-            "database",
-            tr!("Backup Server Datastores"),
-        ))
         .border(true)
         .with_child(PbsDatastoresPanel::new(pbs_datastores))
         .with_optional_child(

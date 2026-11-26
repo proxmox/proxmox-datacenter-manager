@@ -17,7 +17,7 @@ use pdm_api_types::resource::ResourcesStatus;
 
 use crate::LoadResult;
 use crate::dashboard::view::add_current_view_to_search;
-use crate::{dashboard::create_title_with_icon, search_provider::get_search_provider};
+use crate::search_provider::get_search_provider;
 
 #[derive(Properties, PartialEq)]
 /// A panel for showing the overall remotes status
@@ -149,9 +149,7 @@ pub fn create_remote_panel(
     on_pbs_wizard: Option<impl IntoEventCallback<MenuEvent>>,
 ) -> Panel {
     let status = status.read();
-    let mut panel = Panel::new()
-        .title(create_title_with_icon("server", tr!("Remotes")))
-        .with_child(RemotePanel::new(status.data.clone()));
+    let mut panel = Panel::new().with_child(RemotePanel::new(status.data.clone()));
 
     if on_pve_wizard.is_some() || on_pbs_wizard.is_some() {
         let mut menu = Menu::new();

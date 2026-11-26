@@ -24,7 +24,7 @@ use pdm_client::types::{Resource, TopEntity};
 
 use crate::{LoadResult, RemoteList};
 use crate::{
-    dashboard::{create_title_with_icon, loading_column},
+    dashboard::loading_column,
     get_deep_url, navigate_to,
     renderer::{render_resource_icon, render_resource_name},
 };
@@ -365,52 +365,40 @@ pub fn create_top_entities_panel(
         .as_ref()
         .filter(|(lists, _)| lists.contains(&leaderboard_type))
         .map(|(_, data)| data);
-    let (entities, icon, title, metrics_title, metrics_empty_message, threshold) =
-        match leaderboard_type {
-            LeaderboardType::GuestCpu => (
-                data.map(|e| e.guest_cpu.clone()),
-                "desktop",
-                tr!("Guests With the Highest CPU Usage"),
-                tr!("CPU usage"),
-                tr!("No guests available"),
-                0.85,
-            ),
-            LeaderboardType::GuestMemory => (
-                data.map(|e| e.guest_memory.clone()),
-                "desktop",
-                tr!("Guests With the Highest Memory Usage"),
-                tr!("Memory usage"),
-                tr!("No guests available"),
-                0.95,
-            ),
-            LeaderboardType::NodeCpu => (
-                data.map(|e| e.node_cpu.clone()),
-                "building",
-                tr!("Nodes With the Highest CPU Usage"),
-                tr!("CPU usage"),
-                tr!("No nodes available"),
-                0.85,
-            ),
-            LeaderboardType::NodeMemory => (
-                data.map(|e| e.node_memory.clone()),
-                "building",
-                tr!("Nodes With the Highest Memory Usage"),
-                tr!("Memory usage"),
-                tr!("No nodes available"),
-                0.95,
-            ),
-            LeaderboardType::StorageUsage => (
-                data.map(|e| e.storage_usage.clone()),
-                "database",
-                tr!("Storages With the Highest Usage"),
-                tr!("Usage"),
-                tr!("No storages available"),
-                PBS_DATASTORE_HIGH_USAGE_THRESHOLD,
-            ),
-        };
+    let (entities, metrics_title, metrics_empty_message, threshold) = match leaderboard_type {
+        LeaderboardType::GuestCpu => (
+            data.map(|e| e.guest_cpu.clone()),
+            tr!("CPU usage"),
+            tr!("No guests available"),
+            0.85,
+        ),
+        LeaderboardType::GuestMemory => (
+            data.map(|e| e.guest_memory.clone()),
+            tr!("Memory usage"),
+            tr!("No guests available"),
+            0.95,
+        ),
+        LeaderboardType::NodeCpu => (
+            data.map(|e| e.node_cpu.clone()),
+            tr!("CPU usage"),
+            tr!("No nodes available"),
+            0.85,
+        ),
+        LeaderboardType::NodeMemory => (
+            data.map(|e| e.node_memory.clone()),
+            tr!("Memory usage"),
+            tr!("No nodes available"),
+            0.95,
+        ),
+        LeaderboardType::StorageUsage => (
+            data.map(|e| e.storage_usage.clone()),
+            tr!("Usage"),
+            tr!("No storages available"),
+            PBS_DATASTORE_HIGH_USAGE_THRESHOLD,
+        ),
+    };
     let loading = entities.is_none() && top_entities.error.is_none();
     Panel::new()
-        .title(create_title_with_icon(icon, title))
         .with_optional_child(entities.and_then(|entities| {
             let html: Html = if entities.is_empty() {
                 Row::new()

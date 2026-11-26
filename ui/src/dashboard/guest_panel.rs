@@ -16,7 +16,7 @@ use pdm_search::{Search, SearchTerm};
 
 use crate::LoadResult;
 use crate::dashboard::view::add_current_view_to_search;
-use crate::dashboard::{count_tile, create_title_with_icon, tile_list};
+use crate::dashboard::{count_tile, tile_list};
 use crate::pve::GuestType;
 use crate::search_provider::get_search_provider;
 
@@ -195,14 +195,8 @@ pub fn create_guest_panel(
     guest_type: Option<GuestType>,
     status: SharedState<LoadResult<ResourcesStatus, Error>>,
 ) -> Panel {
-    let (icon, title) = match guest_type {
-        Some(GuestType::Qemu) => ("desktop", tr!("Virtual Machines")),
-        Some(GuestType::Lxc) => ("cubes", tr!("Linux Containers")),
-        None => ("desktop", tr!("Guests")),
-    };
     let status = status.read();
     Panel::new()
-        .title(create_title_with_icon(icon, title))
         .with_child(GuestPanel::new(guest_type, status.data.clone()))
         .with_optional_child(
             status
