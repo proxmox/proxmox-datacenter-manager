@@ -4,6 +4,7 @@ use web_sys::HtmlElement;
 use yew::virtual_dom::{VComp, VNode};
 
 use proxmox_yew_comp::utils::render_epoch;
+use pwt::dom::DomSizeObserver;
 use pwt::prelude::*;
 use pwt::state::SharedState;
 use pwt::widget::Fa;
@@ -59,6 +60,8 @@ pub enum Msg {
     ShowTooltip(PointerEvent, Resource),
     HideTooltip,
     RemoteListChanged,
+    /// Measure the graph width again, e.g. when the size of the component changed.
+    Measure,
 }
 
 struct TooltipInfo {
@@ -70,8 +73,16 @@ struct TooltipInfo {
 
 struct TopEntitiesComp {
     /// The graph backgrounds in the same order as the entities, only calculated when the
-    /// properties change and not on every re-render, e.g. when moving the tooltip.
+    /// properties or the number of buckets change and not on every re-render, e.g. when moving the
+    /// tooltip.
     graph_backgrounds: Vec<AttrValue>,
+    /// The maximum number of buckets the data of a graph gets split into.
+    max_buckets: usize,
+    /// Whether the graph width needs to be measured again after the next render, since the
+    /// entities and with them the width of the name column changed.
+    measure_width: bool,
+    size_observer: Option<DomSizeObserver>,
+    root_ref: NodeRef,
     tooltip_info: Option<TooltipInfo>,
     tooltip_ref: NodeRef,
     tooltip_anchor: NodeRef,
@@ -87,8 +98,14 @@ impl Component for TopEntitiesComp {
             .link()
             .context(ctx.link().callback(|_: RemoteList| Msg::RemoteListChanged))
             .expect("no remote list context");
+        // the real width is only known after the first render, see `rendered`
+        let max_buckets = 0;
         Self {
-            graph_backgrounds: graph_backgrounds(ctx.props()),
+            graph_backgrounds: graph_backgrounds(ctx.props(), max_buckets),
+            max_buckets,
+            measure_width: false,
+            size_observer: None,
+            root_ref: NodeRef::default(),
             tooltip_info: None,
             tooltip_ref: NodeRef::default(),
             tooltip_anchor: NodeRef::default(),
@@ -136,13 +153,25 @@ impl Component for TopEntitiesComp {
                 self.tooltip_info = None;
             }
             Msg::RemoteListChanged => {}
+            Msg::Measure => {
+                let Some(width) = self.measure_graph_width() else {
+                    return false;
+                };
+                let max_buckets = (width / PIXELS_PER_BUCKET).ceil() as usize;
+                if max_buckets == self.max_buckets {
+                    return false;
+                }
+                self.max_buckets = max_buckets;
+                self.graph_backgrounds = graph_backgrounds(props, max_buckets);
+            }
         }
 
         true
     }
 
     fn changed(&mut self, ctx: &yew::Context<Self>, _old_props: &Self::Properties) -> bool {
-        self.graph_backgrounds = graph_backgrounds(ctx.props());
+        self.graph_backgrounds = graph_backgrounds(ctx.props(), self.max_buckets);
+        self.measure_width = true;
         true
     }
 
@@ -236,10 +265,22 @@ impl Component for TopEntitiesComp {
                     .with_child(tooltip)
                     .into_html_with_ref(self.tooltip_ref.clone())
             }))
-            .into()
+            .into_html_with_ref(self.root_ref.clone())
     }
 
-    fn rendered(&mut self, _ctx: &yew::Context<Self>, _first_render: bool) {
+    fn rendered(&mut self, ctx: &yew::Context<Self>, first_render: bool) {
+        if first_render {
+            if let Some(el) = self.root_ref.cast::<web_sys::Element>() {
+                let link = ctx.link().clone();
+                self.size_observer = Some(DomSizeObserver::new(&el, move |_: (f64, f64)| {
+                    link.send_message(Msg::Measure);
+                }));
+            }
+        } else if self.measure_width {
+            self.measure_width = false;
+            ctx.link().send_message(Msg::Measure);
+        }
+
         if let Some(tooltip_node) = self.tooltip_ref.get() {
             if let Some(anchor) = self.tooltip_anchor.get() {
                 let _ = align_to(
@@ -256,6 +297,19 @@ impl Component for TopEntitiesComp {
                 );
             }
         }
+    }
+}
+
+impl TopEntitiesComp {
+    /// Returns the width of the graphs, which share the grid column next to the names, or `None`
+    /// if there is no graph.
+    fn measure_graph_width(&self) -> Option<f64> {
+        let graph = self
+            .root_ref
+            .cast::<web_sys::Element>()?
+            .query_selector(".line-usage-graph")
+            .ok()??;
+        Some(graph.get_bounding_client_rect().width())
     }
 }
 
@@ -315,56 +369,133 @@ const BACKGROUND_COLOR: &str = "var(--pwt-color-surface)";
 
 const COLOR_SPACE: &str = "oklab";
 
-/// Returns the CSS 'background-image' value for the usage graph of the given data.
-fn graph_background(data: &[Option<f64>], threshold: f64) -> AttrValue {
-    let mut list = Vec::new();
-    for (i, point) in data.iter().enumerate() {
-        if let Some(point) = point {
-            let (left, left_color, right, right_color, percent) = if *point < threshold {
-                let point = (point / threshold).clamp(0.0, 1.0);
+/// Target width in pixels used to limit the number of buckets a graph is split into.
+/// The RRD data can contain more points (e.g. 1440 for a day) than the graph is wide in pixels,
+/// and every point makes the style bigger without any visible difference. Since the gradient
+/// interpolates between the color stops, this looks the same as a stop per pixel.
+const PIXELS_PER_BUCKET: f64 = 2.0;
 
-                (
-                    point * 100.0,
-                    WARN_COLOR,
-                    (1.0 - point) * 100.0,
-                    GOOD_COLOR,
-                    (i as f64 + 0.5) * 100.0 / data.len() as f64,
-                )
-            } else {
-                let point = ((point - threshold) / (1.0 - threshold)).clamp(0.0, 1.0);
-                (
-                    point * 100.0,
-                    ERR_COLOR,
-                    (1.0 - point) * 100.0,
-                    WARN_COLOR,
-                    (i as f64 + 0.5) * 100.0 / data.len() as f64,
-                )
-            };
-            list.push(format!(
-                "color-mix(in {COLOR_SPACE}, {left_color} {left:.0}%, {right_color} {right:.0}%) {percent:.0}%",
-            ));
-        } else if (i + 1) < data.len() {
-            // only add empty point if it's not the last, since the rrd data sometimes adds
-            // data points that were not collected yet.
-            list.push(format!(
-                "{BACKGROUND_COLOR} {:.0}% {:.0}%",
-                i as f64 * 100.0 / data.len() as f64,
-                (i as f64 + 1.0) * 100.0 / data.len() as f64,
-            ));
-        };
+fn usage_color(value: f64, threshold: f64) -> String {
+    let (ratio, high_color, low_color) = if value < threshold {
+        (value / threshold, WARN_COLOR, GOOD_COLOR)
+    } else {
+        (
+            (value - threshold) / (1.0 - threshold),
+            ERR_COLOR,
+            WARN_COLOR,
+        )
+    };
+
+    match (ratio.clamp(0.0, 1.0) * 100.0).round() as u8 {
+        0 => low_color.to_string(),
+        100 => high_color.to_string(),
+        percent => format!("color-mix(in {COLOR_SPACE}, {high_color} {percent}%, {low_color})"),
     }
+}
+
+/// A range of data points with the highest of their values.
+struct Bucket {
+    start: usize,
+    end: usize,
+    value: Option<f64>,
+}
+
+impl Bucket {
+    /// The position of the bucket, in units of data point indices. Every data point covers the
+    /// interval up to the next one, so this is the center of all intervals of the bucket.
+    fn center(&self) -> f64 {
+        (self.start + self.end) as f64 / 2.0
+    }
+}
+
+/// Splits the data points into at most `max_buckets` buckets of about the same size.
+fn buckets(data: &[Option<f64>], max_buckets: usize) -> impl Iterator<Item = Bucket> + '_ {
+    // the rrd data sometimes contains a last data point that was not collected yet, which should
+    // not be shown as a gap
+    let points = match data.split_last() {
+        Some((None, rest)) => rest,
+        _ => data,
+    };
+    let bucket_count = points.len().min(max_buckets);
+
+    (0..bucket_count).map(move |bucket| {
+        let start = bucket * points.len() / bucket_count;
+        let end = (bucket + 1) * points.len() / bucket_count;
+
+        // the highest value instead of the average, so that short spikes stay visible
+        let max = points[start..end]
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(f64::max);
+
+        Bucket {
+            start,
+            end,
+            value: max,
+        }
+    })
+}
+
+/// Returns the CSS 'background-image' value for the usage graph of the given data.
+fn graph_background(data: &[Option<f64>], threshold: f64, max_buckets: usize) -> AttrValue {
+    let len = data.len() as f64;
+
+    // color stops as (color, start, end), with the positions in percent
+    let mut stops: Vec<(String, f64, f64)> = Vec::new();
+    for bucket in buckets(data, max_buckets) {
+        let (color, start_pos, end_pos) = match bucket.value {
+            Some(value) => {
+                let pos = bucket.center() * 100.0 / len;
+                (usage_color(value, threshold), pos, pos)
+            }
+            None => (
+                BACKGROUND_COLOR.to_string(),
+                bucket.start as f64 * 100.0 / len,
+                bucket.end as f64 * 100.0 / len,
+            ),
+        };
+
+        match stops.last_mut() {
+            // extending the previous stop renders identically, but keeps the gradient short
+            Some((last_color, _, last_end)) if *last_color == color => *last_end = end_pos,
+            _ => stops.push((color, start_pos, end_pos)),
+        }
+    }
+
+    match stops.as_slice() {
+        [] => return AttrValue::Static("none"),
+        // older browsers need at least two color stops, so write out the single color twice
+        [(color, _, _)] => return format!("linear-gradient({color}, {color})").into(),
+        _ => {}
+    }
+
+    let stops: Vec<String> = stops
+        .into_iter()
+        .map(|(color, start, end)| {
+            let (start, end) = (format!("{start:.1}%"), format!("{end:.1}%"));
+            // a stop that does not span a range only needs a single position
+            if start == end {
+                format!("{color} {start}")
+            } else {
+                format!("{color} {start} {end}")
+            }
+        })
+        .collect();
+
     format!(
         "linear-gradient(in {COLOR_SPACE} to right, {})",
-        list.join(", ")
+        stops.join(", ")
     )
     .into()
 }
 
-fn graph_backgrounds(props: &TopEntities) -> Vec<AttrValue> {
+/// Returns the graph backgrounds for all entities.
+fn graph_backgrounds(props: &TopEntities, max_buckets: usize) -> Vec<AttrValue> {
     props
         .entities
         .iter()
-        .map(|entity| graph_background(&entity.rrd_data.data, props.threshold))
+        .map(|entity| graph_background(&entity.rrd_data.data, props.threshold, max_buckets))
         .collect()
 }
 
