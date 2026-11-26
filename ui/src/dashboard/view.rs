@@ -64,6 +64,8 @@ pub use row_view::RowView;
 
 mod row_element;
 
+mod widget_options;
+
 #[derive(Debug, Clone, PartialEq, Copy)]
 pub enum EditingMessage {
     Start,
@@ -298,6 +300,17 @@ fn render_widget(
     widget.border(false).class(css::FlexFit).into()
 }
 
+/// Returns the display label for a leaderboard ranking.
+fn leaderboard_label(leaderboard_type: LeaderboardType) -> String {
+    match leaderboard_type {
+        LeaderboardType::GuestCpu => tr!("Guests With the Highest CPU Usage"),
+        LeaderboardType::GuestMemory => tr!("Guests With the Highest Memory Usage"),
+        LeaderboardType::NodeCpu => tr!("Nodes With the Highest CPU Usage"),
+        LeaderboardType::NodeMemory => tr!("Nodes With the Highest Memory Usage"),
+        LeaderboardType::StorageUsage => tr!("Storages With the Highest Usage"),
+    }
+}
+
 /// Returns the default icon and title of a widget, if it has any.
 fn default_widget_title(
     widget_type: &WidgetType,
@@ -318,15 +331,14 @@ fn default_widget_title(
         WidgetType::Remotes { .. } => ("server", tr!("Remotes")),
         WidgetType::Subscription => ("ticket", tr!("Remote Subscription Status")),
         WidgetType::Sdn => ("sdn", tr!("SDN Zones")),
-        WidgetType::Leaderboard { leaderboard_type } => match leaderboard_type {
-            LeaderboardType::GuestCpu => ("desktop", tr!("Guests With the Highest CPU Usage")),
-            LeaderboardType::GuestMemory => {
-                ("desktop", tr!("Guests With the Highest Memory Usage"))
-            }
-            LeaderboardType::NodeCpu => ("building", tr!("Nodes With the Highest CPU Usage")),
-            LeaderboardType::NodeMemory => ("building", tr!("Nodes With the Highest Memory Usage")),
-            LeaderboardType::StorageUsage => ("database", tr!("Storages With the Highest Usage")),
-        },
+        WidgetType::Leaderboard { leaderboard_type } => {
+            let icon = match leaderboard_type {
+                LeaderboardType::GuestCpu | LeaderboardType::GuestMemory => "desktop",
+                LeaderboardType::NodeCpu | LeaderboardType::NodeMemory => "building",
+                LeaderboardType::StorageUsage => "database",
+            };
+            (icon, leaderboard_label(*leaderboard_type))
+        }
         WidgetType::TaskSummary { grouping } => match grouping {
             TaskSummaryGrouping::Category => (
                 "list",

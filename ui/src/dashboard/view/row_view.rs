@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gloo_timers::callback::Timeout;
@@ -7,18 +8,17 @@ use web_sys::Element;
 use yew::html::{IntoEventCallback, IntoPropValue};
 use yew::virtual_dom::{VComp, VNode};
 
-use proxmox_yew_comp::EditWindow;
 use pwt::css;
 use pwt::prelude::*;
 use pwt::props::RenderFn;
 use pwt::state::{SharedState, SharedStateObserver};
-use pwt::widget::form::{Field, FormContext};
 use pwt::widget::menu::{Menu, MenuButton, MenuItem};
-use pwt::widget::{ActionIcon, Button, Column, Container, InputPanel, Row, Tooltip};
+use pwt::widget::{ActionIcon, Button, Column, Container, Row, Tooltip};
 use pwt_macros::builder;
 
 use crate::dashboard::view::EditingMessage;
 use crate::dashboard::view::row_element::RowElement;
+use crate::dashboard::view::widget_options::WidgetOptions;
 
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::views::{
@@ -79,16 +79,16 @@ pub enum Msg {
     AddRow,
     RemoveRow(usize), // idx
     EditFlex(Position, u32),
-    /// Open or close the dialog to change the title of a widget.
-    EditTitle(Option<Position>),
-    SetTitle(Position, Option<String>),
     AddWidget(Position, WidgetType),
     RemoveWidget(Position),
     MoveRow(usize, MoveDirection), // idx
+    EditWidget(Position),          // key
+    CloseWidgetOptions,
+    UpdateWidget(Position, RowWidget), // key
     HandleEditMessages,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 /// Represents the position of a widget in a row view
 pub struct Position {
     row: usize,
@@ -102,9 +102,11 @@ pub struct RowViewComp {
     dragging_target: Option<Position>, // index of item
     drag_timeout: Option<Timeout>,
 
+    edited_widget: Option<Position>, // key of the widget whose options are shown
+    edited_titles: HashSet<Position>,
+
     node_ref: NodeRef,
     edit_mode: bool,
-    title_edit: Option<Position>,
     _editing_observer: Option<SharedStateObserver<Vec<EditingMessage>>>,
 }
 
@@ -143,6 +145,84 @@ fn new_widget_position(layout: &[Vec<(Position, RowWidget)>], row: usize) -> Pos
     Position { row, item }
 }
 
+fn move_widget(
+    layout: &[Vec<(Position, RowWidget)>],
+    source: Position,
+    target: Position,
+) -> Vec<Vec<(Position, RowWidget)>> {
+    let mut new_layout = layout.to_vec();
+    let item = new_layout[source.row].remove(source.item);
+    let target_idx = new_layout[target.row].len().min(target.item);
+    new_layout[target.row].insert(target_idx, item);
+    new_layout
+}
+
+fn add_widget(
+    layout: &mut [Vec<(Position, RowWidget)>],
+    coords: Position,
+    widget_type: WidgetType,
+) -> Position {
+    let position = new_widget_position(layout, coords.row);
+    layout[coords.row].insert(
+        coords.item,
+        (
+            position,
+            RowWidget {
+                flex: None,
+                title: None,
+                r#type: widget_type,
+            },
+        ),
+    );
+    position
+}
+
+fn update_widget_by_key(
+    layout: &mut [Vec<(Position, RowWidget)>],
+    edited_titles: &mut HashSet<Position>,
+    key: Position,
+    widget: RowWidget,
+) {
+    if let Some((_, item)) = layout
+        .iter_mut()
+        .flatten()
+        .find(|(position, _)| *position == key)
+    {
+        if item.title != widget.title {
+            edited_titles.insert(key);
+        }
+        *item = widget;
+    }
+}
+
+fn finish_layout(
+    layout: &[Vec<(Position, RowWidget)>],
+    edited_titles: &HashSet<Position>,
+) -> Vec<Vec<RowWidget>> {
+    layout
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|(key, item)| {
+                    if !edited_titles.contains(key) {
+                        return item.clone();
+                    }
+                    let title = item
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                        .map(str::to_string);
+                    RowWidget {
+                        title,
+                        ..item.clone()
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 impl Component for RowViewComp {
     type Message = Msg;
     type Properties = RowView;
@@ -162,9 +242,10 @@ impl Component for RowViewComp {
             dragging: None,
             dragging_target: None,
             drag_timeout: None,
+            edited_widget: None,
+            edited_titles: HashSet::new(),
             node_ref: NodeRef::default(),
             edit_mode: false,
-            title_edit: None,
             _editing_observer,
         }
     }
@@ -172,7 +253,13 @@ impl Component for RowViewComp {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             Msg::RemoveRow(idx) => {
-                self.current_layout.remove(idx);
+                let row = self.current_layout.remove(idx);
+                for (key, _) in &row {
+                    self.edited_titles.remove(key);
+                    if self.edited_widget == Some(*key) {
+                        self.edited_widget = None;
+                    }
+                }
             }
             Msg::AddRow => {
                 self.current_layout.push(Vec::new());
@@ -227,11 +314,8 @@ impl Component for RowViewComp {
                 }
                 DragMsg::Enter(coords) => {
                     if let Some(source_coords) = self.dragging {
-                        let mut new_layout = self.current_layout.clone();
-                        let item = new_layout[source_coords.row].remove(source_coords.item);
-                        let target_idx = new_layout[coords.row].len().min(coords.item);
-                        new_layout[coords.row].insert(target_idx, item);
-                        self.new_layout = Some(new_layout);
+                        self.new_layout =
+                            Some(move_widget(&self.current_layout, source_coords, coords));
                     }
                     self.dragging_target = Some(coords);
                 }
@@ -239,26 +323,15 @@ impl Component for RowViewComp {
             Msg::EditFlex(coords, flex) => {
                 self.current_layout[coords.row][coords.item].1.flex = Some(flex.max(1) as f32);
             }
-            Msg::EditTitle(coords) => self.title_edit = coords,
-            Msg::SetTitle(coords, title) => {
-                self.current_layout[coords.row][coords.item].1.title = title;
-            }
             Msg::AddWidget(coords, widget_type) => {
-                let position = new_widget_position(&self.current_layout, coords.row);
-                self.current_layout[coords.row].insert(
-                    coords.item,
-                    (
-                        position,
-                        RowWidget {
-                            flex: None,
-                            title: None,
-                            r#type: widget_type,
-                        },
-                    ),
-                );
+                add_widget(&mut self.current_layout, coords, widget_type);
             }
             Msg::RemoveWidget(coords) => {
-                self.current_layout[coords.row].remove(coords.item);
+                let (key, _) = self.current_layout[coords.row].remove(coords.item);
+                self.edited_titles.remove(&key);
+                if self.edited_widget == Some(key) {
+                    self.edited_widget = None;
+                }
             }
             Msg::MoveRow(old, direction) => {
                 let mut new_layout = self.current_layout.clone();
@@ -269,6 +342,23 @@ impl Component for RowViewComp {
                 };
                 new_layout.insert(new_idx, row);
                 self.current_layout = new_layout;
+            }
+            Msg::EditWidget(key) => {
+                self.edited_widget = match self.edited_widget {
+                    Some(current) if current == key => None,
+                    _ => Some(key),
+                };
+            }
+            Msg::CloseWidgetOptions => {
+                self.edited_widget = None;
+            }
+            Msg::UpdateWidget(key, widget) => {
+                update_widget_by_key(
+                    &mut self.current_layout,
+                    &mut self.edited_titles,
+                    key,
+                    widget,
+                );
             }
             Msg::HandleEditMessages => {
                 let props = ctx.props();
@@ -303,11 +393,7 @@ impl Component for RowViewComp {
                     }
                 }
                 if let (true, Some(on_update_layout)) = (trigger_finish, &props.on_update_layout) {
-                    let rows = self
-                        .current_layout
-                        .iter()
-                        .map(|row| row.iter().map(|(_, item)| item.clone()).collect())
-                        .collect();
+                    let rows = finish_layout(&self.current_layout, &self.edited_titles);
                     on_update_layout.emit(ViewLayout::Rows { rows });
                 }
                 if cancel {
@@ -318,7 +404,8 @@ impl Component for RowViewComp {
                     self.dragging = None;
                     self.dragging_target = None;
                     self.drag_timeout = None;
-                    self.title_edit = None;
+                    self.edited_widget = None;
+                    self.edited_titles.clear();
                 }
             }
         }
@@ -340,7 +427,8 @@ impl Component for RowViewComp {
                 self.dragging = None;
                 self.dragging_target = None;
                 self.drag_timeout = None;
-                self.title_edit = None;
+                self.edited_widget = None;
+                self.edited_titles.clear();
                 self.current_layout = extract_row_layout(&props.rows);
             }
         }
@@ -348,6 +436,8 @@ impl Component for RowViewComp {
             let new_layout = extract_row_layout(&props.rows);
             if new_layout != self.current_layout {
                 self.current_layout = new_layout;
+                self.edited_widget = None;
+                self.edited_titles.clear();
             }
         }
 
@@ -363,7 +453,6 @@ impl Component for RowViewComp {
         let layout = self.new_layout.as_ref().unwrap_or(&self.current_layout);
         let mut row = Row::new()
             .padding_x(2)
-            .class("pwt-content-spacer-colors")
             .class(css::FlexDirection::Row)
             .class(css::FlexWrap::Wrap);
 
@@ -411,6 +500,7 @@ impl Component for RowViewComp {
                     .margin_bottom(4)
                     .edit_mode(self.edit_mode)
                     .is_dragging(self.dragging_target == Some(current_coords))
+                    .selected(self.edit_mode && self.edited_widget == Some(*coords))
                     .key(format!("item-{}-{}", coords.row, coords.item))
                     .style("flex", flex_style)
                     .style("touch-action", self.edit_mode.then_some("none"))
@@ -422,10 +512,10 @@ impl Component for RowViewComp {
                         ctx.link()
                             .callback(move |flex| Msg::EditFlex(current_coords, flex)),
                     )
-                    .on_title_edit(
-                        ctx.link()
-                            .callback(move |_| Msg::EditTitle(Some(current_coords))),
-                    )
+                    .on_edit({
+                        let key = *coords;
+                        ctx.link().callback(move |_| Msg::EditWidget(key))
+                    })
                     .ondragstart(ctx.link().callback(move |event: DragEvent| {
                         let data = event.data_transfer().unwrap();
                         let _ = data.clear_data();
@@ -570,48 +660,50 @@ impl Component for RowViewComp {
                     ),
             );
         }
-        view.add_child(row);
-        view.add_optional_child(self.title_edit.and_then(|coords| {
-            let (_, widget) = self.current_layout.get(coords.row)?.get(coords.item)?;
-            Some(create_title_dialog(ctx, coords, widget.title.clone()))
-        }));
+        let widget_options = self
+            .edited_widget
+            .filter(|_| self.edit_mode)
+            .and_then(|key| {
+                layout
+                    .iter()
+                    .flatten()
+                    .find(|(position, _)| *position == key)
+            })
+            .map(|(key, widget)| {
+                let key = *key;
+                Container::new()
+                    .key(format!("options-{}-{}", key.row, key.item))
+                    .margin_end(4)
+                    .margin_bottom(4)
+                    .style("flex", "0 0 auto")
+                    .style("width", "400px")
+                    .style("max-width", "40%")
+                    // keep the options visible while scrolling through long layouts
+                    .style("position", "sticky")
+                    .style("top", "0")
+                    .with_child(
+                        WidgetOptions::new(widget.clone())
+                            .on_change(
+                                ctx.link()
+                                    .callback(move |widget| Msg::UpdateWidget(key, widget)),
+                            )
+                            .on_close(ctx.link().callback(|_| Msg::CloseWidgetOptions)),
+                    )
+            });
+
+        view.add_child(
+            Row::new()
+                .class(css::AlignItems::Start)
+                .class("pwt-content-spacer-colors")
+                .with_child(
+                    row.key("rows")
+                        .class(css::Flex::Fill)
+                        .style("min-width", "0"),
+                )
+                .with_optional_child(widget_options),
+        );
         view.into_html_with_ref(self.node_ref.clone())
     }
-}
-
-fn create_title_dialog(
-    ctx: &yew::Context<RowViewComp>,
-    coords: Position,
-    title: Option<String>,
-) -> EditWindow {
-    EditWindow::new(tr!("Edit Title"))
-        .edit(true)
-        .renderer(move |_| {
-            InputPanel::new()
-                .padding(4)
-                .with_field(
-                    tr!("Title"),
-                    Field::new()
-                        .name("title")
-                        .default(title.clone())
-                        .placeholder(tr!("Default")),
-                )
-                .into()
-        })
-        .on_submit({
-            let link = ctx.link().clone();
-            move |form_ctx: FormContext| {
-                let link = link.clone();
-                async move {
-                    let title = form_ctx.read().get_field_text("title");
-                    let title = title.trim();
-                    let title = (!title.is_empty()).then(|| title.to_string());
-                    link.send_message(Msg::SetTitle(coords, title));
-                    Ok(())
-                }
-            }
-        })
-        .on_done(ctx.link().callback(|_| Msg::EditTitle(None)))
 }
 
 fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {

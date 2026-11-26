@@ -23,6 +23,11 @@ pub struct RowElement {
     #[prop_or_default]
     is_dragging: bool,
 
+    #[builder]
+    #[prop_or_default]
+    /// Highlights the element, e.g. while its options are edited
+    selected: bool,
+
     #[builder_cb(IntoEventCallback, into_event_callback, ())]
     #[prop_or_default]
     on_remove: Option<Callback<()>>,
@@ -33,7 +38,7 @@ pub struct RowElement {
 
     #[builder_cb(IntoEventCallback, into_event_callback, ())]
     #[prop_or_default]
-    on_title_edit: Option<Callback<()>>,
+    on_edit: Option<Callback<()>>,
 }
 
 impl RowElement {
@@ -89,6 +94,7 @@ impl Component for RowElementComp {
             .padding(2)
             .style("z-index", "10")
             .class(css::AlignItems::Center)
+            .class(css::Display::Flex)
             .with_child(Fa::new("bars").style("cursor", "grab").padding_end(1))
             .with_child(tr!("Flex"))
             .with_child(
@@ -103,16 +109,14 @@ impl Component for RowElementComp {
             )
             .with_child(
                 Tooltip::new(ActionIcon::new("fa fa-pencil").on_activate({
-                    let on_title_edit = props.on_title_edit.clone();
+                    let on_edit = props.on_edit.clone();
                     move |_| {
-                        if let Some(on_title_edit) = &on_title_edit {
-                            on_title_edit.emit(());
+                        if let Some(on_edit) = &on_edit {
+                            on_edit.emit(());
                         }
                     }
                 }))
-                // keep it in the line of the other edit controls
-                .class(css::Display::Inline)
-                .tip(tr!("Edit Title")),
+                .tip(tr!("Edit Options")),
             )
             .with_child(ActionIcon::new("fa fa-times").on_activate({
                 let on_remove = props.on_remove.clone();
@@ -128,6 +132,12 @@ impl Component for RowElementComp {
             .listeners(&props.listeners)
             .border(true)
             .class(props.is_dragging.then_some("dragging-item"))
+            .style(
+                "outline",
+                props
+                    .selected
+                    .then_some("2px solid var(--pwt-color-primary)"),
+            )
             .attribute("draggable", if props.edit_mode { "true" } else { "false" })
             .style("position", "relative")
             .with_child(widget)
