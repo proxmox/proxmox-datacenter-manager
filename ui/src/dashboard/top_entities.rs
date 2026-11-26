@@ -21,7 +21,9 @@ use pwt::{
     widget::{ActionIcon, Column, Container, Panel, Row, error_message},
 };
 
-use pdm_api_types::resource::{AsResourceView, PBS_DATASTORE_HIGH_USAGE_THRESHOLD};
+use pdm_api_types::resource::{
+    AsResourceView, PBS_DATASTORE_HIGH_USAGE_THRESHOLD, ResourceRrdData,
+};
 use pdm_api_types::views::{LeaderboardGraphType as GraphType, LeaderboardType};
 use pdm_client::types::{Resource, TopEntity};
 
@@ -88,10 +90,58 @@ pub enum Msg {
 }
 
 struct TooltipInfo {
-    pos: i32,
+    /// The index of the shown data point.
+    index: usize,
+    /// The length of the series when the tooltip was created.
+    len: usize,
     id: String,
     value: Option<f64>,
     time: i64,
+}
+
+fn tooltip_for_position(
+    resource: &Resource,
+    rrd: &ResourceRrdData,
+    relative_pos: f64,
+) -> Option<TooltipInfo> {
+    if rrd.data.is_empty() || !relative_pos.is_finite() {
+        return None;
+    }
+
+    let len = rrd.data.len();
+    // every data point covers the interval up to the next one
+    let idx = (relative_pos * len as f64)
+        .floor()
+        .clamp(0.0, (len - 1) as f64) as usize;
+
+    Some(TooltipInfo {
+        index: idx,
+        len,
+        id: resource.global_id().to_string(),
+        value: rrd.data[idx],
+        time: (rrd.start + rrd.resolution * idx as u64) as i64,
+    })
+}
+
+fn refresh_tooltip(tooltip: Option<TooltipInfo>, entities: &[TopEntity]) -> Option<TooltipInfo> {
+    let info = tooltip?;
+    let entity = entities
+        .iter()
+        .find(|entity| entity.resource.global_id() == info.id)?;
+    let rrd = &entity.rrd_data;
+    if rrd.data.is_empty() || rrd.data.len() != info.len || info.index >= rrd.data.len() {
+        return None;
+    }
+
+    Some(TooltipInfo {
+        value: rrd.data[info.index],
+        time: (rrd.start + rrd.resolution * info.index as u64) as i64,
+        ..info
+    })
+}
+
+fn indicator_left_percent(index: usize, len: usize) -> Option<f64> {
+    (index < len).then(|| (index as f64 + 0.5) * 100.0 / len as f64)
 }
 
 struct TopEntitiesComp {
@@ -150,34 +200,19 @@ impl Component for TopEntitiesComp {
             Msg::ShowTooltip(pointer_event, resource) => {
                 let offset = pointer_event.offset_x();
                 let target: Option<HtmlElement> = pointer_event.target_dyn_into();
-                if let Some(node) = target {
-                    let relative_pos = offset as f64 / node.get_bounding_client_rect().width();
-                    for entity in data.iter() {
-                        let rrd = &entity.rrd_data;
-                        if entity.resource != resource {
-                            continue;
-                        }
-                        if rrd.data.is_empty() {
-                            self.tooltip_info = None;
-                            break;
-                        }
-
-                        // every data point covers the interval up to the next one
-                        let idx = (relative_pos * rrd.data.len() as f64)
-                            .floor()
-                            .clamp(0.0, (rrd.data.len() - 1) as f64)
-                            as usize;
-
-                        self.tooltip_info = Some(TooltipInfo {
-                            pos: offset,
-                            id: resource.global_id().to_string(),
-                            value: rrd.data.get(idx).copied().unwrap_or_default(),
-                            time: (rrd.start + rrd.resolution * idx as u64) as i64,
-                        });
-
-                        break;
-                    }
-                }
+                self.tooltip_info = target.and_then(|node| {
+                    let width = node.get_bounding_client_rect().width();
+                    let relative_pos = if width > 0.0 {
+                        offset as f64 / width
+                    } else {
+                        f64::NAN
+                    };
+                    data.iter()
+                        .find(|entity| entity.resource == resource)
+                        .and_then(|entity| {
+                            tooltip_for_position(&entity.resource, &entity.rrd_data, relative_pos)
+                        })
+                });
             }
             Msg::HideTooltip => {
                 self.tooltip_info = None;
@@ -196,6 +231,7 @@ impl Component for TopEntitiesComp {
     }
 
     fn changed(&mut self, ctx: &yew::Context<Self>, _old_props: &Self::Properties) -> bool {
+        self.tooltip_info = refresh_tooltip(self.tooltip_info.take(), &ctx.props().entities);
         self.update_graphs(ctx.props(), true);
         self.measure_width = true;
         true
@@ -217,23 +253,29 @@ impl Component for TopEntitiesComp {
             let remote = &entity.remote;
 
             let node = resource.as_resource_view().node().map(|n| n.to_string());
+            let len = entity.rrd_data.data.len();
 
-            let tooltip_anchor = if let Some(info) = self.tooltip_info.as_ref() {
-                if info.id == resource.global_id() {
+            let tooltip_anchor = self
+                .tooltip_info
+                .as_ref()
+                .filter(|info| info.id == resource.global_id())
+                .and_then(|info| {
+                    let left = indicator_left_percent(info.index, len)?;
                     tooltip = Some(create_tooltip(remote, resource, info, &props.metrics_title));
+                    // a vertical line at the shown data point, which is at the same relative
+                    // position as in the graphs, so it is clear which point the tooltip refers to
                     Some(
                         Container::new()
                             .style("position", "absolute")
                             .style("pointer-events", "none")
-                            .style("left", format!("{}px", info.pos))
+                            .style("top", "0")
+                            .style("bottom", "0")
+                            .style("width", "1px")
+                            .style("background-color", INDICATOR_COLOR)
+                            .style("left", format!("{left}%"))
                             .into_html_with_ref(self.tooltip_anchor.clone()),
                     )
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+                });
             list.add_child(
                 Row::new()
                     .onclick({
@@ -278,7 +320,6 @@ impl Component for TopEntitiesComp {
                 .style("position", "relative")
                 .with_optional_child(tooltip_anchor);
 
-            let len = entity.rrd_data.data.len();
             match props.graph_type {
                 GraphType::Heatmap => graph_container.set_style("background-image", graph.clone()),
                 GraphType::Line => {
@@ -348,7 +389,7 @@ impl Component for TopEntitiesComp {
                     tooltip_node,
                     Some(
                         AlignOptions::new(
-                            pwt::dom::align::Point::BottomStart,
+                            pwt::dom::align::Point::TopStart,
                             pwt::dom::align::Point::TopStart,
                             pwt::dom::align::GrowDirection::None,
                         )
@@ -450,6 +491,8 @@ const GOOD_COLOR: &str = "var(--pwt-color-success)";
 const WARN_COLOR: &str = "var(--pwt-color-warning)";
 const ERR_COLOR: &str = "var(--pwt-color-error)";
 const BACKGROUND_COLOR: &str = "var(--pwt-color-surface)";
+// must stay visible on top of all usage colors
+const INDICATOR_COLOR: &str = "var(--pwt-color-on-surface)";
 
 const COLOR_SPACE: &str = "oklab";
 
@@ -785,4 +828,131 @@ pub fn create_top_entities_panel(
                 .as_ref()
                 .map(|err| error_message(&crate::error_text(err))),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use pdm_api_types::resource::{PveStorageResource, Resource, ResourceRrdData, TopEntity};
+
+    use super::{indicator_left_percent, refresh_tooltip, tooltip_for_position};
+
+    fn test_resource(id: &str) -> Resource {
+        Resource::PveStorage(PveStorageResource {
+            disk: 0,
+            maxdisk: 100,
+            id: id.to_string(),
+            storage: "local".to_string(),
+            node: "pve1".to_string(),
+            status: "available".to_string(),
+            shared: false,
+        })
+    }
+
+    fn test_entity(id: &str, start: u64, resolution: u64, data: Vec<Option<f64>>) -> TopEntity {
+        TopEntity {
+            remote: "remote-a".to_string(),
+            resource: test_resource(id),
+            rrd_data: ResourceRrdData {
+                start,
+                resolution,
+                data,
+            },
+        }
+    }
+
+    #[test]
+    fn tooltip_skips_empty_series() {
+        let resource = test_resource("remote/a/storage/local");
+        let empty = ResourceRrdData {
+            start: 1000,
+            resolution: 60,
+            data: Vec::new(),
+        };
+        assert!(tooltip_for_position(&resource, &empty, 0.5).is_none());
+        assert!(tooltip_for_position(&resource, &empty, 0.0).is_none());
+
+        let non_empty = ResourceRrdData {
+            start: 1000,
+            resolution: 60,
+            data: vec![Some(0.4)],
+        };
+        for pos in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(tooltip_for_position(&resource, &non_empty, pos).is_none());
+        }
+        assert_eq!(indicator_left_percent(0, 0), None);
+    }
+
+    #[test]
+    fn tooltip_handles_singleton_series() {
+        let resource = test_resource("remote/a/storage/local");
+        let singleton = ResourceRrdData {
+            start: 1000,
+            resolution: 60,
+            data: vec![Some(0.75)],
+        };
+        for pos in [-0.1, 0.0, 0.5, 1.0] {
+            let info = tooltip_for_position(&resource, &singleton, pos).unwrap();
+            assert_eq!(info.index, 0);
+            assert_eq!(info.len, 1);
+            assert_eq!(info.id, resource.global_id());
+            assert_eq!(info.value, Some(0.75));
+            assert_eq!(info.time, 1000);
+        }
+        assert_eq!(indicator_left_percent(0, 1), Some(50.0));
+        assert_eq!(indicator_left_percent(1, 1), None);
+    }
+
+    #[test]
+    fn tooltip_refresh_updates_same_length_and_clears_shorter_or_empty_series() {
+        let id = "remote/a/storage/local";
+        let initial = test_entity(
+            id,
+            1000,
+            60,
+            vec![Some(0.1), Some(0.2), Some(0.3), Some(0.4)],
+        );
+
+        let at_start = tooltip_for_position(&initial.resource, &initial.rrd_data, 0.0).unwrap();
+        let at_end = tooltip_for_position(&initial.resource, &initial.rrd_data, 0.99).unwrap();
+        assert_eq!(at_start.index, 0);
+        assert_eq!(at_end.index, 3);
+        assert_eq!(indicator_left_percent(at_end.index, at_end.len), Some(87.5));
+
+        // shorter series invalidates both index 0 and an out-of-range index
+        let shorter = vec![test_entity(id, 1060, 60, vec![Some(0.5), Some(0.6)])];
+        assert!(refresh_tooltip(Some(at_start), &shorter).is_none());
+        assert!(refresh_tooltip(Some(at_end), &shorter).is_none());
+
+        // empty series invalidates hovered tooltip
+        let hovered = tooltip_for_position(&initial.resource, &initial.rrd_data, 0.5).unwrap();
+        assert_eq!(hovered.index, 2);
+        let empty = vec![test_entity(id, 1060, 60, Vec::new())];
+        assert!(refresh_tooltip(Some(hovered), &empty).is_none());
+
+        // absent entity invalidates hovered tooltip
+        let hovered = tooltip_for_position(&initial.resource, &initial.rrd_data, 0.5).unwrap();
+        let other = vec![test_entity(
+            "remote/a/storage/other",
+            1060,
+            60,
+            vec![Some(0.1), Some(0.2), Some(0.3), Some(0.4)],
+        )];
+        assert!(refresh_tooltip(Some(hovered), &other).is_none());
+
+        // same length refreshes value and timestamp in place
+        let hovered = tooltip_for_position(&initial.resource, &initial.rrd_data, 0.5).unwrap();
+        let updated = vec![test_entity(
+            id,
+            1060,
+            60,
+            vec![Some(0.2), Some(0.3), Some(0.85), None],
+        )];
+        assert!(refresh_tooltip(None, &updated).is_none());
+        let refreshed = refresh_tooltip(Some(hovered), &updated).unwrap();
+        assert_eq!(refreshed.index, 2);
+        assert_eq!(refreshed.len, 4);
+        assert_eq!(refreshed.id, id);
+        assert_eq!(refreshed.value, Some(0.85));
+        assert_eq!(refreshed.time, 1180);
+    }
 }
