@@ -1,14 +1,11 @@
-use std::rc::Rc;
-
-use anyhow::Error;
-use yew::html::IntoPropValue;
-
-use pwt::widget::form::Combobox;
-use pwt::{AsyncPool, prelude::*};
-
+use pdm_api_types::folders::folder_order;
+use proxmox_yew_comp::{AclPathCandidate, AclPathSelector};
+use pwt::prelude::*;
+use pwt::widget::{Column, error_message};
 use pwt_macros::{builder, widget};
 
-use crate::pdm_client;
+use crate::ViewListContext;
+use crate::folders::{CatalogStatus, FolderCatalog};
 
 static PREDEFINED_PATHS: &[&str] = &[
     "/",
@@ -34,12 +31,7 @@ static PREDEFINED_PATHS: &[&str] = &[
 #[widget(comp=PdmPermissionPathSelector, @input, @element)]
 #[derive(Clone, PartialEq, Properties)]
 #[builder]
-pub struct PermissionPathSelector {
-    /// Default value
-    #[builder(IntoPropValue, into_prop_value)]
-    #[prop_or_default]
-    default: Option<AttrValue>,
-}
+pub struct PermissionPathSelector {}
 
 impl PermissionPathSelector {
     pub(super) fn new() -> Self {
@@ -47,88 +39,110 @@ impl PermissionPathSelector {
     }
 }
 
-enum Msg {
-    Prefetched(Vec<String>),
-    PrefetchFailed,
+/// A path that the picker shows as it is.
+pub(crate) fn path_candidate(path: impl Into<AttrValue>) -> AclPathCandidate {
+    let path = path.into();
+    AclPathCandidate {
+        label: path.clone(),
+        path,
+    }
 }
 
-struct PdmPermissionPathSelector {
-    items: Rc<Vec<AttrValue>>,
-    _async_pool: AsyncPool,
+fn candidates(catalog: &FolderCatalog, views: &[String]) -> Vec<AclPathCandidate> {
+    let mut list: Vec<_> = PREDEFINED_PATHS
+        .iter()
+        .map(|&p| path_candidate(p))
+        .chain(
+            catalog
+                .remotes()
+                .iter()
+                .map(|r| path_candidate(format!("/resource/{}", r.id))),
+        )
+        .chain(views.iter().map(|id| path_candidate(format!("/view/{id}"))))
+        .chain(
+            catalog
+                .folders()
+                .filter(|f| f.openable())
+                .map(|f| path_candidate(f.acl_path())),
+        )
+        .collect();
+    // by component, which lists a folder before its subfolders
+    list.sort_unstable_by(|a, b| folder_order(&a.path, &b.path));
+    list.dedup_by(|a, b| a.path == b.path);
+    list
 }
 
-impl PdmPermissionPathSelector {
-    async fn get_view_paths() -> Result<Vec<String>, Error> {
-        let views = pdm_client().list_views().await?;
-        let paths: Vec<String> = views
+#[function_component(PdmPermissionPathSelector)]
+fn pdm_permission_path_selector(props: &PermissionPathSelector) -> Html {
+    let catalog = use_context::<FolderCatalog>().unwrap_or_default();
+    let views = use_context::<ViewListContext>().expect("no View list");
+    let list = use_memo((catalog.clone(), views.ids()), |(catalog, views)| {
+        candidates(catalog, views)
+    });
+    let selector = AclPathSelector::new()
+        .with_std_props(&props.std_props)
+        .with_input_props(&props.input_props)
+        .class("pdm-acl-path")
+        .candidates(list);
+    let mut column = Column::new().with_child(selector);
+    if let CatalogStatus::Failed { folders, remotes } = catalog.status() {
+        if let Some(e) = folders {
+            column.add_child(error_message(&tr!("Folder list not updated: {0}", e)));
+        }
+        if let Some(e) = remotes {
+            column.add_child(error_message(&tr!("Remote list not updated: {0}", e)));
+        }
+    }
+    if let Some(e) = views.error() {
+        column.add_child(error_message(&tr!("View list not updated: {0}", e)));
+    }
+    column.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folders::test_catalog;
+    use serde_json::json;
+
+    #[test]
+    fn catalog_and_view_choices_arrive_independently() {
+        let catalog = test_catalog(json!({
+            "folders": [
+                {"folder": "austria", "ancestor-only": false},
+                {"folder": "austria-west", "ancestor-only": false},
+                {"folder": "austria/vienna", "ancestor-only": false},
+                {"folder": "london", "ancestor-only": true},
+            ],
+            "remotes": [{"id": "node", "ty": "pve", "disabled": true}],
+        }));
+        let views = ["status".to_owned(), "status".to_owned()];
+        assert!(
+            candidates(&FolderCatalog::default(), &views)
+                .iter()
+                .any(|c| c.path == "/view/status")
+        );
+        let catalog_only = candidates(&catalog, &[]);
+        assert!(catalog_only.iter().any(|c| c.path == "/resource/node"));
+        let all = candidates(&catalog, &views);
+        assert_eq!(all.len(), catalog_only.len() + 1);
+        assert!(
+            all.windows(2)
+                .all(|p| folder_order(&p[0].path, &p[1].path).is_lt())
+        );
+        let folders: Vec<_> = all
             .iter()
-            .map(|cfg| format!("/view/{}", cfg.id))
+            .filter(|c| c.path.starts_with("/folder"))
             .collect();
-        Ok(paths)
-    }
-
-    async fn get_paths() -> Result<Vec<String>, Error> {
-        let mut paths = Self::get_view_paths().await?;
-
-        if let Ok(remotes) = pdm_client().list_remotes(None).await {
-            paths.extend(
-                remotes
-                    .into_iter()
-                    .map(|remote| format!("/resource/{}", remote.id)),
-            );
-        }
-
-        Ok(paths)
-    }
-}
-
-impl Component for PdmPermissionPathSelector {
-    type Message = Msg;
-    type Properties = PermissionPathSelector;
-
-    fn create(ctx: &Context<Self>) -> Self {
-        let base_items: Vec<AttrValue> = PREDEFINED_PATHS
-            .iter()
-            .map(|i| AttrValue::from(*i))
-            .collect();
-
-        let async_pool = AsyncPool::new();
-        let link = ctx.link().clone();
-
-        async_pool.spawn(async move {
-            let paths = Self::get_paths().await;
-            match paths {
-                Ok(paths) => link.send_message(Msg::Prefetched(paths)),
-                Err(_) => link.send_message(Msg::PrefetchFailed),
-            }
-        });
-
-        Self {
-            items: Rc::new(base_items),
-            _async_pool: async_pool,
-        }
-    }
-
-    fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
-        match msg {
-            Msg::Prefetched(paths) => {
-                let items = Rc::make_mut(&mut self.items);
-                items.extend(paths.into_iter().map(AttrValue::from));
-                items.sort_by_key(|k| k.to_lowercase());
-                true
-            }
-            Msg::PrefetchFailed => false,
-        }
-    }
-
-    fn view(&self, ctx: &Context<Self>) -> Html {
-        let props = ctx.props();
-        Combobox::new()
-            .with_std_props(&props.std_props)
-            .with_input_props(&props.input_props)
-            .default(props.default.clone())
-            .items(Rc::clone(&self.items))
-            .editable(true)
-            .into()
+        let paths: Vec<_> = folders.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "/folder/austria",
+                "/folder/austria/vienna",
+                "/folder/austria-west"
+            ]
+        );
+        assert!(folders.iter().all(|c| c.label == c.path));
     }
 }

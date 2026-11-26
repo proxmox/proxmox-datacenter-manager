@@ -42,7 +42,7 @@ pub struct MainMenu {
 
     #[builder]
     #[prop_or_default]
-    pub view_list: Vec<String>,
+    pub view_list: Rc<Vec<String>>,
 }
 
 impl MainMenu {
@@ -233,7 +233,7 @@ impl Component for PdmMainMenu {
 
         let mut found = false;
 
-        for view in &props.view_list {
+        for view in props.view_list.iter() {
             let view = view.to_string();
             if route_view.as_ref() == Some(&view) {
                 found = true;

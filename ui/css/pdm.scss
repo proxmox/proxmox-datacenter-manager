@@ -184,6 +184,16 @@
     }
 }
 
+// The dropdown follows the field width; give the form room for the longest folder paths.
+.pwt-dialog:has(.pdm-acl-path) {
+    width: min(52rem, 95vw);
+}
+
+.pwt-form-grid-col2:has(.pdm-acl-path) {
+    width: auto;
+    grid-template-columns: max-content minmax(0, 1fr);
+}
+
 // The review rows line up with the fields of the dialog above them.
 :has(> .pdm-move-review),
 .pdm-move-review {

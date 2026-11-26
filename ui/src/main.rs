@@ -64,7 +64,7 @@ struct DatacenterManagerApp {
     catalog_timeout: Option<Timeout>,
     search_provider: SearchProvider,
 
-    view_list: Vec<String>,
+    view_load: Option<AsyncAbortGuard>,
     view_list_context: ViewListContext,
     _view_list_observer: SharedStateObserver<usize>,
 
@@ -82,6 +82,7 @@ async fn get_fingerprint() -> Option<Msg> {
 impl DatacenterManagerApp {
     fn on_login(&mut self, ctx: &Context<Self>, fresh_login: bool) {
         if let Some(info) = &self.login_info {
+            self.view_list_context.clear();
             let cached = self.catalog_cache.for_user(&info.userid);
             self.catalog.reset();
             if cached.is_some() {
@@ -114,7 +115,9 @@ impl DatacenterManagerApp {
     }
 
     fn update_views(&mut self, ctx: &Context<Self>) {
-        self.async_pool.send_future(ctx.link().clone(), async move {
+        let link = ctx.link().clone();
+        // replacing the guard drops a listing that is still running for an older change
+        self.view_load = Some(AsyncAbortGuard::spawn(async move {
             let res = http_get("/config/views", None)
                 .await
                 .map(|list: Vec<ViewConfig>| {
@@ -123,8 +126,8 @@ impl DatacenterManagerApp {
                     list
                 });
 
-            Msg::ViewList(res)
-        });
+            link.send_message(Msg::ViewList(res));
+        }));
     }
 
     fn update_catalog(&mut self, remotes: MsgRemoteList, folders: MsgFolderList) -> bool {
@@ -233,7 +236,7 @@ impl Component for DatacenterManagerApp {
             catalog_load: None,
             catalog_timeout: None,
             search_provider: SearchProvider::new(),
-            view_list: Vec::new(),
+            view_load: None,
             view_list_context,
             _view_list_observer,
             async_pool: AsyncPool::new(),
@@ -262,6 +265,7 @@ impl Component for DatacenterManagerApp {
                 self.running_tasks.abort();
                 self.catalog_load = None;
                 self.catalog_timeout = None;
+                self.view_load = None;
                 proxmox_yew_comp::http_clear_auth();
                 self.login_info = None;
                 self.running_tasks_timeout = None;
@@ -269,7 +273,7 @@ impl Component for DatacenterManagerApp {
                 self.remote_list = Vec::new().into();
                 self.catalog_cache.update(CatalogCache::default());
                 self.catalog.reset();
-                self.view_list.clear();
+                self.view_list_context.clear();
                 for state_id in [
                     "SystemConfigurationState",
                     "AccessControlState",
@@ -326,7 +330,11 @@ impl Component for DatacenterManagerApp {
                 self.update_catalog(remotes, folders)
             }
             Msg::ViewList(views) => {
-                self.view_list = views.ok().unwrap_or_default();
+                if self.login_info.is_none() {
+                    return false;
+                }
+                self.view_list_context
+                    .update(views.map_err(|e| pdm_ui::shown_error(e).to_string()));
                 true
             }
             Msg::UpdateViewList => {
@@ -360,7 +368,7 @@ impl Component for DatacenterManagerApp {
             .with_child({
                 let main_view: Html = if self.login_info.is_some() && !loading {
                     MainMenu::new()
-                        .view_list(self.view_list.clone())
+                        .view_list(self.view_list_context.ids())
                         .username(username.clone())
                         .catalog(self.catalog.clone())
                         .into()

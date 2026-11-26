@@ -1,4 +1,5 @@
 /// Helper wrapper to factor out some common api loading behavior
+#[derive(Clone, PartialEq)]
 pub struct LoadResult<T, E> {
     pub data: Option<T>,
     pub error: Option<E>,

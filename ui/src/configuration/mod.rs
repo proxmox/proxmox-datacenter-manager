@@ -15,6 +15,7 @@ mod options;
 use options::OptionsPanel;
 
 mod permission_path_selector;
+pub(crate) use permission_path_selector::path_candidate;
 mod webauthn;
 pub use webauthn::WebauthnPanel;
 

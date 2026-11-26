@@ -23,6 +23,7 @@ use yew_router::hooks::use_navigator;
 use super::summary::{Products, status_message, summary};
 use super::{CatalogFolder, FolderCatalog, FolderScope};
 use crate::LoadResult;
+use crate::configuration::path_candidate;
 use crate::guests::GuestPanel;
 use crate::remotes::{FirewallTree, RemoteConfigPanel, RemoteTaskList, UpdateTree};
 use crate::renderer::empty_state;
@@ -397,13 +398,7 @@ fn permission_candidates(
         .ancestry()
         .filter_map(|path| catalog.folder(path))
         .filter(|f| f.openable())
-        .map(|f| {
-            let path = AttrValue::from(f.acl_path());
-            AclPathCandidate {
-                label: path.clone(),
-                path,
-            }
-        })
+        .map(|f| path_candidate(f.acl_path()))
         .collect();
     candidates.reverse();
     Rc::new(candidates)
@@ -483,6 +478,7 @@ fn folder_tabs(
                     return view.into();
                 }
                 let selector = AclPathSelector::new()
+                    .class("pdm-acl-path")
                     .candidates(candidates.clone())
                     .read_only(true)
                     .default_path(path.clone());
