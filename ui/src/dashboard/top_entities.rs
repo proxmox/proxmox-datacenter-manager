@@ -69,6 +69,9 @@ struct TooltipInfo {
 }
 
 struct TopEntitiesComp {
+    /// The graph backgrounds in the same order as the entities, only calculated when the
+    /// properties change and not on every re-render, e.g. when moving the tooltip.
+    graph_backgrounds: Vec<AttrValue>,
     tooltip_info: Option<TooltipInfo>,
     tooltip_ref: NodeRef,
     tooltip_anchor: NodeRef,
@@ -85,6 +88,7 @@ impl Component for TopEntitiesComp {
             .context(ctx.link().callback(|_: RemoteList| Msg::RemoteListChanged))
             .expect("no remote list context");
         Self {
+            graph_backgrounds: graph_backgrounds(ctx.props()),
             tooltip_info: None,
             tooltip_ref: NodeRef::default(),
             tooltip_anchor: NodeRef::default(),
@@ -132,6 +136,11 @@ impl Component for TopEntitiesComp {
         true
     }
 
+    fn changed(&mut self, ctx: &yew::Context<Self>, _old_props: &Self::Properties) -> bool {
+        self.graph_backgrounds = graph_backgrounds(ctx.props());
+        true
+    }
+
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
         let mut list = Container::new()
@@ -142,9 +151,8 @@ impl Component for TopEntitiesComp {
             .style("gap", "var(--pwt-spacer-3)");
         let mut tooltip = None;
         let data = &props.entities;
-        for entity in data.iter().rev() {
+        for (entity, graph_background) in data.iter().zip(&self.graph_backgrounds).rev() {
             let resource = &entity.resource;
-            let rrd = &entity.rrd_data;
             let remote = &entity.remote;
 
             let node = resource.as_resource_view().node().map(|n| n.to_string());
@@ -196,7 +204,10 @@ impl Component for TopEntitiesComp {
             );
 
             list.add_child(
-                graph_from_data(&rrd.data, props.threshold)
+                Container::new()
+                    .width(CssLength::Fraction(1.0))
+                    .class("line-usage-graph")
+                    .style("background-image", graph_background.clone())
                     .style("flex", "5 0")
                     .onpointermove(ctx.link().callback({
                         let resource = resource.clone();
@@ -299,7 +310,8 @@ const BACKGROUND_COLOR: &str = "var(--pwt-color-surface)";
 
 const COLOR_SPACE: &str = "oklab";
 
-fn graph_from_data(data: &Vec<Option<f64>>, threshold: f64) -> Container {
+/// Returns the CSS 'background-image' value for the usage graph of the given data.
+fn graph_background(data: &[Option<f64>], threshold: f64) -> AttrValue {
     let mut list = Vec::new();
     for (i, point) in data.iter().enumerate() {
         if let Some(point) = point {
@@ -336,16 +348,19 @@ fn graph_from_data(data: &Vec<Option<f64>>, threshold: f64) -> Container {
             ));
         };
     }
-    Container::new()
-        .width(CssLength::Fraction(1.0))
-        .class("line-usage-graph")
-        .style(
-            "background-image",
-            format!(
-                "linear-gradient(in {COLOR_SPACE} to right, {})",
-                list.join(", ")
-            ),
-        )
+    format!(
+        "linear-gradient(in {COLOR_SPACE} to right, {})",
+        list.join(", ")
+    )
+    .into()
+}
+
+fn graph_backgrounds(props: &TopEntities) -> Vec<AttrValue> {
+    props
+        .entities
+        .iter()
+        .map(|entity| graph_background(&entity.rrd_data.data, props.threshold))
+        .collect()
 }
 
 /// Create a leaderboard panel from the data of the calculated leaderboards.
