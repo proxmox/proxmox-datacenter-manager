@@ -1,4 +1,5 @@
 use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -9,6 +10,7 @@ use futures::future::join_all;
 use geojson::GeoJson;
 use serde::Deserialize;
 use serde_json::json;
+use yew::html::Scope;
 use yew::virtual_dom::{VComp, VNode};
 
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
@@ -22,6 +24,7 @@ use pwt::widget::charts::{
     render_point_default, render_point_ping, render_point_shares, render_tooltip_default,
 };
 use pwt::widget::container::span;
+use pwt::widget::menu::{Menu, MenuButton, MenuEntry, MenuItem};
 use pwt::widget::{ActionIcon, Column, Container, Fa, Panel, Row, Tooltip, error_message};
 use pwt_macros::{builder, widget};
 
@@ -323,6 +326,88 @@ impl DashboardMapComp {
             .collect()
     }
 
+    /// A summary of what the map shows, where each part opens a list that leads to its remotes.
+    ///
+    /// Returns `None` if there is nothing on the map.
+    fn render_status(&self, ctx: &Context<Self>) -> Option<Html> {
+        // a remote can be at several points
+        let remotes: BTreeMap<&str, &RemoteStatus> = self
+            .points
+            .iter()
+            .map(|point| (point.data.remote.name.as_str(), &point.data.remote.status))
+            .collect();
+        if remotes.is_empty() {
+            return None;
+        }
+
+        let remote_item = |link: &Scope<Self>, remote: &str, status: &RemoteStatus| {
+            let link = link.clone();
+            let name = remote.to_string();
+            let status = match status {
+                RemoteStatus::Good => Status::Success,
+                RemoteStatus::Warning => Status::Warning,
+                RemoteStatus::Error => Status::Error,
+                RemoteStatus::Unknown => Status::Unknown,
+            };
+            MenuItem::new(remote.to_string())
+                .icon_class(classes!("fa", Classes::from(status)))
+                .on_select(move |_| navigate_to(&link, &name, None))
+        };
+        // all remotes, or only the ones with the given status
+        let remote_part =
+            |icon: Option<Status>, only: Option<RemoteStatus>, text: fn(usize) -> String| {
+                let items: Vec<MenuEntry> = remotes
+                    .iter()
+                    .filter(|(_, status)| only.as_ref().is_none_or(|only| **status == only))
+                    .map(|(remote, status)| remote_item(ctx.link(), remote, status).into())
+                    .collect();
+                let mut button = MenuButton::new(text(items.len()));
+                if let Some(icon) = icon {
+                    button.set_icon_class(classes!("fa", Classes::from(icon)));
+                }
+                (!items.is_empty()).then(|| button.menu(Menu::new().items(items)))
+            };
+
+        // leads to the remote a guest is migrated away from
+        let migrations: Vec<MenuEntry> = self
+            .connections
+            .iter()
+            .filter_map(|connection| {
+                let link = ctx.link().clone();
+                let remote = self.points.get(connection.from)?.data.remote.name.clone();
+                let item = MenuItem::new(connection.tooltip.clone()?)
+                    .on_select(move |_| navigate_to(&link, &remote, None));
+                Some(item.into())
+            })
+            .collect();
+        let migration_count = migrations.len();
+        let migration_part = (migration_count > 0).then(|| {
+            MenuButton::new(tr!(
+                "1 Migration" | "{0} Migrations" % migration_count,
+                migration_count
+            ))
+            .icon_class("fa fa-exchange")
+            .menu(Menu::new().items(migrations))
+        });
+
+        let status = Row::new()
+            .with_optional_child(remote_part(None, None, |count| {
+                tr!("1 Remote" | "{0} Remotes" % count, count)
+            }))
+            .with_optional_child(remote_part(
+                Some(Status::Error),
+                Some(RemoteStatus::Error),
+                |count| tr!("1 Error" | "{0} Errors" % count, count),
+            ))
+            .with_optional_child(remote_part(
+                Some(Status::Warning),
+                Some(RemoteStatus::Warning),
+                |count| tr!("1 Warning" | "{0} Warnings" % count, count),
+            ))
+            .with_optional_child(migration_part);
+        Some(status.into())
+    }
+
     fn update_data(&mut self, ctx: &Context<Self>) {
         self.points = Self::calculate_points(ctx);
         self.connections = self.calculate_connections(ctx);
@@ -422,7 +507,7 @@ impl yew::Component for DashboardMapComp {
             _ => return loading_column().into(),
         };
 
-        WorldMap::new(geojson)
+        let mut map = WorldMap::new(geojson)
             .with_std_props(&props.std_props)
             .listeners(&props.listeners)
             .max_zoom_level(100.0)
@@ -430,8 +515,11 @@ impl yew::Component for DashboardMapComp {
             .state_id("PdmWorldMap")
             .show_labels(true)
             .points(self.points.clone())
-            .connections(self.connections.clone())
-            .into()
+            .connections(self.connections.clone());
+        if let Some(status) = self.render_status(ctx) {
+            map.set_status(status);
+        }
+        map.into()
     }
 }
 
