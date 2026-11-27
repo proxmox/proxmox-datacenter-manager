@@ -29,12 +29,15 @@ COMPILED_OUTPUT := \
 	dist/material-yew-style.css \
 	dist/desktop-yew-style.css
 
+RUST_SRCS := $(shell find src ../lib/pdm-api-types/src ../lib/pdm-client/src ../lib/pdm-search/src ../lib/pdm-ui-shared/src -name '*.rs')
+SCSS_DEPS := css/pdm.scss $(wildcard pwt-assets/scss/*.scss pwt-assets/scss/*/*.scss)
+
 all: $(COMPILED_OUTPUT)
 
 dist:
-	mkdir dist
+	mkdir -p dist
 
-dist/pdm-ui.js dist/pdm-ui_bg.wasm &: $(shell find src -name '*.rs')
+dist/pdm-ui.js dist/pdm-ui_bg.wasm &: $(RUST_SRCS) Cargo.toml | dist
 	proxmox-wasm-builder build -n pdm-ui --release --optimize
 
 .PHONY: rebuild
@@ -48,7 +51,7 @@ dist/pdm-ui_bundle.js: dist/pdm-ui.js dist/pdm-ui_bg.wasm
 dist/pdm-ui_bg.wasm.gz: dist/pdm-ui_bg.wasm
 	gzip -c9 $^ > $@
 
-dist/%.css: css/%.scss dist
+dist/%.css: css/%.scss $(SCSS_DEPS) | dist
 	rust-grass $< $@
 
 install: $(COMPILED_OUTPUT) index.hbs
