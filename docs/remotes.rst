@@ -7,9 +7,17 @@ VM, container, and datastore across different locations.
 
 To take a remote out of service without removing it, edit it under "Remotes > Configuration" and
 clear **Enable**. Proxmox Datacenter Manager stops collecting data from the remote and leaves it
-out of operational views. Its configuration, access permissions, and cached data are not deleted.
-You can still edit the remote and check its certificates. Select **Enable** again to resume normal
-operation.
+out of operational views. Its configuration, access permissions, and cached data are not deleted,
+and you can still edit the remote and check its certificates. The remote remains listed in the
+sidebar with a disabled icon; opening it shows a notice with an **Edit** button, enabled with the
+``Resource.Modify`` privilege on the remote. When removing a disabled remote, **Keep the API token
+on the remote** stays checked and locked so Proxmox Datacenter Manager does not contact it. Select
+**Enable** again to resume normal operation.
+
+On the command line, disable or re-enable a remote with ``remote update <id> --disable true`` or
+``--disable false`` using either ``proxmox-datacenter-manager-client`` or
+``proxmox-datacenter-manager-admin``. Both commands also accept ``--delete <property>`` to remove
+optional settings (``web-url`` or ``disable``).
 
 Resource Operation
 ------------------
@@ -58,6 +66,7 @@ every 30 seconds.
     endpoints of Proxmox VE remotes are checked about once a minute, so an unreachable remote shows
     up before the next collection fails.
   * ``Unknown``: No metrics have been collected from the remote yet.
+  * ``Disabled``: The remote is disabled, so no background checks or metric collections run.
 
   The "Details" button opens the details of the selected remote: the check the status is based on,
   the error of the last metric collection, the time of the last successful one, the other remotes
@@ -83,7 +92,8 @@ The column **Last Collection**, the time since metrics were last collected succe
 shown through the "Columns" entry in the menu of any column header.
 
 On the command line, ``proxmox-datacenter-manager-client remote status`` shows the same
-information.
+information for enabled remotes; disabled remotes are omitted from its output, while
+``remote list`` marks them with ``disabled: true``.
 
 Proxmox VE Remote
 -----------------
@@ -174,6 +184,10 @@ fingerprint:
   ``proxmox-datacenter-manager-client remote probe-certificate <remote> <node>``, then store the
   verified value with ``proxmox-datacenter-manager-client remote set-fingerprint <remote> <node>
   <fingerprint>`` (omit the fingerprint to clear the pin).
+
+Probing a certificate with **Check Certificate** or ``remote probe-certificate`` requires the
+``Resource.Audit`` privilege on ``/resource/{id}``. Updating or clearing the stored fingerprint
+requires ``Resource.Modify`` on ``/resource/{id}``.
 
 The system journal on the Proxmox Datacenter Manager host records additional detail, including the
 fingerprint that the remote presented and the one that was expected.
