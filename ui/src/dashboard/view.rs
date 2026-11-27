@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use futures::join;
+use gloo_timers::callback::Interval;
 use http::StatusCode;
 use js_sys::Date;
 use serde_json::{Value, json};
@@ -27,10 +28,11 @@ use crate::dashboard::refresh_config_edit::{
 use crate::dashboard::subscription_info::create_subscriptions_dialog;
 use crate::dashboard::tasks::get_task_options;
 use crate::dashboard::{
-    DashboardStatusRow, create_gauge_panel, create_guest_panel, create_map_panel,
-    create_node_panel, create_pbs_datastores_panel, create_refresh_config_edit_window,
-    create_remote_panel, create_resource_tree, create_sdn_panel, create_subscription_panel,
-    create_task_summary_panel, create_top_entities_panel,
+    DashboardStatusRow, RunningMigration, RunningMigrationCache, create_gauge_panel,
+    create_guest_panel, create_map_panel, create_node_panel, create_pbs_datastores_panel,
+    create_refresh_config_edit_window, create_remote_panel, create_resource_tree, create_sdn_panel,
+    create_subscription_panel, create_task_summary_panel, create_top_entities_panel,
+    load_running_migrations,
 };
 use crate::remotes::AddWizard;
 use crate::renderer::empty_state;
@@ -125,6 +127,7 @@ pub enum LoadingResult {
     TaskStatistics(Result<TaskStatistics, Error>),
     SubscriptionInfo(Result<Vec<RemoteSubscriptions>, Error>),
     Locations(Result<HashMap<String, CachedLocationInfo>, Error>),
+    Migrations(Result<Vec<RunningMigration>, Error>),
     All,
 }
 
@@ -144,6 +147,7 @@ pub enum Msg {
         Result<(ViewTemplate, Option<Value>), Error>,
     ),
     ForceSubscriptionUpdate,
+    ReloadMigrations,
     RemoteListUpdate(RemoteList),
     UpdateAcl(AclContext),
 }
@@ -153,6 +157,9 @@ struct ViewComp {
     template_digest: Option<Value>,
 
     render_args: WidgetRenderArgs,
+    running_migrations: RunningMigrationCache,
+    migrations_loading: bool,
+    _migration_timer: Interval,
     refresh_config: PersistentState<RefreshConfig>,
 
     async_pool: AsyncPool,
@@ -187,6 +194,7 @@ struct WidgetRenderArgs {
     top_entities: SharedState<LoadResult<TopEntities, proxmox_client::Error>>,
     statistics: SharedState<LoadResult<TaskStatistics, Error>>,
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
+    migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
     redraw_controller: RedrawController,
 }
 
@@ -203,6 +211,7 @@ fn render_widget(
         top_entities,
         statistics,
         locations,
+        migrations,
         redraw_controller,
     } = render_args;
 
@@ -242,7 +251,7 @@ fn render_widget(
             resource,
             remote_type,
         } => create_gauge_panel(*resource, *remote_type, status),
-        WidgetType::Map => create_map_panel(status, locations),
+        WidgetType::Map => create_map_panel(status, locations, migrations),
         WidgetType::UnknownWidget { widget_type, .. } => create_unknown_widget_panel(widget_type),
     };
 
@@ -252,6 +261,9 @@ fn render_widget(
 
     widget.border(false).class(css::FlexFit).into()
 }
+
+// Migrations come and go much faster than the other data changes.
+const MIGRATION_REFRESH_INTERVAL_MS: u32 = 1000;
 
 impl ViewComp {
     /// Whether the user may see any remote outside of a view.
@@ -322,6 +334,28 @@ impl ViewComp {
         } else {
             self.layout_edit = LayoutEditState::Idle;
         }
+    }
+
+    fn reload_migrations(&mut self, ctx: &yew::Context<Self>) {
+        let required = self
+            .template
+            .data
+            .as_ref()
+            .is_some_and(|template| required_api_calls(&template.layout).migrations);
+        // skip a turn instead of piling up requests when loading takes longer than the interval,
+        // and while nobody can see the result anyway
+        if !required || self.migrations_loading || gloo_utils::document().hidden() {
+            return;
+        }
+
+        self.migrations_loading = true;
+        let link = ctx.link().clone();
+        let view = ctx.props().view.clone();
+        let running_migrations = self.running_migrations.clone();
+        self.async_pool.spawn(async move {
+            let res = load_running_migrations(view, running_migrations).await;
+            link.send_message(Msg::LoadingResult(LoadingResult::Migrations(res)));
+        });
     }
 
     fn reload(&mut self, ctx: &yew::Context<Self>) {
@@ -432,6 +466,7 @@ struct RequiredApiCalls {
     task_statistics: bool,
     subscriptions: bool,
     locations: bool,
+    migrations: bool,
 }
 
 async fn load_subscriptions(
@@ -474,6 +509,7 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                         WidgetType::Map => {
                             api_calls.status = true;
                             api_calls.locations = true;
+                            api_calls.migrations = true;
                         }
                         WidgetType::UnknownWidget { .. } => {}
                     }
@@ -599,8 +635,15 @@ impl Component for ViewComp {
                 statistics: SharedState::new(LoadResult::new()),
                 subscriptions: SharedState::new(LoadResult::new()),
                 locations: SharedState::new(LoadResult::new()),
+                migrations: SharedState::new(LoadResult::new()),
                 redraw_controller: RedrawController::new(),
             },
+            running_migrations: Default::default(),
+            migrations_loading: false,
+            _migration_timer: Interval::new(MIGRATION_REFRESH_INTERVAL_MS, {
+                let link = link.clone();
+                move || link.send_message(Msg::ReloadMigrations)
+            }),
         }
     }
 
@@ -609,6 +652,8 @@ impl Component for ViewComp {
             Msg::ViewTemplateLoaded(result) => {
                 let loaded = result.is_ok();
                 self.apply_template(ctx, result);
+                // don't wait for the next turn of the timer
+                self.reload_migrations(ctx);
                 if self.layout_edit == LayoutEditState::Loading {
                     if loaded {
                         self.resume_editing(ctx);
@@ -634,6 +679,17 @@ impl Component for ViewComp {
                 LoadingResult::Locations(locations) => {
                     self.render_args.locations.write().update(locations);
                 }
+                LoadingResult::Migrations(migrations) => {
+                    self.migrations_loading = false;
+                    let error_text = |migrations: &SharedState<LoadResult<_, Error>>| {
+                        migrations.read().error.as_ref().map(crate::error_text)
+                    };
+                    let old_error = error_text(&self.render_args.migrations);
+                    self.render_args.migrations.write().update(migrations);
+                    // The map follows the migrations on its own, and they are loaded much too
+                    // often to render the whole view each time. Only their error is shown here.
+                    return error_text(&self.render_args.migrations) != old_error;
+                }
                 LoadingResult::All => {
                     self.loading = false;
                     if self.load_finished_time.is_none() {
@@ -644,6 +700,10 @@ impl Component for ViewComp {
                     self.load_finished_time = Some(Date::now() / 1000.0);
                 }
             },
+            Msg::ReloadMigrations => {
+                self.reload_migrations(ctx);
+                return false;
+            }
             Msg::CreateWizard(remote_type) => {
                 self.show_create_wizard = remote_type;
             }
@@ -818,6 +878,10 @@ impl Component for ViewComp {
         self.layout_edit = LayoutEditState::Idle;
         self.load_guard = None;
         self.render_args.subscriptions.write().clear();
+        // the old pool took a pending request with it
+        self.migrations_loading = false;
+        // they belong to the old view
+        self.render_args.migrations.write().clear();
         self.load_finished_time = None;
         self.status_refused = false;
         let view = ctx.props().view.clone();

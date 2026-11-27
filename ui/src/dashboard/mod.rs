@@ -21,7 +21,7 @@ mod guest_panel;
 pub use guest_panel::create_guest_panel;
 
 mod map;
-pub use map::create_map_panel;
+pub use map::{RunningMigration, RunningMigrationCache, create_map_panel, load_running_migrations};
 
 mod node_status_panel;
 use node_status_panel::create_node_panel;

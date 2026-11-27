@@ -1,33 +1,152 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
 
 use anyhow::Error;
+use futures::future::join_all;
 use geojson::GeoJson;
+use serde::Deserialize;
+use serde_json::json;
 use yew::virtual_dom::{VComp, VNode};
 
-use proxmox_yew_comp::Status;
+use proxmox_yew_comp::percent_encoding::percent_encode_component;
+use proxmox_yew_comp::{Status, http_get};
 use pwt::css;
 use pwt::prelude::*;
 use pwt::state::{Loader, SharedState, SharedStateObserver};
 use pwt::widget::canvas::Group;
 use pwt::widget::charts::{
-    Location, MapPointData, PointsRenderArgs, WorldMap, WorldPoint, render_point_default,
-    render_tooltip_default,
+    Location, MapConnection, MapPointData, PointsRenderArgs, WorldMap, WorldPoint,
+    render_point_default, render_tooltip_default,
 };
 use pwt::widget::container::span;
 use pwt::widget::{ActionIcon, Column, Container, Fa, Panel, Row, Tooltip, error_message};
 use pwt_macros::{builder, widget};
 
 use crate::dashboard::loading_column;
-use crate::{LoadResult, navigate_to};
+use crate::{LoadResult, RemoteList, navigate_to};
 
 use pdm_api_types::CachedLocationInfo;
 use pdm_api_types::Location as RemoteLocation;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{RemoteInfo, RemoteStatus, ResourcesStatus};
+use pdm_api_types::{RemoteUpid, TaskListItem};
+
+/// A running migration of a guest, as found in the log of its task.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RunningMigration {
+    /// The remote the guest is migrated away from.
+    remote: String,
+    /// The node the guest is migrated away from.
+    node: String,
+    /// The migrated guest as named by the task log, for example `VM 100`.
+    guest: String,
+    /// The node the guest is migrated to.
+    target_node: String,
+    /// The address the source node uses to reach the target node.
+    target_host: String,
+}
+
+/// Remembers the migrations of the running tasks by their UPID.
+///
+/// The target of a task never changes, so its log only has to be read once.
+pub type RunningMigrationCache = Rc<RefCell<HashMap<String, RunningMigration>>>;
+
+#[derive(Deserialize)]
+struct TaskLogLine {
+    t: String,
+}
+
+/// Extracts the guest, the target node and its address from a line of a migration task log,
+/// for example:
+///
+/// `starting migration of VM 100 to node 'pve2' (192.0.2.2)`
+fn parse_migration_target(line: &str) -> Option<(&str, &str, &str)> {
+    let (_, rest) = line.split_once("starting migration of ")?;
+    let (guest, rest) = rest.split_once(" to node '")?;
+    let (node, rest) = rest.split_once("' (")?;
+    let host = rest.trim_end().strip_suffix(')')?;
+    Some((guest, node, host))
+}
+
+async fn load_running_migration(task: &TaskListItem) -> Option<RunningMigration> {
+    let upid: RemoteUpid = task.upid.parse().ok()?;
+    let url = format!(
+        "/pve/remotes/{}/tasks/{}/log",
+        percent_encode_component(upid.remote()),
+        percent_encode_component(&task.upid),
+    );
+    // the target is logged right at the start, so the first lines are enough
+    let lines: Vec<TaskLogLine> = http_get(url, None).await.ok()?;
+    let (guest, target_node, target_host) = lines
+        .iter()
+        .find_map(|line| parse_migration_target(&line.t))?;
+
+    Some(RunningMigration {
+        remote: upid.remote().to_string(),
+        node: task.node.clone(),
+        guest: guest.to_string(),
+        target_node: target_node.to_string(),
+        target_host: target_host.to_string(),
+    })
+}
+
+/// Loads the running guest migrations from the task list and the logs of the tasks.
+///
+/// Migrations whose log cannot be read, or does not contain the target yet, are left out.
+pub async fn load_running_migrations(
+    view: Option<AttrValue>,
+    cache: RunningMigrationCache,
+) -> Result<Vec<RunningMigration>, Error> {
+    let mut params = json!({
+        "running": true,
+        "typefilter": "migrate",
+        "limit": 0,
+    });
+    if let Some(view) = view {
+        params["view"] = view.to_string().into();
+    }
+    let mut tasks: Vec<TaskListItem> = http_get("/remotes/tasks/list", Some(params)).await?;
+    tasks.retain(|task| matches!(task.worker_type.as_str(), "qmigrate" | "vzmigrate"));
+
+    let migrations = join_all(tasks.iter().map(|task| {
+        let cache = cache.clone();
+        async move {
+            let cached = cache.borrow().get(&task.upid).cloned();
+            match cached {
+                Some(migration) => Some(migration),
+                None => load_running_migration(task).await,
+            }
+        }
+    }))
+    .await;
+
+    // also drops the tasks that are not running anymore
+    *cache.borrow_mut() = tasks
+        .iter()
+        .zip(&migrations)
+        .filter_map(|(task, migration)| Some((task.upid.clone(), migration.clone()?)))
+        .collect();
+
+    Ok(migrations.into_iter().flatten().collect())
+}
+
+/// Returns the address of a node without its port and without the brackets of an IPv6 address.
+fn host_of(hostname: &str) -> &str {
+    let host = match hostname.rsplit_once(':') {
+        Some((host, port))
+            if !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (!host.contains(':') || host.ends_with(']')) =>
+        {
+            host
+        }
+        _ => hostname,
+    };
+    host.trim_start_matches('[').trim_end_matches(']')
+}
 
 #[widget(comp=DashboardMapComp, @element)]
 #[builder]
@@ -35,20 +154,28 @@ use pdm_api_types::resource::{RemoteInfo, RemoteStatus, ResourcesStatus};
 pub struct DashboardMap {
     status: SharedState<LoadResult<ResourcesStatus, Error>>,
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
+    migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
 }
 
 impl DashboardMap {
     pub fn new(
         status: SharedState<LoadResult<ResourcesStatus, Error>>,
         locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
+        migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
     ) -> Self {
-        yew::props!(Self { status, locations })
+        yew::props!(Self {
+            status,
+            locations,
+            migrations,
+        })
     }
 }
 
 pub enum Msg {
     MapLoaded,
     DataChanged,
+    MigrationsChanged,
+    RemoteListChanged(RemoteList),
 }
 
 thread_local! {
@@ -60,8 +187,12 @@ thread_local! {
 pub struct DashboardMapComp {
     loader: Loader<GeoJson>,
     points: Vec<WorldPoint<PoiInfo>>,
+    connections: Vec<MapConnection>,
     _status_observer: SharedStateObserver<LoadResult<ResourcesStatus, Error>>,
     _location_observer: SharedStateObserver<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
+    _migration_observer: SharedStateObserver<LoadResult<Vec<RunningMigration>, Error>>,
+    remote_list: RemoteList,
+    _remote_list_handle: Option<ContextHandle<RemoteList>>,
 }
 
 #[derive(PartialEq, Debug)]
@@ -130,6 +261,72 @@ impl DashboardMapComp {
         points.sort_by_cached_key(|loc| loc.data.render_title());
         points
     }
+
+    // A migration to another remote logs the address of the endpoint it connects to, which is
+    // the only hint to the target remote. Migrations inside of a cluster log an address too,
+    // so the source remote is never a candidate.
+    fn find_target_remote(&self, migration: &RunningMigration) -> Option<&str> {
+        self.remote_list
+            .iter()
+            .filter(|remote| remote.ty == RemoteType::Pve && remote.id != migration.remote)
+            .find(|remote| {
+                remote.nodes.iter().any(|node| {
+                    host_of(&node.hostname).eq_ignore_ascii_case(host_of(&migration.target_host))
+                })
+            })
+            .map(|remote| remote.id.as_str())
+    }
+
+    fn calculate_connections(&self, ctx: &Context<Self>) -> Vec<MapConnection> {
+        let points = &self.points;
+        let read_guard = ctx.props().migrations.read();
+        let Some(migrations) = &read_guard.data else {
+            return Vec::new();
+        };
+
+        // a node without a known location still belongs to its remote, so fall back to any
+        // point of the remote
+        let find_point = |remote: &str, node: Option<&str>| {
+            let points_of_remote = || {
+                points
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, point)| point.data.remote.name == remote)
+            };
+            points_of_remote()
+                .find(|(_, point)| {
+                    node.is_some_and(|node| point.data.nodes.iter().any(|n| n == node))
+                })
+                .or_else(|| points_of_remote().next())
+                .map(|(index, _)| index)
+        };
+
+        migrations
+            .iter()
+            .filter_map(|migration| {
+                let target_remote = self.find_target_remote(migration)?;
+                let from = find_point(&migration.remote, Some(&migration.node))?;
+                let to = find_point(target_remote, Some(&migration.target_node))?;
+                let tooltip = Row::new()
+                    .gap(2)
+                    .class(css::AlignItems::Center)
+                    .with_child(span(&migration.guest))
+                    .with_child(span(format!("{}/{}", migration.remote, migration.node)))
+                    .with_child(Fa::new("long-arrow-right"))
+                    .with_child(span(format!("{target_remote}/{}", migration.target_node)));
+                Some(
+                    MapConnection::new(from, to)
+                        .label(tr!("Migration"))
+                        .tooltip(tooltip),
+                )
+            })
+            .collect()
+    }
+
+    fn update_data(&mut self, ctx: &Context<Self>) {
+        self.points = Self::calculate_points(ctx);
+        self.connections = self.calculate_connections(ctx);
+    }
 }
 
 impl yew::Component for DashboardMapComp {
@@ -162,14 +359,28 @@ impl yew::Component for DashboardMapComp {
             .locations
             .add_listener(ctx.link().callback(|_| Msg::DataChanged));
 
-        let points = Self::calculate_points(ctx);
+        let _migration_observer = ctx
+            .props()
+            .migrations
+            .add_listener(ctx.link().callback(|_| Msg::MigrationsChanged));
 
-        Self {
+        let (remote_list, _remote_list_handle) = ctx
+            .link()
+            .context(ctx.link().callback(Msg::RemoteListChanged))
+            .unzip();
+
+        let mut this = Self {
             loader,
-            points,
+            points: Vec::new(),
+            connections: Vec::new(),
             _status_observer,
             _location_observer,
-        }
+            _migration_observer,
+            remote_list: remote_list.unwrap_or_default(),
+            _remote_list_handle,
+        };
+        this.update_data(ctx);
+        this
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -180,8 +391,18 @@ impl yew::Component for DashboardMapComp {
                     let _ = WORLD_MAP.with(|cache| cache.set(Rc::clone(world_map)));
                 }
             }
-            Msg::DataChanged => {
-                self.points = Self::calculate_points(ctx);
+            Msg::DataChanged => self.update_data(ctx),
+            Msg::MigrationsChanged => {
+                // they are loaded far more often than they change
+                let connections = self.calculate_connections(ctx);
+                if connections == self.connections {
+                    return false;
+                }
+                self.connections = connections;
+            }
+            Msg::RemoteListChanged(remote_list) => {
+                self.remote_list = remote_list;
+                self.update_data(ctx);
             }
         }
         true
@@ -206,6 +427,7 @@ impl yew::Component for DashboardMapComp {
             .listeners(&props.listeners)
             .max_zoom_level(100.0)
             .points(self.points.clone())
+            .connections(self.connections.clone())
             .into()
     }
 }
@@ -408,9 +630,12 @@ impl MapPointData for PoiInfo {
 pub fn create_map_panel(
     status: SharedState<LoadResult<ResourcesStatus, Error>>,
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
+    migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
 ) -> Panel {
     Panel::new()
-        .with_child(DashboardMap::new(status.clone(), locations.clone()).flex(1.0))
+        .with_child(
+            DashboardMap::new(status.clone(), locations.clone(), migrations.clone()).flex(1.0),
+        )
         .with_optional_child(
             status
                 .read()
@@ -425,4 +650,44 @@ pub fn create_map_panel(
                 .as_ref()
                 .map(|err| error_message(&format!("locations - {}", crate::error_text(err)))),
         )
+        .with_optional_child(
+            migrations
+                .read()
+                .error
+                .as_ref()
+                .map(|err| error_message(&format!("migrations - {}", crate::error_text(err)))),
+        )
+}
+
+#[cfg(test)]
+mod test {
+    use super::{host_of, parse_migration_target};
+
+    #[test]
+    fn test_parse_migration_target() {
+        assert_eq!(
+            parse_migration_target(
+                "2026-11-13 10:00:00 starting migration of VM 100 to node 'pve2' (192.0.2.2)"
+            ),
+            Some(("VM 100", "pve2", "192.0.2.2")),
+        );
+        assert_eq!(
+            parse_migration_target("starting migration of CT 101 to node 'n1' (pve.example.com)\n"),
+            Some(("CT 101", "n1", "pve.example.com")),
+        );
+        assert_eq!(
+            parse_migration_target("starting VM 100 on remote node 'pve2'"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_host_of() {
+        assert_eq!(host_of("pve.example.com"), "pve.example.com");
+        assert_eq!(host_of("pve.example.com:8006"), "pve.example.com");
+        assert_eq!(host_of("192.0.2.2:443"), "192.0.2.2");
+        assert_eq!(host_of("[2001:db8::2]:8006"), "2001:db8::2");
+        assert_eq!(host_of("[2001:db8::2]"), "2001:db8::2");
+        assert_eq!(host_of("2001:db8::2"), "2001:db8::2");
+    }
 }
