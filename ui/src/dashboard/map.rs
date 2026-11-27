@@ -428,6 +428,7 @@ impl yew::Component for DashboardMapComp {
             .max_zoom_level(100.0)
             .show_night(true)
             .state_id("PdmWorldMap")
+            .show_labels(true)
             .points(self.points.clone())
             .connections(self.connections.clone())
             .into()
@@ -450,6 +451,11 @@ impl std::ops::Deref for PoiInfo {
 }
 
 impl PoiInfo {
+    /// The name of the location, or of the remote if the location has none.
+    fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.remote.name)
+    }
+
     fn new(remote: RemoteInfo, nodes: Vec<String>, name: Option<String>) -> Self {
         yew::props!(Self {
             name,
@@ -599,6 +605,15 @@ impl MapPointData for PoiInfo {
             point.add_child(render_point_ping(&args));
         }
         point
+    }
+
+    fn render_label(args: &PointsRenderArgs<Self>) -> Option<AttrValue> {
+        // only if all remotes of the point agree on it
+        let label = args.points.first()?.data.label();
+        args.points
+            .iter()
+            .all(|point| point.data.label() == label)
+            .then(|| label.to_string().into())
     }
 
     fn render_info(args: &PointsRenderArgs<Self>) -> Html {
