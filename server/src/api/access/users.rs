@@ -339,6 +339,10 @@ pub fn update_user(
 )]
 /// Remove a user from the configuration file.
 pub fn delete_user(userid: Userid, digest: Option<ConfigDigest>) -> Result<(), Error> {
+    if userid == *Userid::root_userid() {
+        bail!("the superuser 'root@pam' cannot be deleted");
+    }
+
     let _lock = proxmox_access_control::user::lock_config()?;
     let _acl_lock = proxmox_access_control::acl::lock_config()?;
     let _tfa_lock = crate::auth::tfa::write_lock()?;
