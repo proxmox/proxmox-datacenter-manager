@@ -79,7 +79,9 @@ The following widgets are available:
 - The `guests` widget shows a status overview of the virtual guests, and can be
   limited to QEMU virtual machines or LXC containers.
 - The `pbs-datastores` widget shows the usage and status of Proxmox Backup
-  Server datastores.
+  Server datastores, counting **Online**, **Error**, **Under Maintenance**,
+  **Not Mounted** (shown when non-zero), **High usage**, **Unknown**, and
+  **All**. Clicking a row opens a matching search scoped to the current view.
 - The `remotes` widget lists the configured remotes and their status. It can
   also show a wizard for adding a new remote.
 - The `subscription` widget shows the subscription status of the remotes.
@@ -89,9 +91,11 @@ The following widgets are available:
   the last day and shows their usage history. Guests and nodes are ranked by CPU
   usage or by used memory relative to total memory; Proxmox VE storages and
   Proxmox Backup Server datastores are ranked by used space relative to total
-  space.
+  space. External links to a remote's web interface are hidden unless you have
+  direct audit access on that remote.
 - The `task-summary` widget summarizes recent tasks, grouped by a chosen
-  criterion.
+  criterion. Opening a task's status or log from the summary requires direct
+  `Resource.Audit` on `/resource/{remote}`.
 - The `resource-tree` widget shows the selected resources in a hierarchical
   tree.
 - The `node-resource-gauge` widget displays a single node resource, such as
@@ -111,8 +115,8 @@ The following widgets are available:
   muted in Ceph, which leaves them out of the health state, another row counts
   the clusters with such checks. In a view, it covers the clusters with a
   member on a node of the view. A view does not grant access to Ceph clusters,
-  see :ref:`ceph` for the required privilege. Clicking a row opens the "Ceph"
-  menu.
+  see :ref:`ceph` for the required privilege. If you have audit access to
+  remotes, clicking a row opens the "Ceph" menu.
 
 Map Widget
 ^^^^^^^^^^
@@ -133,6 +137,9 @@ around it shows the share of remotes in each status. Points with a warning or
 an error pulse slowly. If there is room, the name of the location, or of the
 remote if the location has none, is shown next to a point, provided all the
 points it combines have the same name.
+In a view, the map also keeps nodes hosting resources matched by the view (and
+Proxmox Backup Server remotes with matching resources), even if those nodes are
+excluded by the view filter.
 
 Running migrations of guests between remotes are shown as animated arrows from
 the source to the target location. Hovering an arrow shows the guest and its
