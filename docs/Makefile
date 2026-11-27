@@ -30,9 +30,6 @@ COMPILEDIR := ../target/debug
 SPHINXOPTS    += -t devbuild
 endif
 
-# Sphinx internal variables.
-ALLSPHINXOPTS   = -d $(BUILDDIR)/doctrees $(SPHINXOPTS) .
-
 all: $(MAN1_PAGES) $(MAN5_PAGES)
 
 config/%/config.rst: $(COMPILEDIR)/docgen
@@ -43,13 +40,14 @@ config/%/config.rst: $(COMPILEDIR)/docgen
 
 $(MAN1_PAGES) $(MAN5_PAGES): man-pages
 
+# Use a separate doctree directory per builder so targets can run in parallel.
 .PHONY: man-pages
 man-pages: $(GENERATED_SYNOPSIS)
-	$(SPHINXBUILD) $(SPHINXOPTS) -b man ./ $(BUILDDIR)/man
+	$(SPHINXBUILD) -b man -d $(BUILDDIR)/doctrees-man $(SPHINXOPTS) . $(BUILDDIR)/man
 
 .PHONY: html
-html: $(GENERATED_SYNOPSIS) images/proxmox-logo.svg _static/custom.css _static/custom.css conf.py
-	$(SPHINXBUILD) -b html $(ALLSPHINXOPTS) $(BUILDDIR)/html
+html: $(GENERATED_SYNOPSIS) images/proxmox-logo.svg _static/custom.css _static/custom.js conf.py
+	$(SPHINXBUILD) -b html -d $(BUILDDIR)/doctrees-html $(SPHINXOPTS) . $(BUILDDIR)/html
 	install -m 0644 _static/custom.js _static/custom.css images/proxmox-logo.svg $(BUILDDIR)/html/_static/
 	install -dm 0755 $(BUILDDIR)/html/api-viewer
 	$(MAKE) -C api-viewer DESTDIR=../ DOCDIR=$(BUILDDIR) install
@@ -59,7 +57,7 @@ html: $(GENERATED_SYNOPSIS) images/proxmox-logo.svg _static/custom.css _static/c
 .PHONY: latexpdf
 latexpdf: $(GENERATED_SYNOPSIS)
 	@echo "Requires python3-sphinx, texlive-xetex, xindy and texlive-fonts-extra"
-	$(SPHINXBUILD) -b latex $(ALLSPHINXOPTS) $(BUILDDIR)/latex
+	$(SPHINXBUILD) -b latex -d $(BUILDDIR)/doctrees-latex $(SPHINXOPTS) . $(BUILDDIR)/latex
 	@echo "Running LaTeX files through xelatex..."
 	$(MAKE) -C $(BUILDDIR)/latex all-pdf
 	@echo "xelatex finished; the PDF files are in $(BUILDDIR)/latex."
