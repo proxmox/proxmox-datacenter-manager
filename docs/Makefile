@@ -3,6 +3,7 @@ include ../defines.mk
 GENERATED_SYNOPSIS := \
 	proxmox-datacenter-manager-admin/synopsis.rst \
 	proxmox-datacenter-manager-client/synopsis.rst \
+	config/folders/config.rst \
 	config/remotes/config.rst \
 	config/views/config.rst \
 
@@ -14,6 +15,7 @@ MAN1_PAGES := \
 	proxmox-datacenter-privileged-api.1 \
 
 MAN5_PAGES := \
+	folders.cfg.5 \
 	remotes.cfg.5 \
 	views.cfg.5 \
 

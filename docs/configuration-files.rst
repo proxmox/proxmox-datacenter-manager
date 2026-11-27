@@ -38,6 +38,11 @@ are removed with the folder. Reading notes requires ``Resource.Audit`` on the
 folder or ``Access.Modify`` on ``/access/acl``. Editing them requires
 ``Access.Modify`` on ``/access/acl`` and the digest of the current notes.
 
+Options
+^^^^^^^
+
+.. include:: config/folders/config.rst
+
 ``views.cfg``
 ~~~~~~~~~~~~~
 
