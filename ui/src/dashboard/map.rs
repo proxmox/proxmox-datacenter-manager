@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -48,6 +49,12 @@ impl DashboardMap {
 pub enum Msg {
     MapLoaded,
     DataChanged,
+}
+
+thread_local! {
+    // The world map is big and never changes, so keep it once it is loaded and parsed. Maps that
+    // are created before the first one finished still load it themselves.
+    static WORLD_MAP: OnceCell<Rc<GeoJson>> = const { OnceCell::new() };
 }
 
 pub struct DashboardMapComp {
@@ -140,7 +147,10 @@ impl yew::Component for DashboardMapComp {
                 "/geojson/world-map.json",
             ))
             .on_change(ctx.link().callback(|_| Msg::MapLoaded));
-        loader.load();
+        match WORLD_MAP.with(|cache| cache.get().cloned()) {
+            Some(world_map) => loader.write().data = Some(Ok(world_map)),
+            None => loader.load(),
+        }
 
         let _status_observer = ctx
             .props()
@@ -164,7 +174,12 @@ impl yew::Component for DashboardMapComp {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            Msg::MapLoaded => {}
+            Msg::MapLoaded => {
+                if let Some(Ok(world_map)) = &self.loader.read().data {
+                    // already set if another map loaded it in the meantime
+                    let _ = WORLD_MAP.with(|cache| cache.set(Rc::clone(world_map)));
+                }
+            }
             Msg::DataChanged => {
                 self.points = Self::calculate_points(ctx);
             }
