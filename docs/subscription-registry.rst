@@ -18,7 +18,7 @@ The pool accepts Proxmox VE and Proxmox Backup Server keys; other key prefixes a
 a new product type is noticed instead of silently parking unusable entries. Each entry records its
 origin and the optional remote node it has been assigned to.
 
-Keys can be added in bulk from the web interface or with the ``proxmox-datacenter-client
+Keys can be added in bulk from the web interface or with the ``proxmox-datacenter-manager-client
 subscriptions add-keys`` command. The Add dialog takes multiple keys, separated by newlines or
 commas, and validates the whole batch atomically.
 
@@ -87,13 +87,14 @@ available.
 Permissions
 -----------
 
-Listing the pool and the node status view follows the regular audit privileges on each affected
-remote. Pool entries pinned to a remote the operator has no audit privilege on are hidden from
-the listing; unbound entries stay visible to anyone with the system-scope audit privilege.
+Listing the pool and the node status view requires ``System.Audit`` on ``/system`` and follows the
+regular ``Resource.Audit`` privilege on ``/resource/{remote}`` for each affected remote. Pool
+entries pinned to a remote the operator cannot audit are hidden from the listing; unbound entries
+stay visible to anyone with ``System.Audit`` on ``/system``.
 
-Adding or removing pool entries requires the system-scope MODIFY privilege. Any action that
-drives a change on a remote, such as assigning or clearing a key, adopting a live subscription,
-or applying the pending plan, additionally requires the matching resource privilege on that
-remote, so an operator with global system access alone cannot drive changes against remotes they
-have no other authority on. Auto-Assign skips remotes the caller cannot modify, so a previewed
-plan never silently commits an assignment on a remote the operator only had audit on.
+Adding or removing pool entries requires ``System.Modify`` on ``/system``. Any action that drives
+a change on a remote, such as assigning or clearing a key, adopting a live subscription, or
+applying the pending plan, additionally requires ``Resource.Modify`` on ``/resource/{remote}``, so
+an operator with ``System.Modify`` alone cannot drive changes against remotes they have no resource
+authority on. Auto-Assign skips remotes without ``Resource.Modify``, so a previewed plan never
+silently commits an assignment on a remote the operator can only audit.
