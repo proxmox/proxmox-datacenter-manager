@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use proxmox_access_control::CachedUserInfo;
 use proxmox_access_control::types::{ApiToken, User, UserUpdater, UserWithTokens};
-use proxmox_router::{ApiMethod, Permission, Router, RpcEnvironment, SubdirMap};
+use proxmox_router::{ApiMethod, Permission, Router, RpcEnvironment, SubdirMap, http_bail};
 use proxmox_schema::api;
 
 use pdm_api_types::{
@@ -234,6 +234,11 @@ pub fn update_user(
         .context("no authid available")?
         .parse()?;
 
+    let user_info = CachedUserInfo::new()?;
+    if userid == *Userid::root_userid() && !user_info.is_superuser(&auth_id) {
+        http_bail!(FORBIDDEN, "only the superuser can modify 'root@pam'");
+    }
+
     let _lock = proxmox_access_control::user::lock_config()?;
 
     let (mut config, config_digest) = proxmox_access_control::user::config()?;
@@ -241,7 +246,6 @@ pub fn update_user(
 
     let mut data: User = config.lookup("user", userid.as_str())?;
 
-    let user_info = CachedUserInfo::new()?;
     let top_level_privs = user_info.lookup_privs(&auth_id, &["access", "users"]);
     let top_level_modify_allowed = (top_level_privs & PRIV_ACCESS_MODIFY) != 0;
 
