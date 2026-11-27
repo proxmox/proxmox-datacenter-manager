@@ -25,6 +25,36 @@ const ITEM_ROUTER: Router = Router::new()
     .put(&API_METHOD_UPDATE_TFA_ENTRY)
     .delete(&API_METHOD_DELETE_TFA);
 
+fn check_tfa_update_caller(authid: &Authid, userid: &Userid) -> Result<(), Error> {
+    if authid.is_token() {
+        http_bail!(FORBIDDEN, "API tokens cannot modify TFA settings");
+    }
+
+    if userid == Userid::root_userid() && authid != Authid::root_auth_id() {
+        http_bail!(
+            FORBIDDEN,
+            "only the superuser can modify TFA settings of 'root@pam'"
+        );
+    }
+
+    Ok(())
+}
+
+async fn tfa_update_auth(
+    rpcenv: &mut dyn RpcEnvironment,
+    userid: &Userid,
+    password: Option<String>,
+    must_exist: bool,
+) -> Result<(), Error> {
+    let authid: Authid = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+
+    check_tfa_update_caller(&authid, userid)?;
+
+    super::user_update_auth(rpcenv, userid, password, must_exist).await
+}
 #[api(
     protected: true,
     input: {
@@ -138,7 +168,7 @@ async fn delete_tfa(
     password: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    super::user_update_auth(rpcenv, &userid, password, false).await?;
+    tfa_update_auth(rpcenv, &userid, password, false).await?;
 
     let _lock = crate::auth::tfa::write_lock()?;
 
@@ -207,7 +237,7 @@ async fn add_tfa_entry(
     r#type: methods::TfaType,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<methods::TfaUpdateInfo, Error> {
-    super::user_update_auth(rpcenv, &userid, password, true).await?;
+    tfa_update_auth(rpcenv, &userid, password, true).await?;
 
     let _lock = crate::auth::tfa::write_lock()?;
 
@@ -267,7 +297,7 @@ async fn update_tfa_entry(
     password: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    super::user_update_auth(rpcenv, &userid, password, true).await?;
+    tfa_update_auth(rpcenv, &userid, password, true).await?;
 
     let _lock = crate::auth::tfa::write_lock()?;
 
@@ -278,4 +308,30 @@ async fn update_tfa_entry(
     }
     crate::auth::tfa::write(&data)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use pdm_api_types::{Authid, Userid};
+
+    use super::check_tfa_update_caller;
+
+    #[test]
+    fn tfa_update_caller_restrictions() {
+        let root_user: Userid = "root@pam".parse().unwrap();
+        let alice_user: Userid = "alice@pdm".parse().unwrap();
+        let root_auth: Authid = "root@pam".parse().unwrap();
+        let admin_auth: Authid = "admin@pdm".parse().unwrap();
+        let root_token: Authid = "root@pam!tok".parse().unwrap();
+        let admin_token: Authid = "admin@pdm!tok".parse().unwrap();
+
+        assert!(check_tfa_update_caller(&root_auth, &root_user).is_ok());
+        assert!(check_tfa_update_caller(&root_auth, &alice_user).is_ok());
+        assert!(check_tfa_update_caller(&admin_auth, &alice_user).is_ok());
+
+        assert!(check_tfa_update_caller(&admin_auth, &root_user).is_err());
+        assert!(check_tfa_update_caller(&root_token, &root_user).is_err());
+        assert!(check_tfa_update_caller(&root_token, &alice_user).is_err());
+        assert!(check_tfa_update_caller(&admin_token, &alice_user).is_err());
+    }
 }
