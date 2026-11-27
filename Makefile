@@ -65,9 +65,11 @@ SHELL_COMPLETION_FILES := $(addprefix $(COMPLETION_DIR)/,$(BASH_COMPLETIONS) $(Z
 
 tests ?= --workspace
 
+# Keep empty so dh_auto_test compiles workspace libs, server binaries, and tests in one Cargo run
+# before dh_auto_install links the remaining CLI binaries.
 all:
 
-install: $(COMPILED_BINS) $(SHELL_COMPLETION_FILES)
+install: $(COMPILED_BINS) $(COMPILEDIR)/docgen $(SHELL_COMPLETION_FILES)
 	install -dm755 $(DESTDIR)$(BINDIR)
 	$(foreach i,$(USR_BIN), \
 	    install -m755 $(COMPILEDIR)/$(i) $(DESTDIR)$(BINDIR)/ ;)
@@ -83,7 +85,7 @@ install: $(COMPILED_BINS) $(SHELL_COMPLETION_FILES)
 	install -dm755 $(DESTDIR)$(ZSHCOMPDIR)
 	$(foreach i,$(ZSH_COMPLETIONS), \
 	    install -m644 $(COMPLETION_DIR)/$(i) $(DESTDIR)$(ZSHCOMPDIR)/ ;)
-	make -C services install
+	$(MAKE) -C services install
 	$(MAKE) -C docs install
 
 $(COMPILED_BINS) $(COMPILEDIR)/docgen &:
@@ -105,7 +107,7 @@ cargo-build:
 $(BUILDDIR):
 	rm -rf $@ $@.tmp
 	mkdir $@.tmp
-	cp -a debian/ server/ services/ cli/ lib/ docs/ ui/ defines.mk Makefile Cargo.toml $@.tmp
+	cp -a debian/ server/ services/ cli/ lib/ docs/ defines.mk Makefile Cargo.toml $@.tmp
 	echo "git clone git://git.proxmox.com/git/$(PACKAGE).git\\ngit checkout $$(git rev-parse HEAD)" \
 	    > $@.tmp/debian/SOURCE
 	mv $@.tmp $@
@@ -150,7 +152,7 @@ clean: clean-deb
 	$(CARGO) clean
 	$(MAKE) -C docs clean
 	$(MAKE) -C $(COMPLETION_DIR) clean
-	$(MAKE) -C $(UI_DIR) clean
+	if [ -d $(UI_DIR) ]; then $(MAKE) -C $(UI_DIR) clean; fi
 
 clean-deb:
 	rm -rf $(PACKAGE)-[0-9]*/ build/
