@@ -19,7 +19,7 @@ use pwt::state::{Loader, SharedState, SharedStateObserver};
 use pwt::widget::canvas::Group;
 use pwt::widget::charts::{
     Location, MapConnection, MapPointData, PointsRenderArgs, WorldMap, WorldPoint,
-    render_point_default, render_tooltip_default,
+    render_point_default, render_point_ping, render_point_shares, render_tooltip_default,
 };
 use pwt::widget::container::span;
 use pwt::widget::{ActionIcon, Column, Container, Fa, Panel, Row, Tooltip, error_message};
@@ -559,34 +559,46 @@ impl MapPointData for PoiInfo {
     }
 
     fn render_point(args: &PointsRenderArgs<Self>) -> Group {
-        let mut worst = RemoteStatus::Good;
-
+        // worst first
+        let mut shares = [
+            (RemoteStatus::Error, 0, "error"),
+            (RemoteStatus::Warning, 0, "warning"),
+            (RemoteStatus::Unknown, 0, "primary"),
+            (RemoteStatus::Good, 0, "success"),
+        ];
+        // a remote with several locations in the cluster still counts once
+        let mut remotes = HashSet::new();
         for poi in args.points {
-            match (&poi.data.status, &worst) {
-                (RemoteStatus::Error, _) => worst = RemoteStatus::Error,
-                (RemoteStatus::Warning, RemoteStatus::Good | RemoteStatus::Unknown) => {
-                    worst = RemoteStatus::Warning
-                }
-                (RemoteStatus::Unknown, RemoteStatus::Good) => worst = RemoteStatus::Unknown,
-                _ => {}
+            if !remotes.insert(&poi.data.remote.name) {
+                continue;
+            }
+            if let Some(share) = shares.iter_mut().find(|share| share.0 == poi.data.status) {
+                share.1 += 1;
             }
         }
+        let shares: Vec<_> = shares.into_iter().filter(|share| share.1 > 0).collect();
+        let Some((worst, _, worst_color)) = shares.first() else {
+            return render_point_default(args);
+        };
+        let color = |name: &str| format!("var(--pwt-color-{name})");
 
         let mut args = args.clone();
-        let txt = match worst {
-            RemoteStatus::Good => "success",
-            RemoteStatus::Warning => "warning",
-            RemoteStatus::Error => "error",
-            RemoteStatus::Unknown => {
-                // animate the not yet loaded remotes
-                args.selected = true;
-                "primary"
-            }
-        };
-        render_point_default(&args).style(
-            "--pwt-map-location-color",
-            format!("var(--pwt-color-{txt})"),
-        )
+        // animate the not yet loaded remotes
+        args.selected |= *worst == RemoteStatus::Unknown;
+        let mut point =
+            render_point_default(&args).style("--pwt-map-location-color", color(worst_color));
+        // a ring shows how many remotes are in which state if they differ
+        if shares.len() > 1 {
+            let shares: Vec<(usize, AttrValue)> = shares
+                .iter()
+                .map(|(_, count, name)| (*count, color(name).into()))
+                .collect();
+            point.add_child(render_point_shares(&args, &shares));
+        }
+        if matches!(worst, RemoteStatus::Error | RemoteStatus::Warning) {
+            point.add_child(render_point_ping(&args));
+        }
+        point
     }
 
     fn render_info(args: &PointsRenderArgs<Self>) -> Html {
