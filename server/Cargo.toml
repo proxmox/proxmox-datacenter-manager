@@ -30,7 +30,7 @@ percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = [ "fs", "io-util", "io-std", "macros", "net", "parking_lot", "process", "rt", "rt-multi-thread", "signal", "time" ] }
+tokio = { workspace = true, features = [ "fs", "io-util", "io-std", "macros", "net", "parking_lot", "process", "rt", "rt-multi-thread", "signal", "test-util", "time" ] }
 tracing.workspace = true
 url.workspace = true
 zstd.workspace = true
@@ -93,7 +93,6 @@ pbs-api-types.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = [ "test-util" ] }
 
 [lints.rust.unexpected_cfgs]
 level = "warn"
