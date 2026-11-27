@@ -127,7 +127,7 @@ impl DashboardMapComp {
             })
             .collect::<Vec<_>>();
 
-        points.sort_by_key(|loc| loc.data.render_title());
+        points.sort_by_cached_key(|loc| loc.data.render_title());
         points
     }
 }
@@ -367,7 +367,7 @@ impl MapPointData for PoiInfo {
 
     fn render_info(args: &PointsRenderArgs<Self>) -> Html {
         let mut points = args.points.to_vec();
-        points.sort_by(|a, b| a.data.render_title().cmp(&b.data.render_title()));
+        points.sort_by_cached_key(|point| point.data.render_title());
         Column::new()
             // keep the card from overflowing the viewport when a cluster holds many remotes
             .max_height(400)
@@ -395,7 +395,7 @@ impl MapPointData for PoiInfo {
                 seen.insert(title)
             })
             .collect::<Vec<_>>();
-        unique_remotes.sort_by(|a, b| a.data.render_title().cmp(&b.data.render_title()));
+        unique_remotes.sort_by_cached_key(|point| point.data.render_title());
 
         let mut new_args = args.clone();
         new_args.points = &unique_remotes;
