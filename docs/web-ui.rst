@@ -146,16 +146,23 @@ Configuration
 ^^^^^^^^^^^^^
 
 To configure your Proxmox Datacenter Manager, navigate to the "Configuration" menu. It allows you to
-change the time and timezone, the DNS server and the its network interfaces. A second tab makes the
+change the time and timezone, the DNS server and its network interfaces. A second tab makes the
 WebAuthn Two Factor Authentication (TFA) settings available. The "Options" tab contains settings
 like the HTTP proxy, the metric collection interval and how long task history is kept, see
 :ref:`node_options`. There are also several sub-menus:
 
 * **Access Control**: Manage users, API tokens, TFA settings, token and user permissions as well as
-  authentication realms.
+  authentication realms. Under **User Management**, users with audit access but without
+  ``Access.Modify`` on ``/access/users`` see the user list in read-only mode.
 * **Certificates**: Set up custom TLS or automated ACME certificates.
 * **Subscription**: To get proper support and access to the enterprise repository for your Proxmox
   Datacenter Manager, you can use this menu to check the subscription status.
+
+Subscription Registry
+^^^^^^^^^^^^^^^^^^^^^
+
+Manage a central pool of Proxmox VE and Proxmox Backup Server subscription keys and assign them to
+remote nodes. This entry requires the ``System.Audit`` privilege on ``/system``.
 
 Administration
 ^^^^^^^^^^^^^^
@@ -166,10 +173,12 @@ manage different aspects of the node, such as:
 
 * **Node Status**: See the CPU utilization, memory usage and other metrics of the Proxmox Datacenter
   Manager. Here you can also access package versions and the system report of your host, as well as
-  reboot or turn of the host.
-* **Updates**: Manage and install updates.
+  reboot or turn off the host.
+* **Updates**: Manage and install updates. If **Node Status** is hidden because the user lacks
+  ``System.Audit`` on ``/system/status``, a **Package Versions** button is shown here instead.
 * **Repositories**: Add, enable and inspect update repositories.
-* **Syslog**: Access the hosts system log.
+* **Update History**: View past APT package transactions and their terminal logs.
+* **System Log**: Access the host's system log.
 * **Access Log**: View the requests to the API and statistics about them.
 * **Tasks**: An overview of all tasks of the host.
 
@@ -213,38 +222,72 @@ itself provides different tabs to provide a unified view of your entire data cen
 
 * **Configuration**: Shows a list of configured remotes with their connection status and version,
   see :ref:`remote_status`. It also allows configuring new remotes.
-* **Tasks**: An overview of all tasks across the entire data center that can be filtered.
-* **Updates**: Allows managing updates and package versions for all remotes.
+* **Tasks**: An overview of all tasks across the entire data center that can be filtered. Refreshing
+  the remote task cache requires ``Resource.Modify`` on ``/resource/{remote}``.
+* **Updates**: Allows managing updates and package versions for all remotes. Viewing the cached
+  update summary, repository status, update history, and cached package versions requires
+  ``Resource.Audit``; **Refresh all** requires ``Resource.Modify`` on at least one remote and skips
+  remotes without it. Viewing live available updates, refreshing a node's APT database, and reading
+  changelogs of pending updates require ``Resource.Modify`` on
+  ``/resource/{remote}/node/{node}/system``. For collapsed multi-node remotes, tooltips on the
+  status icons summarize how many nodes have pending updates or failed checks.
 * **Firewall**: Shows a list of configured firewall rules and settings for each Proxmox VE remote
   cluster, its nodes, and guests.
+* **Automated Installations**: Manage automated installer runs, prepared answer files, and installer
+  authentication tokens, see :ref:`automated_installations`. This tab requires ``System.Audit`` on
+  ``/system/auto-installation``.
 
-All configured remotes are also listed here in the sidebar. Each menu entry provides a split panel
-that contains the most important information for each remote in an easy to navigate interface.
+All configured remotes are also listed here in the sidebar, including disabled remotes (marked with
+a disabled icon). Each enabled remote provides a split panel that contains the most important
+information for that remote in an easy to navigate interface.
 
 .. image:: images/screenshots/remote-node-overview.png
   :target: _images/remote-node-overview.png
   :align: right
   :alt: An overview of a Proxmox VE remote
 
-For Proxmox VE remotes this includes an overview of all nodes and guests in a cluster. By selecting
-a guest or a node in the tree on the right, you can access its more detailed tabs on the left. For
-nodes you can get an overview of their metrics, their editable notes, their tasks and updates as
-well as access to a "Shell" tab. This last tabs gives you access to the nodes shell, making
-management easy. Editing the notes of a node needs the ``Resource.Modify`` privilege on the node,
-that is on ``/resource/{remote}/node/{node}``. The "Tasks" tab of a node lists the tasks that ran
-on it, the one of a guest the tasks of the guest, see :ref:`guest_tasks`. The header of a node
-panel offers buttons to reboot and shut down the node, see :ref:`remote_node_power`.
+For Proxmox VE remotes, the left side shows the remote overview and the tree of nodes, guests, and
+storage resources, while the right side shows the detail tabs for the selected entry. If loading the
+remote fails, a **Check Certificate** button lets users with ``Resource.Audit`` on the remote
+inspect its presented TLS certificate. The tree filter uses the same ``category:value`` syntax as
+:ref:`resource_search`, with all entered terms required to match. The **Datacenter** root row and
+each online node row offer a **Bulk Actions** menu to start, shut down, hibernate, or migrate guests
+in that scope (disabled on offline nodes; see :ref:`guests`).
+
+For nodes, the detail tabs cover metrics (**Overview**), editable **Notes**, **Tasks**, **Updates**,
+**Update History**, and a **Shell** tab. The **Shell** tab opens the node's shell and requires
+``Sys.Console`` on ``/resource/{remote}/node/{node}`` and Proxmox VE 9.1 or newer on the node.
+Editing node notes requires ``Resource.Modify`` on ``/resource/{remote}/node/{node}`` and is also
+available via ``proxmox-datacenter-manager-client pve node config`` and ``pve node set``. The
+**Tasks** tab lists the tasks that ran on the node. The header of a node panel offers buttons to
+reboot and shut down the node (see :ref:`remote_node_power`).
+
+For guests, the detail tabs include **Overview**, **Notes**, **Config**, **Tasks** (see
+:ref:`guest_tasks`), **Snapshots**, and **Console**. Managing snapshots (create, edit description,
+rollback, and delete) requires ``Resource.Manage`` on ``/resource/{remote}/guest/{vmid}``; creating,
+rolling back, and deleting snapshots are disabled for templates. The **Console** tab requires
+``Sys.Console`` on ``/resource/{remote}/guest/{vmid}`` and Proxmox VE 9.1 or newer, and is omitted
+for templates. For QEMU virtual machines, its toolbar switches between **noVNC** (default) and
+**xterm.js**, and the browser remembers the choice; LXC containers open **xterm.js** directly.
 
 .. image:: images/screenshots/remote-node-shell.png
   :target: _images/remote-node-shell.png
   :align: right
   :alt: A Proxmox VE remote with its shell tab open
 
-Proxmox Backup Server remotes show an overview of all their datastores on the left. The icon of a
-datastore shows whether it is available, in a maintenance mode, not mounted, or has an error. The
-``map`` widget of a dashboard shows a remote with a datastore that has an error as a warning. If you
-select the node itself, you can see an overview of its most important metrics, and separate tabs
-show the tasks of the remote and the available updates. When selecting a datastore, its overview
-shows the current usage, the estimated time until it is full, any error, and the status of the last
-completed garbage collection, followed by graphs of its usage and disk I/O. A second tab provides a
-detailed view of its content by namespace.
+Proxmox Backup Server remotes show an overview of the remote and all its datastores on the left,
+with **Open Web UI** and **Open Shell** buttons in the header (**Open Shell** requires
+``Sys.Console`` on ``/resource/{remote}/node/localhost``). On connection or status errors, a
+**Check Certificate** button lets users with ``Resource.Audit`` on the remote inspect its TLS
+certificate. Each datastore icon shows whether the datastore is available, in maintenance mode, not
+mounted, or in an error state (a datastore error also marks the remote with a warning on the
+``map`` widget).
+
+On the right, selecting the node shows **Overview**, **Tasks**, **Updates** (requires
+``Resource.Modify`` on ``/resource/{remote}/node/localhost/system``), and **Update History**, with
+**Reboot** and **Shutdown** buttons in the header (see :ref:`remote_node_power`).
+
+Selecting a datastore shows its **Overview** tab with current usage, estimated time until full, any
+error, the status of the last completed garbage collection, and usage and disk I/O graphs. The
+**Content** tab lists its contents by namespace and is disabled while the datastore is in
+``offline`` maintenance mode.
