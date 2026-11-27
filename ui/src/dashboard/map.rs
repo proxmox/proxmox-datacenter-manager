@@ -426,6 +426,8 @@ impl yew::Component for DashboardMapComp {
             .with_std_props(&props.std_props)
             .listeners(&props.listeners)
             .max_zoom_level(100.0)
+            .show_night(true)
+            .state_id("PdmWorldMap")
             .points(self.points.clone())
             .connections(self.connections.clone())
             .into()
