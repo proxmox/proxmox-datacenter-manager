@@ -77,16 +77,21 @@ permission checks in the API.
   hyper-converged Proxmox VE remotes.
 
 **Sys.Console**
-  Allows access to the system's console
+  Allows access to the Proxmox Datacenter Manager host console (on ``/system``) as well as remote
+  Proxmox VE node and guest consoles and the Proxmox Backup Server shell.
 
 **Sys.PowerManagement**
   Allows powering off or rebooting the system, or the nodes of remotes.
 
 **Resource.Audit**
-  Allows auditing guests, storages and other resources.
+  Allows auditing guests, storages, datastores, Ceph clusters, cached update summaries, and other
+  resources, as well as probing remote TLS certificates. On ``/resource/{id}/guest/{vmid}``, it
+  also allows listing and following that guest's power, migration, configuration, and snapshot
+  tasks.
 
 **Resource.Manage**
-  Allows managing resources, like starting or stopping guests.
+  Allows managing resources, such as starting or stopping guests, managing guest snapshots on
+  ``/resource/{id}/guest/{vmid}``, and stopping remote tasks on ``/resource/{id}``.
 
 **Resource.Modify**
   Allows modifying resources, like making configuration changes.
@@ -137,7 +142,8 @@ The following roles exist:
 Objects and Paths
 ~~~~~~~~~~~~~~~~~
 
-Access permissions are assigned to objects, such as a datastore, namespace or some system resources.
+Access permissions are assigned to objects, such as remotes, nodes, guests, datastores, views, or
+system resources.
 
 We use filesystem-like paths to address these objects. These paths form a natural tree, and
 permissions of higher levels (shorter paths) can optionally be propagated down within this
@@ -152,19 +158,40 @@ Some examples are:
 .. table::
   :align: left
 
-  =============================== ==================================================================
-  ``/resource``                   Access to *all* resources managed by a Proxmox Datacenter Manager.
-  ``/resource/{id}``              Access to resources on a specific remote.
-  ``/resource/{id}/guest``        Access to *all* virtual guest resources on a specific remote.
-  ``/resource/{id}/guest/{vmid}`` Access to a specific virtual guest on a specific remote.
-  ``/resource/{id}/node``         Access to *all* nodes resources on a specific remote.
-  ``/resource/{id}/node/{name}``  Access to a specific node on a specific remote.
-  ``/view``                       Access to views.
-  ``/view/{id}``                  Access to a specific view.
-  ``/system/network``             Access to configure the host network.
-  ``/access/users``               User administration.
-  ``/access/domains``             Administrative access to realms.
-  =============================== ==================================================================
+  ====================================== ==========================================================
+  ``/resource``                          Access to *all* resources managed by Proxmox Datacenter
+                                         Manager.
+  ``/resource/{id}``                     Access to resources on a specific remote.
+  ``/resource/{id}/datastore``           Access to *all* datastores on a specific Proxmox Backup
+                                         Server remote.
+  ``/resource/{id}/datastore/{name}``    Access to a specific datastore on a Proxmox Backup Server
+                                         remote.
+  ``/resource/{id}/guest``               Access to *all* virtual guests on a specific remote.
+  ``/resource/{id}/guest/{vmid}``        Access to a specific virtual guest on a specific remote.
+  ``/resource/{id}/storage``             Access to *all* storages on a specific Proxmox VE remote.
+  ``/resource/{id}/storage/{name}``      Access to a specific storage on a Proxmox VE remote.
+  ``/resource/{id}/node``                Access to *all* nodes on a specific remote.
+  ``/resource/{id}/node/{name}``         Access to a specific node on a specific remote.
+  ``/resource/{id}/node/{name}/system``  Access to node system operations (such as updates) on a
+                                         remote node.
+  ``/view``                              Access to views.
+  ``/view/{id}``                         Access to a specific view.
+  ``/system``                            Access to host administration and shell.
+  ``/system/auto-installation``          Access to automated installation management.
+  ``/system/certificates``               Access to host TLS and ACME certificate management.
+  ``/system/log``                        Access to host system and API access logs.
+  ``/system/network``                    Access to host network settings (including
+                                         ``/system/network/dns`` and
+                                         ``/system/network/interfaces[/{iface}]``).
+  ``/system/notes``                      Access to shared datacenter notes.
+  ``/system/status``                     Access to host node status metrics.
+  ``/system/tasks``                      Access to host task history and logs.
+  ``/system/time``                       Access to host time and timezone settings.
+  ``/access``                            Access to access control configuration.
+  ``/access/acl``                        Access to view or manage ACL permissions.
+  ``/access/users``                      User administration.
+  ``/access/domains``                    Administrative access to authentication realms.
+  ====================================== ==========================================================
 
 Inheritance
 ^^^^^^^^^^^
@@ -184,7 +211,7 @@ Access permission information is stored in ``/etc/proxmox-datacenter-manager/acc
 The file contains 5 fields, separated using a colon (':') as a delimiter. A typical entry takes the
 form:
 
-``acl:1:/datastore:john@pdm:Administrator``
+``acl:1:/resource:john@pdm:Administrator``
 
 The data represented in each field is as follows:
 
