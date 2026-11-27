@@ -24,6 +24,7 @@ members = [
 
     "cli/client",
     "cli/admin",
+    "cli/banner",
     "cli/proxmox-fido2",
     "cli/pdmAtoB",
 ]
