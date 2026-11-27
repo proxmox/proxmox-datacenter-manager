@@ -11,10 +11,11 @@ provides an overview of the current state of SDN entities.
 Status Overview
 ~~~~~~~~~~~~~~~
 
-The status overview shows the current status (available / error / unknown) of all zones on all
-remotes. This is equivalent to the status shown in the SDN overview of the Proxmox VE Web UI. A
-summary is also shown on the dashboard, allowing users to quickly identify if there are any
-erroneous SDN zones on any remote.
+The status overview shows the current status (``Available``, ``Pending``, ``Error``, or ``Unknown``)
+of all SDN zones and fabrics on all remotes, matching the status shown in the Proxmox VE web
+interface. Errors from unreachable remotes appear as banners above the zone tree. A summary is also
+shown on the dashboard, allowing users to quickly identify if there are any erroneous SDN zones on
+any remote.
 
 .. _evpn_integration:
 
