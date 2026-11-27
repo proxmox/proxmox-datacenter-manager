@@ -193,3 +193,11 @@ zstd = { version = "0.13" }
 # proxmox-upgrade-checks = { path = "../proxmox/proxmox-upgrade-checks" }
 # proxmox-uuid = { path = "../proxmox/proxmox-uuid" }
 # proxmox-worker-task = { path = "../proxmox/proxmox-worker-task" }
+
+[profile.dev]
+# Full DWARF makes up most of each debug binary and test harness, slowing link time and inflating
+# target/debug. Line tables keep file and line numbers in backtraces.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
