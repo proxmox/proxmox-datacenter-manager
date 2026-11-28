@@ -92,6 +92,43 @@ edited in Proxmox Datacenter Manager. Configure them on the remote side:
 - On Proxmox Backup Server, set the location under the "Configuration" menu, in
   the "Other" tab's "Location" section.
 
+Each location of a remote is a point on the map. Points that are too close to
+tell apart at the current zoom level are combined into one, which shows how
+many points it combines. A point has the color of the worst status of its
+remotes. If the remotes of a combined point have different statuses, a ring
+around it shows the share of remotes in each status. Points with a warning or
+an error pulse slowly. If there is room, the name of the location, or of the
+remote if the location has none, is shown next to a point, provided all the
+points it combines have the same name.
+
+Running migrations of guests between remotes are shown as animated arrows from
+the source to the target location. Hovering an arrow shows the guest and its
+route.
+
+- The target remote is found by the address of the target endpoint in the task
+  log, which has to match a node address configured for another Proxmox VE
+  remote. The log has no port, so remotes that only differ in the port cannot
+  be told apart. Migrations within a cluster, and migrations whose address
+  matches no remote or more than one, are not shown.
+- Both remotes need a location on the map. If the source or target node has no
+  location, another location of its remote is used.
+- There is no arrow while the source and the target are in the same combined
+  point or too close to each other.
+- A migration is only shown to users with the `Resource.Audit` privilege on
+  both the source and the target remote, as reading the task log and matching
+  the address need it. Users who only have privileges on a view get no arrows.
+- Migrations started directly on a remote only show up once Proxmox Datacenter
+  Manager fetches the task list of that remote, which can take up to ten
+  minutes. Short migrations may not show up at all.
+
+The lower left corner of the map summarizes the remotes on the map, those with
+an error or a warning, and the migrations shown on it. Each entry opens a list,
+in which selecting a remote opens it and selecting a migration opens its task.
+
+The part of the world where it is currently night is shaded. The moon button,
+"Show where it is night", turns that off and on, and the browser remembers the
+choice for maps opened later.
+
 The map background is drawn from public-domain vector data by `Natural Earth
 <https://www.naturalearthdata.com/>`_, shipped in the `proxmox-geojson-data`
 package.
