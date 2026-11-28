@@ -32,7 +32,7 @@ use crate::{LoadResult, RemoteList, navigate_to};
 
 use pdm_api_types::CachedLocationInfo;
 use pdm_api_types::Location as RemoteLocation;
-use pdm_api_types::remotes::RemoteType;
+use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::resource::{RemoteInfo, RemoteStatus, ResourcesStatus};
 use pdm_api_types::{RemoteUpid, TaskListItem};
 
@@ -211,6 +211,52 @@ fn host_of(hostname: &str) -> &str {
     host.trim_start_matches('[').trim_end_matches(']')
 }
 
+/// Returns the remote a migration goes to.
+///
+/// A migration to another remote logs the address of the endpoint it connects to, which is the
+/// only hint to the target remote. Migrations inside of a cluster log an address too, so the
+/// source remote is never a candidate.
+fn find_target_remote<'a>(remotes: &'a [Remote], migration: &RunningMigration) -> Option<&'a str> {
+    remotes
+        .iter()
+        .filter(|remote| remote.ty == RemoteType::Pve && remote.id != migration.remote)
+        .find(|remote| {
+            remote.nodes.iter().any(|node| {
+                host_of(&node.hostname).eq_ignore_ascii_case(host_of(&migration.target_host))
+            })
+        })
+        .map(|remote| remote.id.as_str())
+}
+
+/// Returns the index of the point of a node.
+///
+/// A node without a known location still belongs to its remote, so fall back to any point of the
+/// remote.
+fn find_point(points: &[WorldPoint<PoiInfo>], remote: &str, node: &str) -> Option<usize> {
+    let points_of_remote = || {
+        points
+            .iter()
+            .enumerate()
+            .filter(|(_, point)| point.data.remote.name == remote)
+    };
+    points_of_remote()
+        .find(|(_, point)| point.data.nodes.iter().any(|n| n == node))
+        .or_else(|| points_of_remote().next())
+        .map(|(index, _)| index)
+}
+
+/// Returns the indices of the points a migration goes from and to, and the remote it goes to.
+fn migration_route<'a>(
+    remotes: &'a [Remote],
+    points: &[WorldPoint<PoiInfo>],
+    migration: &RunningMigration,
+) -> Option<(usize, usize, &'a str)> {
+    let target_remote = find_target_remote(remotes, migration)?;
+    let from = find_point(points, &migration.remote, &migration.node)?;
+    let to = find_point(points, target_remote, &migration.target_node)?;
+    Some((from, to, target_remote))
+}
+
 #[widget(comp=DashboardMapComp, @element)]
 #[builder]
 #[derive(Properties, PartialEq, Clone)]
@@ -325,51 +371,17 @@ impl DashboardMapComp {
         points
     }
 
-    // A migration to another remote logs the address of the endpoint it connects to, which is
-    // the only hint to the target remote. Migrations inside of a cluster log an address too,
-    // so the source remote is never a candidate.
-    fn find_target_remote(&self, migration: &RunningMigration) -> Option<&str> {
-        self.remote_list
-            .iter()
-            .filter(|remote| remote.ty == RemoteType::Pve && remote.id != migration.remote)
-            .find(|remote| {
-                remote.nodes.iter().any(|node| {
-                    host_of(&node.hostname).eq_ignore_ascii_case(host_of(&migration.target_host))
-                })
-            })
-            .map(|remote| remote.id.as_str())
-    }
-
     fn calculate_connections(&self, ctx: &Context<Self>) -> Vec<MapConnection> {
-        let points = &self.points;
         let read_guard = ctx.props().migrations.read();
         let Some(migrations) = &read_guard.data else {
             return Vec::new();
         };
 
-        // a node without a known location still belongs to its remote, so fall back to any
-        // point of the remote
-        let find_point = |remote: &str, node: Option<&str>| {
-            let points_of_remote = || {
-                points
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, point)| point.data.remote.name == remote)
-            };
-            points_of_remote()
-                .find(|(_, point)| {
-                    node.is_some_and(|node| point.data.nodes.iter().any(|n| n == node))
-                })
-                .or_else(|| points_of_remote().next())
-                .map(|(index, _)| index)
-        };
-
         migrations
             .iter()
             .filter_map(|migration| {
-                let target_remote = self.find_target_remote(migration)?;
-                let from = find_point(&migration.remote, Some(&migration.node))?;
-                let to = find_point(target_remote, Some(&migration.target_node))?;
+                let (from, to, target_remote) =
+                    migration_route(&self.remote_list, &self.points, migration)?;
                 let tooltip = Row::new()
                     .gap(2)
                     .class(css::AlignItems::Center)
