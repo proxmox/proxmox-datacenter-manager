@@ -378,7 +378,18 @@ impl DashboardMapComp {
             })
             .collect::<Vec<_>>();
 
-        points.sort_by_cached_key(|loc| loc.data.render_title());
+        // The order of the hash map above is arbitrary and can differ each time the points are
+        // calculated, and locations of one remote with the same name, or none, share a title. So
+        // sort by place too: the map keeps its info card and tooltip on a point by its index, and a
+        // node without a location falls back to the first point of its remote.
+        points.sort_by_cached_key(|point| {
+            let location = point.location;
+            (
+                point.data.render_title(),
+                location.longitude.to_bits(),
+                location.latitude.to_bits(),
+            )
+        });
         points
     }
 
