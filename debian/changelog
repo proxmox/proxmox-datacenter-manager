@@ -1,3 +1,259 @@
+proxmox-datacenter-manager (1.1.12) trixie; urgency=medium
+
+  * access control: add an endpoint for changing a password, which asks for the
+    current password, except for root@pam, as Proxmox VE and Proxmox Backup
+    Server do. Only user administrators, with Access.Modify on /access/users,
+    can still set passwords through the user update. Other users change their
+    own password in the user menu of the web interface or with 'pdm-client user
+    passwd'.
+
+  * access control: root@pam can no longer be deleted, and only root@pam itself
+    can modify its user, its TFA entries or its API tokens.
+
+  * access control: API tokens can no longer change passwords or TFA entries.
+
+  * access control: changed privilege requirements:
+    - reading users, their API tokens and the TFA entries of other users
+      requires Access.Audit on /access/users, instead of System.Audit, or
+      Access.Modify for TFA entries. The Administrator and Auditor roles have
+      these privileges, so they keep their access.
+    - changing the filters of a view requires Resource.Modify on /view.
+      Changing only its layout still works with the privilege on the view
+      itself.
+    - the add-remote wizard requires Resource.Modify on /resource, like adding
+      the remote, instead of Sys.Modify on /.
+    - the list of remotes only shows remotes the user has Resource.Audit on.
+    - the Ceph views of a remote require a privilege on the remote itself, not
+      only on an object below it.
+    - subscription keys are only shown with Resource.Audit on the remote
+      itself, not for remotes only visible through a view.
+    - the cluster firewall options of a remote require Resource.Modify instead
+      of Sys.Modify. The built-in roles have both.
+    - listing the storages of a node for a target node also requires
+      Resource.Audit on the target node.
+    - the WebAuthn settings, the PVE and PBS remote lists, the node list, the
+      metric collection endpoints, the VRF status of nodes and creating SDN
+      zones and VNets are no longer limited to root@pam, but open to users with
+      the matching privileges, for the WebAuthn settings System.Modify on
+      /system.
+
+  * access control: ACL entries can be added on all paths that endpoints check,
+    for example a single node or datastore of a remote. Paths that no endpoint
+    checks are rejected. Existing entries on them had no effect and can still
+    be removed. The updates and the shell of a remote node no longer accept
+    another name for the same node, like 'localhost' on Proxmox VE, so that the
+    privileges on that node apply. A role on a single Proxmox VE node does not
+    apply to read-only calls made for the node name 'localhost'.
+
+  * access control: removing a remote or a view also removes its ACL entries,
+    so that a new remote or view with the same ID does not inherit them.
+
+  * access control: make the check of the second login factor robust against
+    concurrent login attempts.
+
+  * realms and users:
+    - updating a realm without the 'default' option keeps it as the default
+      realm.
+    - the OpenID and LDAP realm endpoints only delete realms of their own type,
+      so the built-in 'pam' and 'pdm' realms can no longer be deleted through
+      them.
+    - users of a removed realm can be deleted again.
+    - a user whose password could not be set is no longer created without one.
+
+  * resources and search:
+    - apply the permission check of views also to views selected with a 'view:'
+      search term.
+    - 'remote-type:' search terms match the type of the remote of each
+      resource. Before, a search like 'remote-type:pbs foo' returned all
+      resources.
+    - searching for remotes within a view returns the remotes of that view, not
+      only failed ones.
+    - remotes with nodes on different subscription levels show as mixed, also
+      if some nodes have an unknown level.
+    - shared storages are counted correctly if the first node listed has no
+      current status, and a usage above the total no longer results in a wrong
+      free space.
+    - the node locations of a view only include the nodes of that view.
+
+  * subscriptions:
+    - the subscription status of the Datacenter Manager queries the remotes in
+      parallel, so offline remotes no longer delay it one after the other.
+    - the check for the enterprise repository tries other remotes if one cannot
+      be queried, and keeps the repository access while some remotes are
+      unreachable.
+    - failed subscription changes and queries on Proxmox Backup Server remotes
+      are reported as errors. Before, they counted as success or showed the
+      node without subscription, so Auto-Assign could propose a key for it.
+    - subscription keys with non-ASCII characters no longer break the status
+      query.
+
+  * remotes:
+    - a remote needs at least one node, and an API token as auth ID unless the
+      token is to be created.
+    - removing a remote also drops its cached data, update status, metric
+      collection state and task fetch state, so a remote added again with the
+      same ID starts fresh.
+    - refreshing updates or tasks fails if the user may modify none of the
+      remotes, instead of running a task that does nothing.
+    - the fingerprint and host parameters for probing and scanning remotes are
+      checked before connecting. Fingerprints must use the usual
+      colon-separated format.
+    - waiting for a concurrent addition or removal of the same remote no longer
+      blocks other API requests.
+    - the error for an unknown remote calls it a remote, not a node.
+
+  * connections to remotes:
+    - errors say what went wrong, for example that the remote could not be
+      reached, did not answer in time, rejected the token, or presented a
+      certificate that does not match the stored fingerprint. Before, they
+      showed the internal text of the HTTP client.
+    - API calls answer a failed request to a remote with a gateway status: 504
+      for a timeout, 502 if the remote could not be reached, sent an unusable
+      answer or refused the credentials, and 404 or 501 if the remote answered
+      so. Other errors of the remote stay 400. The 502 and 504 answers are
+      logged as errors.
+    - a new API token of a remote is used right away. Before, a cached
+      connection could keep sending the old one.
+    - the certificate probe also works behind a proxy that answers with an HTTP
+      error.
+    - an endpoint whose API answered, even with an error, counts as reachable.
+      Before, a token without Sys.Audit on / made all endpoints of a remote
+      show as unreachable, and requests failed without being sent.
+    - if all endpoints of a remote are in their back-off, the error says so
+      instead of "unknown error".
+
+  * Proxmox VE remotes:
+    - guests and tasks of a cluster can be listed while a node is down. Nodes
+      that are offline or fail to answer are left out, so the list can be
+      incomplete. Fetching the tasks skips offline nodes as well.
+    - the cluster status is read through any reachable node, not only the first
+      configured one.
+    - waiting for a task of a remote pauses for a second between status
+      requests, instead of querying without a pause.
+    - stop and shutdown tasks of virtual machines show up in the task views
+      right away, like other guest tasks.
+    - the firewall status of a single node treats missing options as enabled,
+      as Proxmox VE does.
+    - requesting the firewall status of a Proxmox Backup Server remote fails
+      instead of returning an empty status.
+    - container migrations are logged as container migrations, not as VM
+      migrations.
+
+  * Ceph:
+    - Ceph views read through a member node that is online, instead of always
+      the first one, so they keep working while that node is down or cut off
+      from the cluster.
+    - a cluster is no longer marked as gone while its status cannot be read,
+      for example without monitor quorum.
+    - errors include the cause reported by the remote.
+
+  * SDN:
+    - if applying the configuration fails on a remote, its pending changes are
+      rolled back, its lock is released and the task fails. Before, the task
+      succeeded and the remote stayed locked.
+    - all remotes of a request are checked before the first lock is taken, and
+      the locks are taken in a fixed order, so an unknown remote no longer
+      leaves another one locked.
+    - remote filters accept two-character remote IDs.
+    - remove the duplicate SDN status endpoints below the node of the
+      Datacenter Manager itself. Those below the nodes of Proxmox VE remotes
+      stay.
+
+  * tasks:
+    - a single failed status poll no longer drops a task from the running
+      tasks.
+    - errors while maintaining the task archive no longer stop fetching tasks.
+    - a failed update of the node mapping of remotes is retried on the next
+      run.
+
+  * metric collection:
+    - an empty answer no longer makes the next collection fetch all stored data
+      points again.
+    - graphs of an unreachable remote no longer queue repeated collection
+      attempts, which stalled the collection for other remotes.
+
+  * remote updates:
+    - a refresh by a user with privileges on only some remotes keeps the status
+      of the other remotes.
+    - an older refresh no longer overwrites newer results of a node.
+    - provide the versions of the important packages of all nodes, including
+      the running kernel, to compare nodes after a partial upgrade.
+
+  * caches:
+    - entries dated in the future, for example after the clock was set back,
+      are replaced instead of being served until the clock catches up.
+    - remotes without a location are no longer queried again on every dashboard
+      load.
+
+  * web interface: the browser downloads the files of the web interface again
+    only once they changed, for example after an upgrade. Before, it downloaded
+    all of them, including the large WebAssembly bundle, on every load of the
+    page.
+
+  * auto-installer: requests fail if the configuration cannot be locked,
+    instead of continuing without the lock.
+
+  * API: correct the declared return types and descriptions of several
+    endpoints, and leave unset optional values out of answers, so that answers
+    match their schema.
+
+  * API: the RRD data endpoint of the node accepts its real name besides
+    'localhost'.
+
+  * views: the filter documentation matches the accepted syntax, and filters
+    accept the tags with a '+' and the nested resource pools that Proxmox VE
+    allows.
+
+  * pdm-client:
+    - 'user passwd' uses the new password endpoint, which needs a server with
+      this version, and asks for the new password twice.
+    - the server certificate is checked against the given fingerprint, so
+      scripts can connect to a server with a self-signed certificate.
+    - cached login tickets and the cache directory are only accessible by the
+      user.
+    - IPv6 addresses work as host.
+    - PDM_HOST, PDM_USER and PDM_PORT take precedence over the server
+      remembered from the last command.
+    - prompts and notices go to stderr, so they no longer mix into the output,
+      for example JSON.
+    - guest commands fail if their task failed.
+    - UPIDs of tasks started by API tokens are accepted, which includes all
+      tasks the Datacenter Manager starts on remotes.
+    - errors show only their message, are printed once, and suggest logging in
+      again if the server rejects the ticket.
+    - closing the output pipe, for example with 'head', no longer causes a
+      panic.
+    - probe-certificate and auto-assign honor the output format.
+    - 'remote set-fingerprint' takes the fingerprint as argument, as
+      documented.
+    - 'remote update --delete' only accepts properties that can be deleted.
+    - migration targets within a cluster are checked as node names, which can
+      be longer than remote IDs.
+    - fix 'subscriptions clear-assignment' with a digest.
+    - the JSON output of container lists includes their disk usage and swap.
+    - 'user tfa delete' sends the confirmation password in the request body
+      instead of the URL.
+    - resources without capacity show 0% instead of NaN.
+    - fix copy-pasted command descriptions, and drop the always empty token
+      line of 'remote list'.
+
+  * proxmox-datacenter-manager-admin:
+    - accept '--output-format' for 'remote version' and 'support-status get'
+      and 'update'.
+    - closing the output pipe no longer causes a panic.
+    - drop the always empty token line of 'remote list'.
+
+  * docs: fix the title of the client man page, the ACL paths of views and the
+    quoted error for a changed certificate.
+
+  * docs: describe what the map widget shows, and why a running migration may
+    not show up on it.
+
+  * pdmAtoB: do not ship shell completions, which ran all upgrade checks on
+    TAB.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sat, 28 Nov 2026 23:57:31 +0100
+
 proxmox-datacenter-manager (1.1.11) trixie; urgency=medium
 
   * api: nodes: add access log endpoints, which let admins see who accessed
