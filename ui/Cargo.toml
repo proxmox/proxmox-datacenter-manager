@@ -28,7 +28,7 @@ web-sys = { version = "0.3", features = ["Location", "DataTransfer", "Performanc
 yew = { version = "0.21",  features = ["csr"] }
 yew-router = { version = "0.18" }
 
-pwt = "0.8.0"
+pwt = "0.8.24"
 pwt-macros = "0.5"
 
 proxmox-yew-comp = { version = "0.8.30", features = ["access-log", "apt", "dns", "network", "rrd"] }
