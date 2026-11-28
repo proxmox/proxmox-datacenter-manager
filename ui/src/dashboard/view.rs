@@ -685,7 +685,15 @@ impl Component for ViewComp {
                         migrations.read().error.as_ref().map(crate::error_text)
                     };
                     let old_error = error_text(&self.render_args.migrations);
-                    self.render_args.migrations.write().update(migrations);
+                    {
+                        let mut result = self.render_args.migrations.write();
+                        // a failed load does not tell which migrations still run, so show none
+                        // instead of ones that may have finished long ago
+                        if migrations.is_err() {
+                            result.data = None;
+                        }
+                        result.update(migrations);
+                    }
                     // The map follows the migrations on its own, and they are loaded much too
                     // often to render the whole view each time. Only their error is shown here.
                     return error_text(&self.render_args.migrations) != old_error;
