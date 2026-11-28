@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use futures::Future;
 use yew::virtual_dom::{Key, VComp, VNode};
-use yew::{Html, Properties, html};
+use yew::{ContextHandle, Html, Properties, html};
 
+use pdm_api_types::PRIV_SYS_CONSOLE;
 use pdm_api_types::remote_updates::{
     NodeUpdateStatus, NodeUpdateSummary, ProductRepositoryStatus, RemoteUpdateStatus, UpdateSummary,
 };
@@ -17,9 +18,9 @@ use pwt::widget::data_table::{DataTableCellRenderArgs, DataTableCellRenderer};
 
 use proxmox_yew_comp::utils::render_epoch;
 use proxmox_yew_comp::{
-    AptHistory, AptPackageManager, AptRepositories, ExistingProduct, LoadableComponent,
-    LoadableComponentContext, LoadableComponentMaster, LoadableComponentScopeExt,
-    LoadableComponentState,
+    AclContext, AptHistory, AptPackageManager, AptRepositories, ConsoleType, ExistingProduct,
+    LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
+    LoadableComponentScopeExt, LoadableComponentState, XTermJs,
 };
 use pwt::props::{CssBorderBuilder, CssPaddingBuilder, WidgetStyleBuilder};
 use pwt::widget::{Button, Container, Panel, Progress, TabBarItem, TabPanel, Tooltip};
@@ -132,6 +133,7 @@ enum RemoteUpdateTreeMsg {
     RefreshAll,
     RefreshFinished,
     CheckSubscription,
+    UpdateAcl(AclContext),
 }
 
 struct UpdateTreeComponent {
@@ -142,6 +144,8 @@ struct UpdateTreeComponent {
     selection: Selection,
     selected_key: Option<Key>,
     refreshing: bool,
+    acl_context: AclContext,
+    _acl_context_handle: ContextHandle<AclContext>,
 }
 
 pwt::impl_deref_mut_property!(
@@ -364,6 +368,10 @@ impl LoadableComponent for UpdateTreeComponent {
             RemoteUpdateTreeMsg::KeySelected(selection.selected_key())
         }));
 
+        let (acl_context, _acl_context_handle) = link
+            .context(link.callback(RemoteUpdateTreeMsg::UpdateAcl))
+            .expect("acl context not present");
+
         Self {
             state: LoadableComponentState::new(),
             columns: Self::columns(store.clone()),
@@ -371,6 +379,8 @@ impl LoadableComponent for UpdateTreeComponent {
             selection,
             selected_key: None,
             refreshing: false,
+            acl_context,
+            _acl_context_handle,
         }
     }
 
@@ -422,6 +432,10 @@ impl LoadableComponent for UpdateTreeComponent {
             }
             Self::Message::KeySelected(key) => {
                 self.selected_key = key;
+                return true;
+            }
+            Self::Message::UpdateAcl(acl_context) => {
+                self.acl_context = acl_context;
                 return true;
             }
             Self::Message::CheckSubscription => {
@@ -614,12 +628,42 @@ impl UpdateTreeComponent {
 
         let versions = PackageVersions::new(remote.clone(), *ty).node(node.clone());
 
+        // A login shell through PDM, for upgrading by hand when the web UI of the remote, which
+        // the Upgrade button opens, cannot be reached from the browser.
+        let may_console = self
+            .acl_context
+            .check_privs(&["resource", remote, "node", node], PRIV_SYS_CONSOLE);
+        let shell_supported = shell_supported(entry);
+        let shell_tip = if !may_console {
+            Some(tr!("Requires the {0} privilege", "Sys.Console"))
+        } else if !shell_supported {
+            Some(tr!("Requires pve-manager 9.1.0 or newer"))
+        } else {
+            None
+        };
+        let shell_button = Button::new(tr!("Open Shell"))
+            .icon_class("fa fa-terminal")
+            .disabled(!may_console || !shell_supported)
+            .on_activate({
+                let console_type = match ty {
+                    RemoteType::Pve => ConsoleType::RemotePveLoginShell(remote.clone()),
+                    RemoteType::Pbs => ConsoleType::RemotePbsLoginShell(remote.clone()),
+                };
+                let node = node.clone();
+                move |_| XTermJs::open_xterm_js_viewer(console_type.clone(), &node, false)
+            });
+        let shell_button: Html = match shell_tip {
+            Some(tip) => Tooltip::new(shell_button).tip(tip).into(),
+            None => shell_button.into(),
+        };
+
         TabPanel::new()
             .class(FlexFit)
             .border(true)
             .min_width(400)
             .style("flex", "1 1 0")
             .title(title)
+            .tool(shell_button)
             .state_id(StorageLocation::session("RemoteUpdatesNodeState"))
             .with_item(
                 TabBarItem::new()
@@ -928,6 +972,17 @@ fn render_version_column(tree_entry: &UpdateTreeEntry, expanded: bool) -> Html {
         _ => "".to_string().into(),
     }
     .into()
+}
+
+/// Whether the node can open a shell through PDM, which needs API token support in termproxy, as in
+/// the PVE node view. An unknown version gets the benefit of the doubt.
+fn shell_supported(node_entry: &NodeEntry) -> bool {
+    if node_entry.ty != RemoteType::Pve {
+        return true;
+    }
+    get_product_version(node_entry)
+        .and_then(|version| version.parse::<proxmox_deb_version::Version>().ok())
+        .is_none_or(|version| version >= proxmox_deb_version::Version::new("9.1.0", None))
 }
 
 fn get_product_version(node_entry: &NodeEntry) -> Option<String> {
