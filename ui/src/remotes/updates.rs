@@ -15,6 +15,7 @@ use pdm_api_types::remotes::RemoteType;
 use pwt::css::{AlignItems, FlexFit, TextAlign};
 use pwt::widget::data_table::{DataTableCellRenderArgs, DataTableCellRenderer};
 
+use proxmox_yew_comp::utils::render_epoch;
 use proxmox_yew_comp::{
     AptHistory, AptPackageManager, AptRepositories, ExistingProduct, LoadableComponent,
     LoadableComponentContext, LoadableComponentMaster, LoadableComponentScopeExt,
@@ -793,7 +794,15 @@ fn render_node_update_status(entry: &NodeEntry) -> Html {
         tr!("Up-to-date")
     };
 
-    Tooltip::new(row).tip(tooltip).into()
+    let mut tip = Column::new().with_child(tooltip);
+    if entry.summary.last_refresh > 0 {
+        tip = tip.with_child(tr!(
+            "Last refresh: {0}",
+            render_epoch(entry.summary.last_refresh)
+        ));
+    }
+
+    Tooltip::new(row).rich_tip(tip).into()
 }
 
 fn render_repo_status_column(tree_entry: &UpdateTreeEntry, expanded: bool) -> Html {
