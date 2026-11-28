@@ -6,7 +6,6 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use anyhow::Error;
-use futures::future::join_all;
 use geojson::GeoJson;
 use serde::Deserialize;
 use serde_json::json;
@@ -52,10 +51,19 @@ pub struct RunningMigration {
     target_host: String,
 }
 
+/// What is known about the migration of a running task.
+#[derive(Clone, PartialEq, Debug)]
+pub enum MigrationLookup {
+    /// The log of the task is being read.
+    Pending,
+    /// The log names the target, which never changes, so the log is not read again.
+    Found(RunningMigration),
+    /// The user may not read the log, so it is not read again.
+    Refused,
+}
+
 /// Remembers the migrations of the running tasks by their UPID.
-///
-/// The target of a task never changes, so its log only has to be read once.
-pub type RunningMigrationCache = Rc<RefCell<HashMap<String, RunningMigration>>>;
+pub type RunningMigrationCache = Rc<RefCell<HashMap<String, MigrationLookup>>>;
 
 #[derive(Deserialize)]
 struct TaskLogLine {
@@ -74,31 +82,86 @@ fn parse_migration_target(line: &str) -> Option<(&str, &str, &str)> {
     Some((guest, node, host))
 }
 
-async fn load_running_migration(task: &TaskListItem) -> Option<RunningMigration> {
-    let upid: RemoteUpid = task.upid.parse().ok()?;
+/// Reads the migration of a task from its log.
+///
+/// Returns `None` if the log does not name the target yet.
+async fn load_running_migration(task: &TaskListItem) -> Result<Option<RunningMigration>, Error> {
+    let upid: RemoteUpid = task.upid.parse()?;
     let url = format!(
         "/pve/remotes/{}/tasks/{}/log",
         percent_encode_component(upid.remote()),
         percent_encode_component(&task.upid),
     );
     // the target is logged right at the start, so the first lines are enough
-    let lines: Vec<TaskLogLine> = http_get(url, None).await.ok()?;
-    let (guest, target_node, target_host) = lines
+    let lines: Vec<TaskLogLine> = http_get(url, None).await?;
+    let Some((guest, target_node, target_host)) = lines
         .iter()
-        .find_map(|line| parse_migration_target(&line.t))?;
+        .find_map(|line| parse_migration_target(&line.t))
+    else {
+        return Ok(None);
+    };
 
-    Some(RunningMigration {
+    Ok(Some(RunningMigration {
         remote: upid.remote().to_string(),
         node: task.node.clone(),
         guest: guest.to_string(),
         target_node: target_node.to_string(),
         target_host: target_host.to_string(),
-    })
+    }))
+}
+
+/// Forgets the tasks that are not running anymore, and returns the ones whose log has to be read.
+///
+/// These are marked as pending, so that a slow read is not started again while it runs. A pending
+/// read is kept until it finishes, also if its task is not listed, for example after switching to
+/// another view and back. Otherwise a second read could start, and the first one would apply its
+/// result to the entry of the second one.
+fn start_lookups(
+    cache: &mut HashMap<String, MigrationLookup>,
+    tasks: &[TaskListItem],
+) -> Vec<TaskListItem> {
+    cache.retain(|upid, lookup| {
+        *lookup == MigrationLookup::Pending || tasks.iter().any(|task| &task.upid == upid)
+    });
+    tasks
+        .iter()
+        .filter(|task| {
+            let new = !cache.contains_key(&task.upid);
+            if new {
+                cache.insert(task.upid.clone(), MigrationLookup::Pending);
+            }
+            new
+        })
+        .cloned()
+        .collect()
+}
+
+/// Remembers the result of reading the log of a task.
+///
+/// A task that does not name its target yet, or whose log could not be read for another reason
+/// than missing privileges, is tried again with the next load.
+fn finish_lookup(
+    cache: &mut HashMap<String, MigrationLookup>,
+    upid: &str,
+    result: Result<Option<RunningMigration>, Error>,
+) {
+    // the task finished in the meantime
+    let Some(lookup) = cache.get_mut(upid) else {
+        return;
+    };
+    match result {
+        Ok(Some(migration)) => *lookup = MigrationLookup::Found(migration),
+        Err(err) if super::view::is_forbidden(&err) => *lookup = MigrationLookup::Refused,
+        Ok(None) | Err(_) => {
+            cache.remove(upid);
+        }
+    }
 }
 
 /// Loads the running guest migrations from the task list and the logs of the tasks.
 ///
-/// Migrations whose log cannot be read, or does not contain the target yet, are left out.
+/// The logs are read in the background, so that a slow remote does not hold up the others. A
+/// migration shows up with the first load after its target was found.
 pub async fn load_running_migrations(
     view: Option<AttrValue>,
     cache: RunningMigrationCache,
@@ -114,26 +177,23 @@ pub async fn load_running_migrations(
     let mut tasks: Vec<TaskListItem> = http_get("/remotes/tasks/list", Some(params)).await?;
     tasks.retain(|task| matches!(task.worker_type.as_str(), "qmigrate" | "vzmigrate"));
 
-    let migrations = join_all(tasks.iter().map(|task| {
+    let new_tasks = start_lookups(&mut cache.borrow_mut(), &tasks);
+    for task in new_tasks {
         let cache = cache.clone();
-        async move {
-            let cached = cache.borrow().get(&task.upid).cloned();
-            match cached {
-                Some(migration) => Some(migration),
-                None => load_running_migration(task).await,
-            }
-        }
-    }))
-    .await;
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = load_running_migration(&task).await;
+            finish_lookup(&mut cache.borrow_mut(), &task.upid, result);
+        });
+    }
 
-    // also drops the tasks that are not running anymore
-    *cache.borrow_mut() = tasks
+    let cache = cache.borrow();
+    Ok(tasks
         .iter()
-        .zip(&migrations)
-        .filter_map(|(task, migration)| Some((task.upid.clone(), migration.clone()?)))
-        .collect();
-
-    Ok(migrations.into_iter().flatten().collect())
+        .filter_map(|task| match cache.get(&task.upid) {
+            Some(MigrationLookup::Found(migration)) => Some(migration.clone()),
+            _ => None,
+        })
+        .collect())
 }
 
 /// Returns the address of a node without its port and without the brackets of an IPv6 address.
@@ -778,7 +838,82 @@ pub fn create_map_panel(
 
 #[cfg(test)]
 mod test {
-    use super::{host_of, parse_migration_target};
+    use std::collections::HashMap;
+
+    use anyhow::Error;
+
+    use pdm_api_types::TaskListItem;
+
+    use super::{
+        MigrationLookup, RunningMigration, finish_lookup, host_of, parse_migration_target,
+        start_lookups,
+    };
+
+    #[test]
+    fn test_migration_lookups() {
+        let task = |upid: &str| TaskListItem {
+            upid: upid.to_string(),
+            node: "pve1".to_string(),
+            pid: 0,
+            pstart: 0,
+            starttime: 0,
+            worker_type: "qmigrate".to_string(),
+            worker_id: None,
+            user: "root@pam".to_string(),
+            endtime: None,
+            status: None,
+        };
+        let migration = RunningMigration {
+            remote: "a".to_string(),
+            node: "pve1".to_string(),
+            guest: "VM 100".to_string(),
+            target_node: "pve2".to_string(),
+            target_host: "192.0.2.2".to_string(),
+        };
+        let upids = |tasks: Vec<TaskListItem>| -> Vec<String> {
+            tasks.into_iter().map(|task| task.upid).collect()
+        };
+        let forbidden = || {
+            Error::from(proxmox_client::Error::Api(
+                http::StatusCode::FORBIDDEN,
+                "no access".to_string(),
+            ))
+        };
+
+        let mut cache = HashMap::new();
+        let tasks = [
+            task("found"),
+            task("refused"),
+            task("later"),
+            task("failed"),
+        ];
+        assert_eq!(
+            upids(start_lookups(&mut cache, &tasks)),
+            ["found", "refused", "later", "failed"]
+        );
+        // a running read is not started again
+        assert!(start_lookups(&mut cache, &tasks).is_empty());
+
+        finish_lookup(&mut cache, "found", Ok(Some(migration.clone())));
+        finish_lookup(&mut cache, "refused", Err(forbidden()));
+        finish_lookup(&mut cache, "later", Ok(None));
+        finish_lookup(&mut cache, "failed", Err(Error::msg("connection refused")));
+        assert_eq!(cache["found"], MigrationLookup::Found(migration));
+        assert_eq!(cache["refused"], MigrationLookup::Refused);
+        // only a log without target or a read that failed otherwise is read again
+        assert_eq!(
+            upids(start_lookups(&mut cache, &tasks)),
+            ["later", "failed"]
+        );
+
+        // finished tasks are forgotten, but running reads only once they finish
+        assert!(start_lookups(&mut cache, &tasks[..1]).is_empty());
+        assert_eq!(cache.len(), 3);
+        finish_lookup(&mut cache, "later", Ok(None));
+        finish_lookup(&mut cache, "failed", Err(forbidden()));
+        assert!(start_lookups(&mut cache, &tasks[..1]).is_empty());
+        assert_eq!(cache.len(), 1);
+    }
 
     #[test]
     fn test_parse_migration_target() {

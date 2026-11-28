@@ -564,7 +564,7 @@ fn default_dashboard(
 }
 
 /// Whether a request was refused for lack of privileges.
-fn is_forbidden(err: &Error) -> bool {
+pub(super) fn is_forbidden(err: &Error) -> bool {
     matches!(
         err.downcast_ref::<proxmox_client::Error>(),
         Some(proxmox_client::Error::Api(StatusCode::FORBIDDEN, _))
