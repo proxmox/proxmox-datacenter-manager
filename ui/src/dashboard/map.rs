@@ -857,27 +857,24 @@ pub fn create_map_panel(
         .with_child(
             DashboardMap::new(status.clone(), locations.clone(), migrations.clone()).flex(1.0),
         )
-        .with_optional_child(
-            status
-                .read()
-                .error
-                .as_ref()
-                .map(|err| error_message(&format!("status - {}", crate::error_text(err)))),
-        )
-        .with_optional_child(
-            locations
-                .read()
-                .error
-                .as_ref()
-                .map(|err| error_message(&format!("locations - {}", crate::error_text(err)))),
-        )
-        .with_optional_child(
-            migrations
-                .read()
-                .error
-                .as_ref()
-                .map(|err| error_message(&format!("migrations - {}", crate::error_text(err)))),
-        )
+        .with_optional_child(status.read().error.as_ref().map(|err| {
+            error_message(&tr!(
+                "Could not load the status of the remotes: {0}",
+                crate::error_text(err)
+            ))
+        }))
+        .with_optional_child(locations.read().error.as_ref().map(|err| {
+            error_message(&tr!(
+                "Could not load the locations of the remotes: {0}",
+                crate::error_text(err)
+            ))
+        }))
+        .with_optional_child(migrations.read().error.as_ref().map(|err| {
+            error_message(&tr!(
+                "Could not load the running migrations: {0}",
+                crate::error_text(err)
+            ))
+        }))
 }
 
 #[cfg(test)]
