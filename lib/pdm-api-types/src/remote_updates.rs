@@ -167,3 +167,81 @@ pub struct NodeUpdateSummary {
     #[serde(default)]
     pub repository_status: ProductRepositoryStatus,
 }
+
+#[api(
+    properties: {
+        versions: {
+            type: Array,
+            items: {
+                type: NodePackage,
+            }
+        }
+    }
+)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+/// Versions and installation states of a remote node's important packages.
+pub struct NodePackageVersions {
+    /// Name of the node.
+    pub node: String,
+    /// Unix timestamp of when the versions were fetched.
+    pub last_refresh: i64,
+    /// Release of the running kernel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_kernel: Option<String>,
+    /// Version of the running API server, which differs from the installed one until the server
+    /// is restarted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_version: Option<String>,
+    /// Packages the remote reports, in the order the remote lists them.
+    #[serde(default)]
+    pub versions: Vec<NodePackage>,
+}
+
+#[api]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+/// Installation state of a package reported by a remote.
+pub enum PackageState {
+    /// The package is installed and configured.
+    Installed,
+    /// The package is missing or not fully installed and configured.
+    NotCorrectlyInstalled,
+    /// Only configuration files remain after removal.
+    ResidualConfig,
+}
+
+#[api]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+/// A package reported by a remote.
+pub struct NodePackage {
+    /// Name of the package.
+    pub package: String,
+    /// Installed version, if the package is correctly installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Installation state.
+    pub state: PackageState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_without_version_round_trips() {
+        let package = NodePackage {
+            package: "qemu-server".into(),
+            version: None,
+            state: PackageState::NotCorrectlyInstalled,
+        };
+        let value = serde_json::to_value(&package).unwrap();
+        assert!(value.get("version").is_none());
+        assert_eq!(value["state"], "not-correctly-installed");
+        assert_eq!(
+            serde_json::from_value::<NodePackage>(value).unwrap(),
+            package
+        );
+    }
+}

@@ -12,8 +12,9 @@ use proxmox_section_config::typed::SectionConfigData;
 
 use pdm_api_types::RemoteUpid;
 use pdm_api_types::remote_updates::{
-    NodeUpdateStatus, NodeUpdateSummary, NodeUpdateSummaryWrapper, PackageVersion,
-    ProductRepositoryStatus, RemoteUpdateStatus, RemoteUpdateSummary, UpdateSummary,
+    NodePackage, NodePackageVersions, NodeUpdateStatus, NodeUpdateSummary,
+    NodeUpdateSummaryWrapper, PackageState, PackageVersion, ProductRepositoryStatus,
+    RemoteUpdateStatus, RemoteUpdateSummary, UpdateSummary,
 };
 use pdm_api_types::remotes::{Remote, RemoteType};
 use pve_api_types::GetAptTermLogFormat;
@@ -26,6 +27,12 @@ const OLD_CACHEFILE: &str = concat!(pdm_buildcfg::PDM_CACHE_DIR_M!(), "/remote-u
 
 const UPDATE_SUMMARY_CACHE_KEY: &str = "remote-updates";
 
+/// Key of the full package version lists in the namespace of each remote.
+///
+/// These are kept out of the global update summary, which is polled frequently and only needs the
+/// product version of each node.
+const PACKAGE_VERSIONS_CACHE_KEY: &str = "package-versions";
+
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct NodeUpdateInfo {
@@ -33,6 +40,8 @@ struct NodeUpdateInfo {
     last_refresh: i64,
     versions: Vec<PackageVersion>,
     repository_status: ProductRepositoryStatus,
+    #[serde(default)]
+    package_versions: NodePackageVersions,
 }
 
 impl From<&NodeUpdateInfo> for NodeUpdateSummary {
@@ -78,10 +87,14 @@ pub async fn list_available_updates(
     }
 
     let summary = NodeUpdateSummary::from(&updates);
+    let package_versions = updates.package_versions.clone();
     let fetched = summary.last_refresh;
 
     // Update cache entry asynchronously, no need to wait for it.
     tokio::task::spawn(async move {
+        if let Err(err) = update_cached_versions_for_node(&remote.id, package_versions).await {
+            log::error!("could not update '{PACKAGE_VERSIONS_CACHE_KEY}' API cache entry: {err}");
+        }
         if let Err(err) = update_cached_summary_for_node(remote, node, summary, fetched).await {
             log::error!("could not update 'remote-updates' API cache entry: {err}");
         }
@@ -441,6 +454,102 @@ async fn update_cached_summary_for_node(
     Ok(())
 }
 
+/// Return the cached package versions of all nodes of a remote, sorted by node name.
+///
+/// The versions of a node are kept while it cannot be reached, so they reflect the last successful
+/// refresh, see [`NodePackageVersions::last_refresh`].
+pub async fn get_package_versions_for_remote(
+    remote: &str,
+) -> Result<Vec<NodePackageVersions>, Error> {
+    let cache = api_cache::read_remote(remote).await?;
+    let mut versions = cache
+        .get::<Vec<NodePackageVersions>>(PACKAGE_VERSIONS_CACHE_KEY)
+        .await
+        .inspect_err(|err| {
+            log::error!("could not read '{PACKAGE_VERSIONS_CACHE_KEY}' entry from API cache: {err}")
+        })
+        .unwrap_or_default()
+        .unwrap_or_default();
+
+    versions.sort_by(|a, b| a.node.cmp(&b.node));
+
+    Ok(versions)
+}
+
+async fn update_cached_versions_for_node(
+    remote: &str,
+    node_versions: NodePackageVersions,
+) -> Result<(), Error> {
+    let cache = api_cache::write_remote(remote).await?;
+    let mut versions = cache
+        .get::<Vec<NodePackageVersions>>(PACKAGE_VERSIONS_CACHE_KEY)
+        .await
+        .unwrap_or_default()
+        .unwrap_or_default();
+
+    let now = proxmox_time::epoch_i64();
+    if versions.iter().any(|entry| {
+        entry.node == node_versions.node
+            && keep_stored_entry(entry.last_refresh, node_versions.last_refresh, now)
+    }) {
+        return Ok(());
+    }
+
+    versions.retain(|entry| entry.node != node_versions.node);
+    versions.push(node_versions);
+    cache.set(PACKAGE_VERSIONS_CACHE_KEY, versions).await?;
+
+    Ok(())
+}
+
+/// Drop the cached package versions of a remote, for example when it was removed or replaced while
+/// a refresh was running.
+///
+/// This is best effort, failures are only logged.
+async fn invalidate_package_versions_for_remote(remote: &str) {
+    let cache = match api_cache::write_remote(remote).await {
+        Ok(cache) => cache,
+        Err(err) => {
+            log::error!("could not open API cache for {remote}: {err}");
+            return;
+        }
+    };
+    if let Err(err) = cache.remove(PACKAGE_VERSIONS_CACHE_KEY).await {
+        log::error!(
+            "could not remove '{PACKAGE_VERSIONS_CACHE_KEY}' cache entry of {remote}: {err}"
+        );
+    }
+}
+
+/// Keep entries fetched since the refresh began, even if its older node list omits them.
+fn retain_current_node_versions(
+    versions: &mut Vec<NodePackageVersions>,
+    nodes: &[String],
+    started: i64,
+) {
+    versions.retain(|entry| nodes.contains(&entry.node) || entry.last_refresh >= started);
+}
+
+/// Drop older cached package versions of nodes which are no longer part of the remote.
+async fn prune_cached_versions(remote: &str, nodes: &[String], started: i64) -> Result<(), Error> {
+    let cache = api_cache::write_remote(remote).await?;
+    let Some(mut versions) = cache
+        .get::<Vec<NodePackageVersions>>(PACKAGE_VERSIONS_CACHE_KEY)
+        .await
+        .unwrap_or_default()
+    else {
+        return Ok(());
+    };
+
+    let count = versions.len();
+    retain_current_node_versions(&mut versions, nodes, started);
+    if versions.len() != count {
+        cache.set(PACKAGE_VERSIONS_CACHE_KEY, versions).await?;
+    }
+
+    Ok(())
+}
+
 /// Refresh the remote update cache.
 ///
 /// Each node's result is cached as it arrives, so one slow or unreachable node or remote only
@@ -464,6 +573,18 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
                 Ok(update_info) => (update_info.into(), update_info.last_refresh),
                 Err(err) => (node_error_summary(err), node_started),
             };
+            if let Ok(update_info) = &result {
+                if let Err(err) = update_cached_versions_for_node(
+                    &args.remote().id,
+                    update_info.package_versions.clone(),
+                )
+                .await
+                {
+                    log::error!(
+                        "could not update '{PACKAGE_VERSIONS_CACHE_KEY}' API cache entry: {err}"
+                    );
+                }
+            }
             if let Err(err) = update_cached_summary_for_node(
                 args.remote().clone(),
                 args.node().to_string(),
@@ -484,6 +605,9 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
     let cache = api_cache::write_global().await?;
     let mut content =
         summary_or_default(cache.get::<UpdateSummary>(UPDATE_SUMMARY_CACHE_KEY).await);
+
+    // The current nodes of each remote whose node list could be fetched.
+    let mut remote_nodes = Vec::new();
 
     let now = proxmox_time::epoch_i64();
     for remote_response in fetch_response {
@@ -506,6 +630,13 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
                     stored.last_refresh >= refresh_started
                         || node_responses.iter().any(|n| n.node_name() == name)
                 });
+                remote_nodes.push((
+                    remote_name.clone(),
+                    node_responses
+                        .iter()
+                        .map(|n| n.node_name().to_string())
+                        .collect::<Vec<_>>(),
+                ));
 
                 entry.status = RemoteUpdateStatus::Success;
                 entry.status_message = None;
@@ -542,11 +673,30 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
 
     // Only prune remotes that are gone from the config: a refresh may cover just the subset of
     // remotes the caller may modify, and remotes may have been removed while it ran.
-    content
-        .remotes
-        .retain(|remote, _| keep_summary(&config, &queried, remote));
+    let mut removed_remotes = HashSet::new();
+    content.remotes.retain(|remote, _| {
+        let keep = keep_summary(&config, &queried, remote);
+        if !keep {
+            removed_remotes.insert(remote.clone());
+        }
+        keep
+    });
 
     cache.set(UPDATE_SUMMARY_CACHE_KEY, content).await?;
+    drop(cache);
+
+    for remote in &removed_remotes {
+        invalidate_package_versions_for_remote(remote).await;
+    }
+
+    for (remote, nodes) in remote_nodes {
+        if removed_remotes.contains(&remote) {
+            continue;
+        }
+        if let Err(err) = prune_cached_versions(&remote, &nodes, refresh_started).await {
+            log::error!("could not prune '{PACKAGE_VERSIONS_CACHE_KEY}' API cache entry: {err}");
+        }
+    }
 
     cleanup_old_cachefile().await?;
 
@@ -612,12 +762,9 @@ async fn fetch_available_updates(
                 .map(map_pve_update_info)
                 .collect();
 
-            let versions = client.get_package_versions(&node).await?;
-            let versions = versions
-                .into_iter()
-                .filter(|v| v.package == "pve-manager")
-                .map(map_pve_package_version)
-                .collect();
+            let package_versions =
+                map_pve_package_versions(node.clone(), client.get_package_versions(&node).await?);
+            let versions = product_version(&package_versions, "pve-manager");
 
             let repos = client.get_apt_repositories(&node).await?;
             let subscription_info = client.get_subscription(&node).await?;
@@ -628,22 +775,20 @@ async fn fetch_available_updates(
             let repository_status = check_repository_status(&repos, has_active_subscription);
 
             Ok(NodeUpdateInfo {
-                last_refresh: proxmox_time::epoch_i64(),
+                last_refresh: package_versions.last_refresh,
                 updates,
                 versions,
                 repository_status,
+                package_versions,
             })
         }
         RemoteType::Pbs => {
             let client = connection::make_pbs_client(&remote)?;
             let updates = client.list_available_updates().await?;
 
-            let versions = client.get_package_versions().await?;
-            let versions = versions
-                .into_iter()
-                .filter(|v| v.package == "proxmox-backup-server")
-                .map(map_pbs_package_version)
-                .collect();
+            let package_versions =
+                map_pbs_package_versions(node.clone(), client.get_package_versions().await?);
+            let versions = product_version(&package_versions, "proxmox-backup-server");
 
             let repos = client.get_apt_repositories().await?;
             let subscription_info = client.get_subscription().await?;
@@ -654,10 +799,11 @@ async fn fetch_available_updates(
             let repository_status = check_repository_status(&repos, has_active_subscription);
 
             Ok(NodeUpdateInfo {
-                last_refresh: proxmox_time::epoch_i64(),
+                last_refresh: package_versions.last_refresh,
                 updates,
                 versions,
                 repository_status,
+                package_versions,
             })
         }
     }
@@ -678,17 +824,100 @@ fn map_pve_update_info(info: pve_api_types::AptUpdateInfo) -> APTUpdateInfo {
     }
 }
 
-fn map_pve_package_version(info: pve_api_types::InstalledPackage) -> PackageVersion {
-    PackageVersion {
-        package: info.package,
-        version: info.old_version.unwrap_or_default(),
+/// The version of the product package, which the update summary carries for every node.
+fn product_version(package_versions: &NodePackageVersions, package: &str) -> Vec<PackageVersion> {
+    package_versions
+        .versions
+        .iter()
+        .filter(|v| v.package == package && v.state == PackageState::Installed)
+        .filter_map(|v| {
+            v.version.as_ref().map(|version| PackageVersion {
+                package: v.package.clone(),
+                version: version.clone(),
+            })
+        })
+        .collect()
+}
+
+fn map_pve_package_versions(
+    node: String,
+    packages: Vec<pve_api_types::InstalledPackage>,
+) -> NodePackageVersions {
+    let mut running_kernel = None;
+    let mut running_version = None;
+    let mut versions = Vec::new();
+
+    for info in packages {
+        match info.package.as_str() {
+            "proxmox-ve" => running_kernel = info.running_kernel,
+            "pve-manager" => running_version = info.manager_version,
+            _ => (),
+        }
+        let state = match info.current_state {
+            pve_api_types::InstalledPackageCurrentState::Installed => PackageState::Installed,
+            pve_api_types::InstalledPackageCurrentState::ConfigFiles => {
+                PackageState::ResidualConfig
+            }
+            _ => PackageState::NotCorrectlyInstalled,
+        };
+        versions.push(NodePackage {
+            package: info.package,
+            version: if state == PackageState::Installed {
+                info.old_version
+            } else {
+                None
+            },
+            state,
+        });
+    }
+
+    NodePackageVersions {
+        node,
+        last_refresh: proxmox_time::epoch_i64(),
+        running_kernel,
+        running_version,
+        versions,
     }
 }
 
-fn map_pbs_package_version(info: pbs_api_types::APTUpdateInfo) -> PackageVersion {
-    PackageVersion {
-        package: info.package,
-        version: info.old_version.unwrap_or_default(),
+fn map_pbs_package_versions(
+    node: String,
+    packages: Vec<pbs_api_types::APTUpdateInfo>,
+) -> NodePackageVersions {
+    let mut running_kernel = None;
+    let mut running_version = None;
+    let mut versions = Vec::new();
+
+    for info in packages {
+        // PBS only reports these as text, see `get_package_versions` in proxmox-apt.
+        if let Some(extra) = info.extra_info.as_deref() {
+            match info.package.as_str() {
+                "proxmox-backup" => {
+                    running_kernel = extra.strip_prefix("running kernel: ").map(str::to_owned)
+                }
+                "proxmox-backup-server" => {
+                    running_version = extra.strip_prefix("running version: ").map(str::to_owned)
+                }
+                _ => (),
+            }
+        }
+        versions.push(NodePackage {
+            package: info.package,
+            state: if info.old_version.is_some() {
+                PackageState::Installed
+            } else {
+                PackageState::NotCorrectlyInstalled
+            },
+            version: info.old_version,
+        });
+    }
+
+    NodePackageVersions {
+        node,
+        last_refresh: proxmox_time::epoch_i64(),
+        running_kernel,
+        running_version,
+        versions,
     }
 }
 
@@ -891,5 +1120,117 @@ mod tests {
         assert_eq!(nodes["n1"].status, NodeUpdateStatus::Error);
         merge_node_summary(&mut nodes, "n1".into(), success(120), 120, 120);
         assert_eq!(nodes["n1"].last_refresh, 120);
+    }
+
+    fn pbs_package(package: &str, installed: Option<&str>, extra: Option<&str>) -> APTUpdateInfo {
+        APTUpdateInfo {
+            package: package.into(),
+            title: String::new(),
+            arch: "amd64".into(),
+            description: String::new(),
+            version: installed.unwrap_or("unknown").into(),
+            old_version: installed.map(str::to_owned),
+            origin: String::new(),
+            priority: String::new(),
+            section: String::new(),
+            extra_info: extra.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn older_topology_keeps_recent_node_versions() {
+        let mut versions: Vec<_> = [
+            ("present", 10),
+            ("removed", 10),
+            ("same-second", 20),
+            ("joined", 30),
+        ]
+        .into_iter()
+        .map(|(node, last_refresh)| NodePackageVersions {
+            node: node.into(),
+            last_refresh,
+            ..Default::default()
+        })
+        .collect();
+        retain_current_node_versions(&mut versions, &["present".into()], 20);
+        let names: Vec<_> = versions.iter().map(|entry| entry.node.as_str()).collect();
+        assert_eq!(names, ["present", "same-second", "joined"]);
+    }
+
+    #[test]
+    fn pve_package_installation_states() {
+        for (state, expected) in [
+            ("Installed", PackageState::Installed),
+            ("NotInstalled", PackageState::NotCorrectlyInstalled),
+            ("UnPacked", PackageState::NotCorrectlyInstalled),
+            ("HalfConfigured", PackageState::NotCorrectlyInstalled),
+            ("HalfInstalled", PackageState::NotCorrectlyInstalled),
+            ("ConfigFiles", PackageState::ResidualConfig),
+            ("Other", PackageState::NotCorrectlyInstalled),
+        ] {
+            let package = serde_json::from_value(serde_json::json!({
+                "Package": "pve-manager", "Arch": "amd64", "CurrentState": state,
+                "Description": "", "Origin": "", "Priority": "", "Section": "",
+                "Title": "", "Version": "9.1.5", "OldVersion": "9.1.4",
+            }))
+            .unwrap();
+            let versions = map_pve_package_versions("n1".into(), vec![package]);
+            assert_eq!(versions.versions[0].state, expected, "{state}");
+            let installed = expected == PackageState::Installed;
+            assert_eq!(
+                versions.versions[0].version.as_deref(),
+                installed.then_some("9.1.4")
+            );
+            assert_eq!(
+                product_version(&versions, "pve-manager").len(),
+                usize::from(installed)
+            );
+        }
+    }
+
+    #[test]
+    fn pbs_package_versions_running_info() {
+        let versions = map_pbs_package_versions(
+            "localhost".into(),
+            vec![
+                pbs_package(
+                    "proxmox-backup",
+                    Some("4.0.0"),
+                    Some("running kernel: 6.17.2-1-pve"),
+                ),
+                pbs_package(
+                    "proxmox-backup-server",
+                    Some("4.0.19-1"),
+                    Some("running version: 4.0.18"),
+                ),
+                // what proxmox-apt reports for a package it could not find
+                pbs_package("zfsutils-linux", None, None),
+            ],
+        );
+
+        assert_eq!(versions.running_kernel.as_deref(), Some("6.17.2-1-pve"));
+        assert_eq!(versions.running_version.as_deref(), Some("4.0.18"));
+        let packages: Vec<&str> = versions
+            .versions
+            .iter()
+            .map(|v| v.package.as_str())
+            .collect();
+        assert_eq!(
+            packages,
+            ["proxmox-backup", "proxmox-backup-server", "zfsutils-linux"]
+        );
+        assert_eq!(
+            versions.versions[2].state,
+            PackageState::NotCorrectlyInstalled
+        );
+        assert_eq!(versions.versions[2].version, None);
+        assert!(product_version(&versions, "zfsutils-linux").is_empty());
+        assert_eq!(
+            product_version(&versions, "proxmox-backup-server"),
+            [PackageVersion {
+                package: "proxmox-backup-server".into(),
+                version: "4.0.19-1".into(),
+            }]
+        );
     }
 }

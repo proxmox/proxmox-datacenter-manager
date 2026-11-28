@@ -6,7 +6,8 @@ use pdm_api_types::PRIV_RESOURCE_AUDIT;
 use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::{
     APTRepositoriesResult, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, RemoteUpid, UPID,
-    remote_updates::UpdateSummary, remotes::REMOTE_ID_SCHEMA,
+    remote_updates::{NodePackageVersions, UpdateSummary},
+    remotes::REMOTE_ID_SCHEMA,
 };
 use proxmox_access_control::CachedUserInfo;
 use proxmox_apt_api_types::{APTGetChangelogOptions, APTUpdateInfo};
@@ -22,7 +23,7 @@ use proxmox_sortable_macro::sortable;
 use crate::api::remotes::RemoteIterator;
 use crate::{connection, remote_updates};
 
-use super::get_remote_for_node;
+use super::{get_remote, get_remote_for_node};
 
 pub const ROUTER: Router = Router::new()
     .get(&list_subdirs_api_method!(SUBDIRS))
@@ -105,6 +106,55 @@ pub fn refresh_remote_update_summaries(rpcenv: &mut dyn RpcEnvironment) -> Resul
     )?;
 
     upid_str.parse()
+}
+
+#[api(
+    input: {
+        properties: {
+            id: {
+                schema: REMOTE_ID_SCHEMA,
+            },
+        },
+    },
+    returns: {
+        description: "The installed package versions of each node of the remote.",
+        type: Array,
+        items: {
+            type: NodePackageVersions,
+        },
+    },
+    access: {
+        description: "Only nodes with Resource.Audit on /resource/{id}/node/{node}/system are returned.",
+        permission: &Permission::Privilege(&["resource", "{id}"], PRIV_RESOURCE_AUDIT, false),
+    },
+)]
+/// Return the package versions of the nodes of a remote, as of the last update refresh.
+pub async fn get_package_versions(
+    id: String,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<Vec<NodePackageVersions>, Error> {
+    let auth_id = rpcenv
+        .get_auth_id()
+        .context("no authid available")?
+        .parse()?;
+    let user_info = CachedUserInfo::new()?;
+
+    let (config, _digest) = pdm_config::remotes::config()?;
+    let remote = get_remote(&config, &id)?;
+
+    let mut versions = remote_updates::get_package_versions_for_remote(&remote.id).await?;
+    versions.retain(|entry| {
+        user_info
+            .check_privs(
+                &auth_id,
+                &["resource", &remote.id, "node", &entry.node, "system"],
+                PRIV_RESOURCE_AUDIT,
+                false,
+            )
+            .is_ok()
+    });
+
+    Ok(versions)
 }
 
 #[api(

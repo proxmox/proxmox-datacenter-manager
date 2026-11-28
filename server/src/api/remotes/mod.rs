@@ -68,6 +68,10 @@ const ITEM_ROUTER: Router = Router::new()
 #[sortable]
 const REMOTE_SUBDIRS: SubdirMap = &sorted!([
     ("config", &Router::new().get(&API_METHOD_REMOTE_CONFIG)),
+    (
+        "package-versions",
+        &Router::new().get(&updates::API_METHOD_GET_PACKAGE_VERSIONS)
+    ),
     ("version", &Router::new().get(&API_METHOD_VERSION)),
     (
         "probe-certificate",
