@@ -29,14 +29,18 @@ each, joined by ``/``, for example ``vienna/test``, and is up to 120 characters
 long. Its parent, the path without the last name, must have a section too. The
 ACL path of the folder is ``/folder/<path>``.
 
-Use the ``/config/folders`` API to add, update or delete folders. It requires
-``Access.Modify`` on ``/access/acl``. Before deleting a folder, remove its
-subfolders and move its remotes, including disabled ones, out of it. Deletion
-removes the folder's permission entries. Markdown notes live in a separate file,
-named ``folder-<path>.md`` with each ``/`` of the path replaced by ``+``, and
-are removed with the folder. Reading notes requires ``Resource.Audit`` on the
-folder or ``Access.Modify`` on ``/access/acl``. Editing them requires
-``Access.Modify`` on ``/access/acl`` and the digest of the current notes.
+Use the ``/config/folders`` API, with the path in the ``folder`` parameter, to
+add, update or delete folders. It requires ``Access.Modify`` on
+``/access/acl``. Before deleting a folder, remove its subfolders, move its
+remotes, including disabled ones, out of it and change the source of any view
+that uses it. Deletion removes the folder's permission entries. Markdown notes,
+managed through ``/config/folders/notes`` with the same ``folder`` parameter,
+live in a separate file, named ``folder-<path>.md`` with each ``/`` of the path
+replaced by ``+``, for example ``folder-vienna+test.md``, and are removed with
+the folder. Reading notes requires ``Resource.Audit`` on the folder or
+``Access.Modify`` on ``/access/acl``. Editing them requires ``Access.Modify`` on
+``/access/acl`` and the digest of the current notes. See :ref:`remote_folders`
+for filing remotes and delegating access.
 
 Options
 ^^^^^^^

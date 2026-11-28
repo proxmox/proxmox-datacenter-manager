@@ -17,7 +17,182 @@ on the remote** stays checked and locked so Proxmox Datacenter Manager does not 
 On the command line, disable or re-enable a remote with ``remote update <id> --disable true`` or
 ``--disable false`` using either ``proxmox-datacenter-manager-client`` or
 ``proxmox-datacenter-manager-admin``. Both commands also accept ``--delete <property>`` to remove
-optional settings (``web-url`` or ``disable``).
+optional settings (``web-url``, ``disable``, or ``folder``).
+
+.. _remote_folders:
+
+Remote Folders
+--------------
+
+Folders group remotes, for example by region, site, or team. A remote is either unfiled or filed in
+exactly one folder. Its nodes, guests, storage, and datastores belong to the same folder and cannot
+be filed separately. Folders exist only in Proxmox Datacenter Manager and change nothing on the
+remotes.
+
+A folder is identified by its path, the names of its parent folders and its own, joined by ``/``.
+Folders can be nested up to three levels deep, for example ``europe/austria/vienna``, and a path
+can be up to 120 characters long. A name has up to 64 characters, consists of letters, digits,
+``.``, ``-``, and ``_``, and starts with a letter, a digit, or ``_``. Folders with different
+parents can have the same name. For example, these folders separate the test and production
+clusters of two sites::
+
+    vienna
+    vienna/prod
+    vienna/test
+    berlin
+    berlin/prod
+    berlin/test
+
+The permission path of a folder is its path below ``/folder``, for example ``/folder/vienna/test``.
+Permissions on a folder apply to the remotes filed in it and in its subfolders, see
+:ref:`acl_delegate_site`. In the example, an entry on ``/folder/vienna`` covers all clusters in
+Vienna, one on ``/folder/vienna/test`` only the test clusters there, and ``/folder/berlin/test`` is
+unrelated to both. Each folder also has an optional one-line comment. Filing a remote keeps its ID
+and the permission paths of its resources.
+
+Managing Folders
+^^^^^^^^^^^^^^^^
+
+Create, edit, and remove folders under "Remotes > Folders". The list shows the path of each
+folder, linking to its page, the number of remotes in it and its subfolders, and its comment. When
+adding a folder, enter its **Name** and select the **Parent Folder**, either **Top level** or an
+existing folder. Editing a folder changes its comment. Because the path of a folder is also its
+permission path, folders cannot be moved or renamed, see :ref:`remote_folders_restructure`.
+Managing folders requires ``Access.Modify`` on ``/access/acl``.
+
+To file a remote, select a folder in the **Folder** field when editing the remote under "Remotes >
+Configuration", or on the **Settings** page of the "Add Remote" wizard. Select **No folder** to
+unfile the remote. Because this changes which folder permissions apply to the remote, filing,
+moving, or unfiling it requires ``Access.Modify`` on ``/access/acl`` in addition to
+``Resource.Modify`` on the remote. Adding a new remote with a folder, and removing a filed remote,
+even a disabled one, also require ``Access.Modify`` on ``/access/acl``.
+
+A remote moved to another folder loses the permissions inherited from its old folder and the
+folder's parents and gains those of the new ones. Entries on the remote's own paths, such as
+``/resource/{id}``, stay in place. When you change the **Folder** of a remote, the dialog shows the
+old and new folder, under **Folder Permissions** the permission entries on the folders that the
+remote leaves or enters, and the views that use these folders as their source. Entries on other
+paths, such as a ``NoAccess`` entry on the remote, still override them. If the dialog lists such
+entries or cannot read them, select **Confirm the permission changes** before saving. If the
+permissions change before you save, the dialog lists them again and asks for a new confirmation.
+
+To remove a folder, first remove its subfolders, move all its remotes, including disabled ones, to
+another folder or unfile them, and change any :ref:`view <views>` that uses the folder as its
+source. Removing the folder also removes its permission entries, which the confirmation lists,
+and its notes. Creating a folder with the same path later does not restore them.
+
+.. _remote_folders_restructure:
+
+Restructuring Folders
+^^^^^^^^^^^^^^^^^^^^^
+
+To give a folder another name or parent, replace it with a new folder:
+
+#. Create the new folder and any of its parents that do not exist yet, for example
+   ``europe/austria/vienna`` to replace ``vienna``.
+#. Add the permission entries of the old folder on the new folder, see :ref:`acl_delegate_site`.
+#. Move the remotes of the old folder into the new one.
+#. Change the source of every :ref:`view <views>` that uses the old folder.
+#. Copy the notes of the old folder, then remove it.
+
+A remote inherits the permissions of the folder it is filed in at any moment, so add the entries
+before moving the remotes. To restructure a subtree, do the first four steps and copy the notes
+from the top folder down, then remove the old folders from the deepest subfolders up, as a folder
+can only be removed without subfolders.
+
+Filing Existing Remotes
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Filing a remote affects permissions only through the entries on its folder and the folder's
+parents. While these folders have no permission entries, you can file existing remotes without
+changing anyone's access, and delegate access afterwards.
+
+Create the folders first, parents before their subfolders, under "Remotes > Folders" or on the
+command line::
+
+    proxmox-datacenter-manager-client folder add vienna
+    proxmox-datacenter-manager-client folder add vienna/test
+    proxmox-datacenter-manager-client folder add vienna/prod
+
+To file many remotes, run ``remote update`` for each of them, for example in a shell loop::
+
+    for remote in cluster-a cluster-b pbs-vienna; do
+        proxmox-datacenter-manager-client remote update "$remote" --folder vienna/prod
+    done
+
+Each command files one remote. If one fails, for example because of a misspelled ID, the loop
+continues with the next remote. Fix the cause and run the loop again; it does not change remotes
+that are already in the folder. ``remote update <id> --delete folder`` unfiles a remote.
+
+Alternatively, add a ``folder <path>`` line to the section of each remote in
+``/etc/proxmox-datacenter-manager/remotes.cfg``. The change takes effect without a restart, but
+bypasses the checks of the API. A remote that refers to a folder that does not exist is
+inaccessible to all users except ``root@pam`` until the entry is corrected, and the system journal
+logs an error naming the remote and the missing folder. Do not edit the file while remotes are
+being changed through the web interface or API, as one change can overwrite the other.
+
+Folder Pages
+^^^^^^^^^^^^
+
+In the sidebar, filed remotes are listed below their folders and unfiled remotes at the top level.
+Selecting a folder opens its page, which requires ``Resource.Audit`` on the folder or
+``Access.Modify`` on ``/access/acl``. Parent folders that you cannot access are shown only to reach
+the folders below them. If you can open the folder of a remote, the title of the remote's page
+shows the name of the folder as a link to it, with the path of the folder as its tooltip.
+
+The header of the page shows the path of the folder and its comment and, with ``Access.Modify`` on
+``/access/acl``, an **Edit** button for the comment. Below the header, sections summarize the
+remotes in the folder and its subfolders, updated every 30 seconds:
+
+* **Remotes**: **Reachable** counts the remotes that returned their resources and links to the
+  **Remotes** tab. **Virtual Environment Nodes** and **Backup Server Nodes** count the online
+  nodes.
+* **Guests**: the **running** and **stopped** guests, and **Template** and **Unknown** if there are
+  any.
+* **Virtual Environment Usage** and **Backup Server Usage**: **CPU**, **Memory**, and **Storage**
+  usage of the nodes.
+* **Datastores**: the Proxmox Backup Server datastores that are **Online**, have an **Error**, are
+  **Under Maintenance**, or have **High usage**, and **Not Mounted** and **Unknown** if there are
+  any.
+
+Sections and rows for a product appear only if the folder contains remotes of that product. The
+search icon of a guest or datastore row searches for these resources in the folder. If loading the
+status fails, the sections keep the last loaded status, and the header shows its time, the error,
+and a reload button.
+
+The tabs cover the same remotes:
+
+* **Guests**, **Remotes**, **Tasks**, **Updates**, and **Firewall**: the global guest list, the
+  list of remotes under "Remotes > Configuration", and the corresponding tabs under "Remotes",
+  limited to the remotes of the folder. **Guests** and **Firewall** appear only if the folder
+  contains Proxmox VE remotes. Each tab is shown only if you hold the privilege its global
+  counterpart requires, and your permissions on each resource still apply.
+* **Notes**: Markdown notes for the folder, for example contacts or maintenance windows of a site.
+  Editing them requires ``Access.Modify`` on ``/access/acl``.
+* **Permissions**: the permission entries on the folder, its parent folders, ``/resource``, and
+  ``/``. Propagating entries on the other paths apply to this folder as well. This tab requires
+  ``Access.Audit`` on ``/access/acl``. With ``Access.Modify`` on ``/access/acl``, you can add a
+  permission on the folder here.
+
+Coming from VMware vCenter
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The folder types of vCenter correspond to the following concepts:
+
+* **Hosts and Clusters folders**: remote folders. Each Proxmox VE cluster or single node is a
+  remote, and folders group remotes, for example by site.
+* **VMs and Templates folders**: Proxmox VE resource pools. A pool groups guests and storage within
+  one cluster, and Proxmox VE enforces the permissions on it.
+* **Tags and categories**: Proxmox VE guest tags, and :ref:`views` that select resources by tag,
+  pool, remote, or type across remotes.
+
+Remote folders and pools coexist at different levels. Proxmox Datacenter Manager creates neither
+from the other. It reads the pool of each guest, so a view or a search can select guests by pool,
+but permissions on pools configured in Proxmox VE do not apply in Proxmox Datacenter Manager. Pools
+are the Proxmox VE way to delegate a subset of guests within a cluster.
+
+As in vCenter, a permission on a folder propagates to everything below it, unless a more specific
+entry replaces it. A guest inherits permissions only through its remote and the remote's folders.
 
 Resource Operation
 ------------------

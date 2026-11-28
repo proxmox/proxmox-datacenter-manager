@@ -87,6 +87,8 @@ or remote. A term of the form ``category:value`` matches one property instead:
 * ``network-type``: the type of an SDN entity, ``zone`` or ``fabric``
 * ``property``: a property of a datastore, ``removable``, ``high-usage`` or ``s3``
 * ``view``: only show the resources of the view with exactly this ID, see below
+* ``folder``: only show the resources of the remotes in the folder with exactly this path and in
+  its subfolders, see :ref:`remote_folders`
 
 Categories match values in three ways:
 
@@ -94,13 +96,14 @@ Categories match values in three ways:
 * **Exact**: ``template``, ``remote-type``, and ``property``
 * **Substring**: ``name``, ``id``, ``remote``, ``node``, ``tag``, ``pool``, and plain terms
 
-Matching is case-insensitive for both category names and values, except for the ID of a view.
+Matching is case-insensitive for both category names and values, except for the ID of a view and
+the path of a folder.
 
 Terms prefixed with ``+`` must all match. Of the other terms, at least one must match. For example,
 ``+tag:prod +status:running`` finds the running guests with the ``prod`` tag, while
-``tag:prod status:running`` finds the guests that have the tag or are running. A ``view`` term is an
-exception: it always limits the results to that view, with or without the ``+`` prefix, and a
-search can only select one view.
+``tag:prod status:running`` finds the guests that have the tag or are running. ``view`` and
+``folder`` terms are exceptions: they always limit the results to that view or folder, with or
+without the ``+`` prefix, and a search can select either one view or one folder.
 
 Sidebar
 -------
@@ -220,8 +223,10 @@ itself provides different tabs to provide a unified view of your entire data cen
   :align: right
   :alt: The Firewall tab shows all firewall rules and options across a data center
 
-* **Configuration**: Shows a list of configured remotes with their connection status and version,
-  see :ref:`remote_status`. It also allows configuring new remotes.
+* **Configuration**: Shows a list of configured remotes with their status and version, see
+  :ref:`remote_status`. With ``Resource.Modify``, it also allows adding and configuring remotes.
+* **Folders**: Create, edit, and remove the folders that group remotes, see :ref:`remote_folders`.
+  This tab requires ``Access.Modify`` on ``/access/acl``.
 * **Tasks**: An overview of all tasks across the entire data center that can be filtered. Refreshing
   the remote task cache requires ``Resource.Modify`` on ``/resource/{remote}``.
 * **Updates**: Allows managing updates and package versions for all remotes. Viewing the cached
@@ -238,8 +243,9 @@ itself provides different tabs to provide a unified view of your entire data cen
   ``/system/auto-installation``.
 
 All configured remotes are also listed here in the sidebar, including disabled remotes (marked with
-a disabled icon). Each enabled remote provides a split panel that contains the most important
-information for that remote in an easy to navigate interface.
+a disabled icon). Remotes filed in a folder are listed below that folder, see :ref:`remote_folders`.
+Each enabled remote provides a split panel that contains the most important information for that
+remote in an easy to navigate interface.
 
 .. image:: images/screenshots/remote-node-overview.png
   :target: _images/remote-node-overview.png

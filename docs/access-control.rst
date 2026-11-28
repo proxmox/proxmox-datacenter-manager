@@ -171,6 +171,8 @@ Some examples are:
   ====================================== ==========================================================
   ``/resource``                          Access to *all* resources managed by Proxmox Datacenter
                                          Manager.
+  ``/folder/{path}``                     Access to a remote folder and, with propagation, to its
+                                         subfolders and all remotes filed below it.
   ``/resource/{id}``                     Access to resources on a specific remote.
   ``/resource/{id}/datastore``           Access to *all* datastores on a specific Proxmox Backup
                                          Server remote.
@@ -212,6 +214,53 @@ inheritance rules:
 
 * Permissions for API tokens are always limited to those of the user.
 * Permissions on deeper, more specific levels replace those inherited from an upper level.
+
+.. _acl_delegate_site:
+
+Delegating a Site
+^^^^^^^^^^^^^^^^^
+
+Permissions on a :ref:`remote folder <remote_folders>` apply to the remotes filed in it and in its
+subfolders. This lets you delegate a site without granting access to other remotes.
+
+For example, to let the user ``ops@pdm`` inspect the guests of the Vienna site and start, shut
+down, reboot, or stop them:
+
+#. File the remotes of the site in a folder, for example ``vienna``.
+#. In **Configuration -> Access Control -> Permissions**, select **Add**, then **User Permission**.
+#. Enter ``/folder/vienna`` as **Path**, select ``ops@pdm`` as **User** and ``ResourceOperator``
+   as **Role**, and keep **Propagate** checked.
+
+On the command line, the same entry is added with::
+
+    proxmox-datacenter-manager-client acl update /folder/vienna ResourceOperator --auth-id ops@pdm
+
+Use ``ResourceAuditor`` for read-only access. The path consists of ``/folder/`` and the path of the
+folder, for example ``/folder/vienna/test`` for the subfolder ``test`` of ``vienna``. ``/folder``
+alone is not a valid path, and an entry can only be added for an existing folder. Any role can be
+assigned on a folder, but its privileges apply only to the folder and the remotes below it. For
+example, ``Administrator`` on ``/folder/vienna`` allows changing the configuration of the remotes
+in Vienna, but not permissions or folders, which require ``Access.Modify`` on ``/access/acl``.
+
+For a resource of a filed remote, Proxmox Datacenter Manager considers the entries on ``/`` and
+``/resource``, then those on the folders of the remote from the outermost to the innermost, for
+example ``/folder/vienna`` and ``/folder/vienna/test``, then those on the remote and the path of
+the resource below it. An entry on a more specific level replaces the roles inherited from above;
+it does not add to them. For example:
+
+* ``ResourceAuditor`` for ``ops@pdm`` on ``/resource/cluster-a/guest/100``, a guest in Vienna,
+  lets this user inspect that guest, but no longer start or stop it.
+* A propagating ``NoAccess`` entry for a user on ``/folder/vienna/prod`` removes the access that
+  this user inherits from ``/``, ``/resource``, or ``/folder/vienna`` on all remotes in
+  ``vienna/prod``, unless a more specific entry grants it again. The remotes in ``vienna/test`` are
+  not affected.
+
+Folder pages and their notes require ``Resource.Audit`` on the folder or ``Access.Modify`` on
+``/access/acl``. Entries on ``/``, ``/resource``, and parent folders propagate to a folder:
+``Resource.Audit`` on ``/resource`` grants access to all folder pages, and a propagating
+``NoAccess`` entry on ``/resource`` hides them unless an entry on the folder or a parent folder
+grants access again. Filing, moving, and unfiling remotes changes which folder entries apply to
+them, see :ref:`remote_folders`.
 
 
 Configuration & Management

@@ -10,4 +10,5 @@ administration, it provides:
   ``/etc/proxmox-datacenter-manager/node.cfg``, and ``node update [--delete <option>]`` changes or
   clears them.
 * **Remotes**: ``remote update <id>`` accepts ``--disable <true|false>`` to disable or re-enable a
-  remote and ``--delete <property>`` (``web-url`` or ``disable``) to clear optional properties.
+  remote, ``--folder <path>`` to file it in a folder, and ``--delete <property>`` (``web-url``,
+  ``disable``, or ``folder``) to clear optional properties.
