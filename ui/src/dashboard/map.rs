@@ -856,10 +856,78 @@ mod test {
 
     use pdm_api_types::TaskListItem;
 
+    use pdm_api_types::remotes::{Remote, RemoteType};
+    use pdm_api_types::resource::{RemoteInfo, RemoteStatus};
+    use pwt::widget::charts::{Location, WorldPoint};
+
     use super::{
-        MigrationLookup, RunningMigration, finish_lookup, host_of, parse_migration_target,
-        start_lookups,
+        MigrationLookup, PoiInfo, RunningMigration, finish_lookup, host_of, migration_route,
+        parse_migration_target, start_lookups,
     };
+
+    fn remote(id: &str, hostnames: &[&str]) -> Remote {
+        let nodes: Vec<String> = hostnames
+            .iter()
+            .map(|hostname| format!("hostname={hostname}"))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "type": "pve",
+            "id": id,
+            "nodes": nodes,
+            "authid": "root@pam",
+            "token": "secret",
+        }))
+        .unwrap()
+    }
+
+    fn point(remote: &str, nodes: &[&str]) -> WorldPoint<PoiInfo> {
+        let info = RemoteInfo {
+            name: remote.to_string(),
+            ty: RemoteType::Pve,
+            messages: Vec::new(),
+            status: RemoteStatus::Good,
+        };
+        let nodes = nodes.iter().map(|node| node.to_string()).collect();
+        WorldPoint {
+            location: Location::new(0.0, 0.0),
+            data: PoiInfo::new(info, nodes, None),
+        }
+    }
+
+    fn migration(target_node: &str, target_host: &str) -> RunningMigration {
+        RunningMigration {
+            remote: "a".to_string(),
+            node: "a1".to_string(),
+            guest: "VM 100".to_string(),
+            target_node: target_node.to_string(),
+            target_host: target_host.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_migration_route() {
+        let remotes = [
+            remote("a", &["192.0.2.1"]),
+            remote("b", &["192.0.2.2:8006", "PVE-B2.example.com"]),
+        ];
+        let points = [
+            point("a", &["a1"]),
+            point("b", &["b1"]),
+            point("b", &["b2"]),
+        ];
+        let route = |target_node, target_host| {
+            migration_route(&remotes, &points, &migration(target_node, target_host))
+        };
+
+        // the point of the logged node, not the first one of its remote
+        assert_eq!(route("b2", "192.0.2.2"), Some((0, 2, "b")));
+        assert_eq!(route("b1", "pve-b2.example.com"), Some((0, 1, "b")));
+        // a node without a location falls back to another point of its remote
+        assert_eq!(route("b3", "192.0.2.2"), Some((0, 1, "b")));
+        // inside of the source cluster, or to an address of no remote
+        assert_eq!(route("a2", "192.0.2.1"), None);
+        assert_eq!(route("c1", "192.0.2.3"), None);
+    }
 
     #[test]
     fn test_migration_lookups() {
