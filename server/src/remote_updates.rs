@@ -78,10 +78,11 @@ pub async fn list_available_updates(
     }
 
     let summary = NodeUpdateSummary::from(&updates);
+    let fetched = summary.last_refresh;
 
     // Update cache entry asynchronously, no need to wait for it.
     tokio::task::spawn(async move {
-        if let Err(err) = update_cached_summary_for_node(remote, node, summary).await {
+        if let Err(err) = update_cached_summary_for_node(remote, node, summary, fetched).await {
             log::error!("could not update 'remote-updates' API cache entry: {err}");
         }
     });
@@ -383,10 +384,35 @@ pub async fn forget_remote(remote: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether a stored entry is newer than an incoming one for the same node and has to be kept.
+///
+/// A fetch that finishes late, like a slow full refresh, must not replace what a later fetch
+/// stored. A stored timestamp in the future predates a backwards clock step and cannot be
+/// compared, so it is replaced, instead of blocking updates until the clock catches up.
+fn keep_stored_entry(stored: i64, incoming: i64, now: i64) -> bool {
+    stored > incoming && stored <= now
+}
+
+fn merge_node_summary(
+    nodes: &mut NodeUpdateSummaryWrapper,
+    node: String,
+    summary: NodeUpdateSummary,
+    fetched: i64,
+    now: i64,
+) {
+    let keep = nodes
+        .get(&node)
+        .is_some_and(|stored| keep_stored_entry(stored.last_refresh, fetched, now));
+    if !keep {
+        nodes.insert(node, summary);
+    }
+}
+
 async fn update_cached_summary_for_node(
     remote: Remote,
     node: String,
     node_data: NodeUpdateSummary,
+    fetched: i64,
 ) -> Result<(), Error> {
     let cache = api_cache::write_global().await?;
     let mut cache_content =
@@ -403,7 +429,13 @@ async fn update_cached_summary_for_node(
                 status_message: None,
             });
 
-    remote_entry.nodes.insert(node, node_data);
+    merge_node_summary(
+        &mut remote_entry.nodes,
+        node,
+        node_data,
+        fetched,
+        proxmox_time::epoch_i64(),
+    );
     cache.set(UPDATE_SUMMARY_CACHE_KEY, cache_content).await?;
 
     Ok(())
@@ -415,6 +447,7 @@ async fn update_cached_summary_for_node(
 /// delays its own entry. The final pass records whole-remote failures and prunes vanished
 /// remotes and nodes.
 pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Error> {
+    let refresh_started = proxmox_time::epoch_i64();
     let queried: HashMap<String, Remote> = remotes
         .iter()
         .map(|remote| (remote.id.clone(), remote.clone()))
@@ -423,17 +456,19 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
 
     let fetch_response = fetcher
         .do_for_all_remote_nodes(remotes.into_iter(), |args| async move {
+            let node_started = proxmox_time::epoch_i64();
             let result =
                 fetch_available_updates((), args.remote().clone(), args.node().to_string()).await;
 
-            let summary = match &result {
-                Ok(update_info) => update_info.into(),
-                Err(err) => node_error_summary(err),
+            let (summary, fetched) = match &result {
+                Ok(update_info) => (update_info.into(), update_info.last_refresh),
+                Err(err) => (node_error_summary(err), node_started),
             };
             if let Err(err) = update_cached_summary_for_node(
                 args.remote().clone(),
                 args.node().to_string(),
                 summary,
+                fetched,
             )
             .await
             {
@@ -450,6 +485,7 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
     let mut content =
         summary_or_default(cache.get::<UpdateSummary>(UPDATE_SUMMARY_CACHE_KEY).await);
 
+    let now = proxmox_time::epoch_i64();
     for remote_response in fetch_response {
         let remote_name = remote_response.remote().to_string();
 
@@ -465,10 +501,11 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
 
         match remote_response.nodes() {
             Ok(node_responses) => {
-                // Clean out any nodes that might have been removed from the cluster in the meanwhile.
-                entry
-                    .nodes
-                    .retain(|name, _| node_responses.iter().any(|n| n.node_name() == name));
+                // A node missing from this topology may have joined during a newer refresh.
+                entry.nodes.retain(|name, stored| {
+                    stored.last_refresh >= refresh_started
+                        || node_responses.iter().any(|n| n.node_name() == name)
+                });
 
                 entry.status = RemoteUpdateStatus::Success;
                 entry.status_message = None;
@@ -476,21 +513,21 @@ pub async fn refresh_update_summary_cache(remotes: Vec<Remote>) -> Result<(), Er
                 for node_response in node_responses {
                     let node_name = node_response.node_name().to_string();
 
-                    match node_response.data() {
-                        Ok(update_info) => {
-                            entry.nodes.insert(node_name, update_info.into());
-                        }
+                    // A failed fetch has no time of its own, the start of the refresh bounds it.
+                    let (summary, fetched): (NodeUpdateSummary, i64) = match node_response.data() {
+                        Ok(update_info) => (update_info.into(), update_info.last_refresh),
                         Err(err) => {
-                            // Could not fetch updates from node
-                            entry
-                                .nodes
-                                .insert(node_name.clone(), node_error_summary(err));
                             log::error!(
                                 "could not fetch available updates from node '{node_name}': {}",
                                 remote_error::describe_error(err)
                             );
+                            (node_error_summary(err), refresh_started)
                         }
-                    }
+                    };
+
+                    // Each node's result was stored as it arrived already. Listing the updates of
+                    // the node may have stored a newer one since, which is kept.
+                    merge_node_summary(&mut entry.nodes, node_name, summary, fetched, now);
                 }
             }
             Err(err) => {
@@ -816,5 +853,43 @@ mod tests {
         assert!(!keep_summary(&config, &queried, "type-changed"));
         assert!(keep_summary(&config, &queried, "unqueried"));
         assert!(!keep_summary(&config, &queried, "removed"));
+    }
+
+    #[test]
+    fn keep_newer_stored_entry() {
+        let now = 1000;
+        for (label, stored, incoming, keep) in [
+            ("newer stored entry", 900, 800, true),
+            ("older stored entry", 800, 900, false),
+            ("same timestamp, last writer wins", 900, 900, false),
+            ("stored entry from this second", now, 900, true),
+            (
+                "stored entry from before a clock step back",
+                now + 3600,
+                900,
+                false,
+            ),
+        ] {
+            assert_eq!(keep_stored_entry(stored, incoming, now), keep, "{label}");
+        }
+    }
+
+    #[test]
+    fn summary_publication_keeps_newer_success() {
+        let success = |last_refresh| NodeUpdateSummary {
+            last_refresh,
+            ..NodeUpdateSummary::from(&NodeUpdateInfo::default())
+        };
+        let mut nodes = NodeUpdateSummaryWrapper::default();
+        merge_node_summary(&mut nodes, "n1".into(), success(110), 110, 120);
+        merge_node_summary(&mut nodes, "n1".into(), success(100), 100, 120);
+        assert_eq!(nodes["n1"].last_refresh, 110);
+        let error = node_error_summary(&anyhow::anyhow!("unreachable"));
+        merge_node_summary(&mut nodes, "n1".into(), error.clone(), 100, 120);
+        assert_eq!(nodes["n1"].last_refresh, 110);
+        merge_node_summary(&mut nodes, "n1".into(), error, 115, 120);
+        assert_eq!(nodes["n1"].status, NodeUpdateStatus::Error);
+        merge_node_summary(&mut nodes, "n1".into(), success(120), 120, 120);
+        assert_eq!(nodes["n1"].last_refresh, 120);
     }
 }
