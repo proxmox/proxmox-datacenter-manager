@@ -215,17 +215,21 @@ fn host_of(hostname: &str) -> &str {
 ///
 /// A migration to another remote logs the address of the endpoint it connects to, which is the
 /// only hint to the target remote. Migrations inside of a cluster log an address too, so the
-/// source remote is never a candidate.
+/// source remote is never a candidate. The log has no port, so remotes that only differ in it,
+/// for example behind the same gateway, cannot be told apart and none is returned.
 fn find_target_remote<'a>(remotes: &'a [Remote], migration: &RunningMigration) -> Option<&'a str> {
-    remotes
+    let mut candidates = remotes
         .iter()
         .filter(|remote| remote.ty == RemoteType::Pve && remote.id != migration.remote)
-        .find(|remote| {
+        .filter(|remote| {
             remote.nodes.iter().any(|node| {
                 host_of(&node.hostname).eq_ignore_ascii_case(host_of(&migration.target_host))
             })
-        })
-        .map(|remote| remote.id.as_str())
+        });
+    match (candidates.next(), candidates.next()) {
+        (Some(remote), None) => Some(remote.id.as_str()),
+        _ => None,
+    }
 }
 
 /// Returns the index of the point of a node.
@@ -927,6 +931,15 @@ mod test {
         // inside of the source cluster, or to an address of no remote
         assert_eq!(route("a2", "192.0.2.1"), None);
         assert_eq!(route("c1", "192.0.2.3"), None);
+
+        // two remotes behind the same address cannot be told apart
+        let remotes = [
+            remote("a", &["192.0.2.1"]),
+            remote("b", &["192.0.2.2:8006"]),
+            remote("c", &["192.0.2.2:8007"]),
+        ];
+        let migration = migration("b1", "192.0.2.2");
+        assert_eq!(migration_route(&remotes, &points, &migration), None);
     }
 
     #[test]
