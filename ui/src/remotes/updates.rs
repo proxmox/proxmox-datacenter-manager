@@ -154,6 +154,18 @@ pwt::impl_deref_mut_property!(
     LoadableComponentState<ViewState>
 );
 
+fn lookup_selected_entry(
+    store: &TreeStore<UpdateTreeEntry>,
+    key: Option<&Key>,
+) -> Option<UpdateTreeEntry> {
+    key.and_then(|key| {
+        store
+            .read()
+            .lookup_node(key)
+            .map(|node| node.record().clone())
+    })
+}
+
 fn default_sorter(a: &UpdateTreeEntry, b: &UpdateTreeEntry) -> Ordering {
     a.name().cmp(b.name())
 }
@@ -702,10 +714,7 @@ impl UpdateTreeComponent {
             .style("flex", "1 1 0");
 
         // look the entry up on every render, the periodic reload replaces the records
-        let selected_entry = self.selected_key.as_ref().and_then(|key| {
-            let store = self.store.read();
-            store.lookup_node(key).map(|node| node.record().clone())
-        });
+        let selected_entry = lookup_selected_entry(&self.store, self.selected_key.as_ref());
 
         match &selected_entry {
             Some(UpdateTreeEntry::Node(entry)) => return self.render_node_panel(ctx, entry),
@@ -1018,4 +1027,61 @@ fn render_status_icon(icon: StatusIcon) -> Fa {
     };
 
     Fa::new(icon_class).class(icon_scheme)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdm_api_types::remote_updates::{PackageVersion, RemoteUpdateSummary};
+
+    fn summary(version: &str) -> UpdateSummary {
+        let mut summary = UpdateSummary::default();
+        let mut remote = RemoteUpdateSummary {
+            nodes: Default::default(),
+            remote_type: RemoteType::Pve,
+            status: RemoteUpdateStatus::Success,
+            status_message: None,
+        };
+        remote.nodes.insert(
+            "n1".into(),
+            NodeUpdateSummary {
+                number_of_updates: 0,
+                last_refresh: 100,
+                status: NodeUpdateStatus::Success,
+                status_message: None,
+                versions: vec![PackageVersion {
+                    package: "pve-manager".into(),
+                    version: version.into(),
+                }],
+                repository_status: ProductRepositoryStatus::Ok,
+            },
+        );
+        summary.remotes.insert("r1".into(), remote);
+        summary
+    }
+
+    #[test]
+    fn selected_entry_follows_refreshed_store() {
+        let store = TreeStore::new();
+        let key = Some(Key::from("/r1/n1"));
+        store
+            .write()
+            .update_root_tree(build_store_from_response(summary("9.0.0")));
+        let Some(UpdateTreeEntry::Node(node)) = lookup_selected_entry(&store, key.as_ref()) else {
+            panic!("missing node");
+        };
+        assert!(!shell_supported(&node));
+        store
+            .write()
+            .update_root_tree(build_store_from_response(summary("9.1.0")));
+        let Some(UpdateTreeEntry::Node(node)) = lookup_selected_entry(&store, key.as_ref()) else {
+            panic!("missing refreshed node");
+        };
+        assert!(shell_supported(&node));
+        assert!(lookup_selected_entry(&store, None).is_none());
+        store
+            .write()
+            .update_root_tree(build_store_from_response(UpdateSummary::default()));
+        assert!(lookup_selected_entry(&store, key.as_ref()).is_none());
+    }
 }
