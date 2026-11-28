@@ -1,3 +1,191 @@
+proxmox-datacenter-manager-ui (1.1.7) trixie; urgency=medium
+
+  * add "Change Password" to the user menu, which asks for the current
+    password, except for root@pam. Only user administrators can still set
+    passwords in the user panel.
+
+  * hide or disable what the user lacks the privileges for, instead of showing
+    a permission error after the click:
+    - the shell, certificates and subscription registry in the main menu, and
+      the guests, SDN and Ceph pages without access to resources.
+    - tabs of the administration and remotes pages, the "All Changelogs"
+      button, and the DNS and network settings.
+    - editing the dashboard layout, adding, editing and removing views, the
+      WebAuthn settings, changing fingerprints in the certificate check, and
+      reboot and shutdown of the node.
+
+  * the permission path selector offers the paths the server accepts, including
+    single nodes and datastores of remotes.
+
+  * remote views:
+    - panels show the current state of the selected guest, storage or
+      datastore, and tabs like the snapshots no longer show data of the
+      previously selected one.
+    - load errors show inline instead of in a dialog, which came back every
+      five seconds for an unreachable remote. Overview panels show failed
+      status and graph loads.
+    - status and graphs keep refreshing after a failed load, and changing the
+      time frame aborts a running graph load.
+    - the Proxmox Backup Server view refreshes every 15 seconds.
+    - a Proxmox VE remote loads its resources and updates in parallel.
+    - the overview of a Proxmox VE remote counts the local storages of every
+      node, weights the CPU usage by cores, counts templates separately and
+      only running guests as running, and tells mixed subscription levels from
+      none.
+    - usage without a known total shows N/A instead of NaN%.
+    - the disk I/O of datastores shows as transfer rate.
+    - the HA state of guests shows without quotes.
+    - consoles are not offered for templates, are labeled noVNC, and name the
+      required Proxmox VE version and the node to upgrade if a node is too old.
+    - the resource tree of a remote no longer reloads every three seconds.
+
+  * Proxmox Backup Server content:
+    - a reload no longer mixes in entries from before.
+    - a failed snapshot list shows the reason.
+    - verifications older than 30 days are flagged. Before, they only counted
+      as old after about two and a half years.
+
+  * confirmations name the remote of a guest, the guest in the resource tree,
+    and the remote to remove.
+
+  * guests:
+    - templates can be migrated from the guest list too, and show as templates
+      in the status column.
+    - names stay readable in a narrow list.
+
+  * migration dialog:
+    - the title names the guest and its remote.
+    - switching the target remote no longer keeps the node, checks and detailed
+      mapping of the previous target, and failed lookups are shown.
+
+  * search: a newer search aborts the previous one, so older results no longer
+    replace newer ones. The search box is only shown when logged in.
+
+  * dashboard:
+    - refreshes no longer pile up, and unrelated redraws no longer delay the
+      next refresh.
+    - remote subscriptions are only queried for layouts that show them.
+    - the subscription, datastore and SDN panels show load errors, and layout
+      errors show below the status row instead of at the end of the page.
+    - the subscription details list nodes whose subscription could not be
+      queried.
+    - the task list opened from the task summary is limited to the current
+      view, and remotes with the same number of failed tasks are ordered by
+      warnings and name.
+    - layout editor: saving detects concurrent changes, and a failed save keeps
+      the edits.
+    - layout editor: a new widget no longer gets mixed up with an existing one,
+      and the width of a widget cannot be set below 1.
+    - the "No remotes configured yet" notice only shows once the status has
+      loaded, and offers adding a remote only to users who may add one. After
+      adding a remote from it, the dashboard loads right away.
+    - the default dashboard groups its overview widgets by product, so rows
+      wrap between products.
+    - the node status is neutral without nodes of a product and uses the
+      singular for a single node.
+    - Space activates rows without scrolling the page.
+
+  * map widget:
+    - running migrations of guests between remotes show as animated arrows
+      between their locations, with the guest and its route as tooltip. The
+      target remote is found by the address in the task log, so a migration
+      to an address that matches no remote, or several, is not shown.
+    - the part of the world where it is night is shaded. The new moon button
+      turns that off, and the browser remembers the choice.
+    - a corner of the map summarizes the remotes on it, those with an error or
+      a warning, and the running migrations. Selecting a migration opens its
+      task.
+    - a point that combines remotes in different states shows a ring with how
+      many of them are in which state, and points with a warning or an error
+      pulse.
+    - the names of the locations show next to their points where there is
+      room.
+    - switching to a view with a map no longer loads and parses the world map
+      again.
+    - an open info card no longer switches to another location of the same
+      remote when the dashboard refreshes.
+    - points are drawn as a dot with a halo and show how many remotes they
+      combine, borders between countries are drawn as lines, and a grid of
+      latitudes and longitudes is shown.
+    - zooming with the mouse wheel or the buttons and centering a selected
+      location are animated, and panning and zooming are faster.
+    - a click after dragging the map is no longer ignored, and the tooltip
+      stays on the hovered location after zooming.
+    - the zoom buttons have an accessible name.
+
+  * remote updates:
+    - the details show the current state of the selected entry.
+    - hidden, resized or sorted columns are kept across reloads.
+    - the refresh shows as running until its task has started, so a second
+      click cannot start a second refresh.
+    - new Package Versions tab with the important packages of each node and the
+      running kernel and API server version, which can be copied in the format
+      of 'pveversion -v', for example for a bug report.
+    - clusters with mixed versions also show the oldest version.
+    - the status tooltip shows when a node was last refreshed.
+    - new button to open a shell on the node, to upgrade it through the
+      Datacenter Manager when the web interface of the remote cannot be reached
+      from the browser. It requires Sys.Console on the node and, on Proxmox VE,
+      version 9.1 or newer.
+
+  * add-remote wizard and certificate check:
+    - show the full certificates, wrapped, explain how to verify a certificate
+      before trusting it, and say "cannot be verified" instead of "not
+      trusted".
+    - offer a retry after every failed probe or scan, and keep the endpoints
+      page locked after a failed check.
+    - certificate check: show why a node could not be checked, show both
+      fingerprints in lower case, count accepted nodes as reviewed, and fit
+      narrow windows.
+    - certificate check: drop pending changes on a recheck, stay open while
+      applying, and refuse to apply if the configuration of the remote changed
+      in the meantime.
+
+  * remote tasks:
+    - a chevron opens a task from its row.
+    - the cluster-wide bulk actions of Proxmox VE have task descriptions.
+
+  * node status: reboot and shutdown confirm that the command was accepted, and
+    the graphs keep refreshing after a failed request.
+
+  * subscription: the check button is enabled again after a failed check.
+
+  * WebAuthn: the allow-subdomains setting can be edited, and saving detects
+    concurrent changes.
+
+  * API errors show only their message, without the HTTP status that the client
+    adds.
+
+  * the remote and update panels fit 1280 px wide windows, and Ceph OSD names
+    stay readable in a narrow panel.
+
+  * logging out clears the cached state, so another user logging in on the same
+    tab does not see the remotes, menu or tabs of the previous user.
+
+  * views: cancelling the removal of a view closes the dialog.
+
+  * snapshots: a failed save of a description keeps the edited text.
+
+  * a failure to open the documentation no longer breaks the web interface.
+
+  * date fields, for example in the filters of the system log, the access log
+    and the APT history, or for the expiration date of a user: text with
+    characters like '€' or 'ß' no longer crashes the web interface, and the
+    date picker stays open when the typed date is wider than the field.
+
+  * menus of buttons near the lower edge of the window open above the button if
+    there is room, instead of covering the buttons next to it.
+
+  * in WebKit based browsers, double-clicking a tab or dragging a divider no
+    longer selects text.
+
+  * translate the remaining texts of the Proxmox Backup Server and SDN views,
+    the dashboard widgets, the firewall rule count, the remote updates error
+    and the density names of the theme dialog. The language selector shows its
+    column headers in the current language after switching it.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sat, 28 Nov 2026 23:57:31 +0100
+
 proxmox-datacenter-manager-ui (1.1.6) trixie; urgency=medium
 
   * auto-installer: show the assistant command line in a multi-line text
