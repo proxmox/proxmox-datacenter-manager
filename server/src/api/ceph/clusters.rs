@@ -47,8 +47,8 @@ fn access_checked_members(auth_id: &Authid, cluster: &str) -> Result<Vec<CephMem
 }
 
 /// Access-check the cluster and connect through one of its PVE members.
-fn connect(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Error> {
-    dispatch::connect_cluster(&access_checked_members(auth_id, cluster)?)
+async fn connect(auth_id: &Authid, cluster: &str) -> Result<CephMemberClient, Error> {
+    dispatch::connect_cluster(&access_checked_members(auth_id, cluster)?).await
 }
 
 #[api(
@@ -149,8 +149,7 @@ async fn cached_or_fetch_status(
     if let Some(cached) = cache::cached_status(cluster, max_age).await? {
         return Ok(cached);
     }
-    let status = dispatch::connect_cluster(members)?
-        .client
+    let status = dispatch::cluster_client(members)?
         .cluster_ceph_status()
         .await
         .map_err(|err| {
@@ -247,7 +246,7 @@ pub async fn get_summary(
 /// a failure must not blank the dashboard, it just leaves the extra fields unset. The cluster list
 /// never calls this, so the cheap overview stays fetch-free.
 async fn enrich_summary(cluster: &str, members: &[CephMember], summary: &mut CephClusterStatus) {
-    let conn = match dispatch::connect_cluster(members) {
+    let conn = match dispatch::connect_cluster(members).await {
         Ok(conn) => conn,
         Err(_) => return,
     };
@@ -310,13 +309,15 @@ pub async fn list_flags(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephFlagInfo>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster)?;
-    conn.client.cluster_ceph_flags().await.map_err(|err| {
-        crate::remote_error::http_error(
-            format_args!("ceph cluster {cluster}: failed to read flags"),
-            &Error::from(err),
-        )
-    })
+    dispatch::cluster_client(&access_checked_members(&auth_id(rpcenv)?, &cluster)?)?
+        .cluster_ceph_flags()
+        .await
+        .map_err(|err| {
+            crate::remote_error::http_error(
+                format_args!("ceph cluster {cluster}: failed to read flags"),
+                &Error::from(err),
+            )
+        })
 }
 
 #[api(
@@ -337,7 +338,7 @@ pub async fn list_mon(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephMon>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster)?;
+    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -369,7 +370,7 @@ pub async fn list_mgr(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephMgr>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster)?;
+    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -401,7 +402,7 @@ pub async fn list_mds(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephMds>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster)?;
+    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -433,7 +434,7 @@ pub async fn list_fs(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephFs>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster)?;
+    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -465,7 +466,7 @@ pub async fn list_pools(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<CephPool>, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster)?;
+    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
     let node = conn
         .member
         .node
@@ -493,7 +494,7 @@ pub async fn get_osd_tree(
     cluster: String,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Value, Error> {
-    let conn = connect(&auth_id(rpcenv)?, &cluster)?;
+    let conn = connect(&auth_id(rpcenv)?, &cluster).await?;
     let node = conn
         .member
         .node
