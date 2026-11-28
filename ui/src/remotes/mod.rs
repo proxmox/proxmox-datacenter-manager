@@ -31,6 +31,9 @@ pub use config::{RemoteConfigPanel, create_remote};
 mod tasks;
 pub use tasks::RemoteTaskList;
 
+mod package_versions;
+use package_versions::PackageVersions;
+
 mod updates;
 pub use updates::UpdateTree;
 

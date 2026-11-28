@@ -25,7 +25,7 @@ use pwt::widget::{Button, Container, Panel, Progress, TabBarItem, TabPanel, Tool
 use pwt::{
     css,
     css::FontColor,
-    props::{ContainerBuilder, ExtractPrimaryKey, WidgetBuilder},
+    props::{ContainerBuilder, ExtractPrimaryKey, StorageLocation, WidgetBuilder},
     state::{Selection, SlabTree, TreeStore},
     tr,
     widget::{
@@ -34,6 +34,7 @@ use pwt::{
     },
 };
 
+use super::PackageVersions;
 use crate::{
     check_pdm_subscription, compare_package_versions, get_deep_url, get_deep_url_low_level,
     pdm_client, pdm_subscription_alert,
@@ -71,6 +72,7 @@ struct RemoteEntry {
     mixed_versions: MixedVersions,
     number_of_failed_nodes: u32,
     number_of_nodes: u32,
+    node_names: Vec<String>,
     number_of_updatable_nodes: u32,
     repo_status: ProductRepositoryStatus,
     poll_status: RemoteUpdateStatus,
@@ -230,6 +232,7 @@ fn build_store_from_response(update_summary: UpdateSummary) -> SlabTree<UpdateTr
             product_version: None,
             mixed_versions: MixedVersions::None,
             number_of_nodes: 0,
+            node_names: remote_summary.nodes.keys().cloned().collect(),
             number_of_updatable_nodes: 0,
             number_of_failed_nodes: 0,
             repo_status: ProductRepositoryStatus::Ok,
@@ -503,7 +506,130 @@ impl UpdateTreeComponent {
             .with_child(table)
     }
 
-    fn render_update_list_panel(&self, ctx: &LoadableComponentContext<Self>) -> Panel {
+    fn render_node_panel(&self, ctx: &LoadableComponentContext<Self>, entry: &NodeEntry) -> Html {
+        let NodeEntry {
+            remote,
+            node,
+            ty,
+            summary,
+            ..
+        } = entry;
+
+        let title: Html = Row::new()
+            .gap(2)
+            .class(AlignItems::Baseline)
+            .with_child(Fa::new("server"))
+            .with_child(match ty {
+                // TRANSLATORS: The first parameter is the name of the remote, the second one the
+                // name of the node.
+                RemoteType::Pve => tr!("{1} on {0}", remote, node),
+                // the only node of a PBS remote is always called localhost
+                RemoteType::Pbs => remote.clone(),
+            })
+            .into();
+        let base_url = format!("/{ty}/remotes/{remote}/nodes/{node}/apt");
+
+        let updates: Html = if summary.status == NodeUpdateStatus::Success {
+            let subscription_url = format!("/{ty}/remotes/{remote}/nodes/{node}/subscription");
+            let task_base_url = format!("/{ty}/remotes/{remote}/tasks");
+
+            let apt = AptPackageManager::new()
+                .base_url(base_url.clone())
+                .task_base_url(task_base_url)
+                .enable_upgrade(true)
+                .show_update_changelogs(true)
+                .subscription_url(subscription_url.clone())
+                .on_upgrade({
+                    let link = ctx.link().clone();
+                    let remote = remote.clone();
+                    let node = node.clone();
+                    let ty = *ty;
+
+                    move |_| match ty {
+                        RemoteType::Pve => {
+                            let id = format!("node/{node}::apt");
+                            if let Some(url) = get_deep_url(&link, &remote, None, &id) {
+                                let _ = gloo_utils::window().open_with_url(&url.href());
+                            }
+                        }
+                        RemoteType::Pbs => {
+                            let hash = "#pbsServerAdministration:updates";
+                            if let Some(url) = get_deep_url_low_level(&link, &remote, None, hash) {
+                                let _ = gloo_utils::window().open_with_url(&url.href());
+                            }
+                        }
+                    }
+                });
+
+            let product = match ty {
+                RemoteType::Pve => ExistingProduct::PVE,
+                RemoteType::Pbs => ExistingProduct::PBS,
+            };
+
+            let repo_status = Container::new().min_height(150).with_child(
+                AptRepositories::new()
+                    .product(product)
+                    .status_only(true)
+                    .subscription_url(subscription_url)
+                    .base_url(base_url.clone()),
+            );
+
+            // Both widgets load only once for their URL, so recreate them whenever the
+            // node's update summary was refreshed.
+            Column::new()
+                .key(format!("{remote}/{node}/{}", summary.last_refresh))
+                .class(FlexFit)
+                .with_child(repo_status)
+                .with_child(html! {<div role="separator" class="pwt-w-100 pwt-horizontal-rule"/>})
+                .with_child(apt)
+                .into()
+        } else {
+            pwt::widget::error_message(&tr!(
+                "Could not fetch update status: {0}",
+                summary.status_message.as_deref().unwrap_or_default()
+            ))
+            .into()
+        };
+
+        let versions = PackageVersions::new(remote.clone(), *ty).node(node.clone());
+
+        TabPanel::new()
+            .class(FlexFit)
+            .border(true)
+            .min_width(400)
+            .style("flex", "1 1 0")
+            .title(title)
+            .state_id(StorageLocation::session("RemoteUpdatesNodeState"))
+            .with_item(
+                TabBarItem::new()
+                    .key("updates")
+                    .label(tr!("Updates"))
+                    .icon_class("fa fa-refresh"),
+                updates,
+            )
+            .with_item_builder(
+                TabBarItem::new()
+                    .key("history")
+                    .label(tr!("History"))
+                    .icon_class("fa fa-history"),
+                move |_| {
+                    AptHistory::new()
+                        .base_url(base_url.clone())
+                        .enable_term_log(true)
+                        .into()
+                },
+            )
+            .with_item(
+                TabBarItem::new()
+                    .key("versions")
+                    .label(tr!("Package Versions"))
+                    .icon_class("fa fa-list"),
+                versions,
+            )
+            .into()
+    }
+
+    fn render_update_list_panel(&self, ctx: &LoadableComponentContext<Self>) -> Html {
         let mut panel = Panel::new()
             .class(FlexFit)
             .border(true)
@@ -517,130 +643,18 @@ impl UpdateTreeComponent {
         });
 
         match &selected_entry {
-            Some(UpdateTreeEntry::Node(NodeEntry {
-                remote,
-                node,
-                ty,
-                summary,
-                ..
-            })) => {
-                let title: Html = Row::new()
-                    .gap(2)
-                    .class(AlignItems::Baseline)
-                    .with_child(Fa::new("server"))
-                    .with_child(match ty {
-                        // TRANSLATORS: The first parameter is the name of the remote, the second
-                        // one the name of the node.
-                        RemoteType::Pve => tr!("{1} on {0}", remote, node),
-                        // the only node of a PBS remote is always called localhost
-                        RemoteType::Pbs => remote.clone(),
-                    })
-                    .into();
-                let base_url = format!("/{ty}/remotes/{remote}/nodes/{node}/apt");
-
-                let updates: Html = if summary.status == NodeUpdateStatus::Success {
-                    let subscription_url =
-                        format!("/{ty}/remotes/{remote}/nodes/{node}/subscription");
-                    let task_base_url = format!("/{ty}/remotes/{remote}/tasks");
-
-                    let apt = AptPackageManager::new()
-                        .base_url(base_url.clone())
-                        .task_base_url(task_base_url)
-                        .enable_upgrade(true)
-                        .show_update_changelogs(true)
-                        .subscription_url(subscription_url.clone())
-                        .on_upgrade({
-                            let remote = remote.clone();
-                            let link = ctx.link().clone();
-                            let remote = remote.clone();
-                            let node = node.clone();
-                            let ty = *ty;
-
-                            move |_| match ty {
-                                RemoteType::Pve => {
-                                    let id = format!("node/{node}::apt");
-                                    if let Some(url) = get_deep_url(&link, &remote, None, &id) {
-                                        let _ = gloo_utils::window().open_with_url(&url.href());
-                                    }
-                                }
-                                RemoteType::Pbs => {
-                                    let hash = "#pbsServerAdministration:updates";
-                                    if let Some(url) =
-                                        get_deep_url_low_level(&link, &remote, None, hash)
-                                    {
-                                        let _ = gloo_utils::window().open_with_url(&url.href());
-                                    }
-                                }
-                            }
-                        });
-
-                    let product = match ty {
-                        RemoteType::Pve => ExistingProduct::PVE,
-                        RemoteType::Pbs => ExistingProduct::PBS,
-                    };
-
-                    let repo_status = Container::new().min_height(150).with_child(
-                        AptRepositories::new()
-                            .product(product)
-                            .status_only(true)
-                            .subscription_url(subscription_url)
-                            .base_url(base_url.clone()),
-                    );
-
-                    // Both widgets load only once for their URL, so recreate them whenever the
-                    // node's update summary was refreshed.
-                    Column::new()
-                        .key(format!("{remote}/{node}/{}", summary.last_refresh))
-                        .class(FlexFit)
-                        .with_child(repo_status)
-                        .with_child(
-                            html! {<div role="separator" class="pwt-w-100 pwt-horizontal-rule"/>},
-                        )
-                        .with_child(apt)
-                        .into()
-                } else {
-                    pwt::widget::error_message(&tr!(
-                        "Could not fetch update status: {0}",
-                        summary.status_message.as_deref().unwrap_or_default()
-                    ))
-                    .into()
-                };
-
-                let tabs = TabPanel::new()
-                    .class(FlexFit)
-                    .title(title)
-                    .with_item(
-                        TabBarItem::new()
-                            .key("updates")
-                            .label(tr!("Updates"))
-                            .icon_class("fa fa-refresh"),
-                        updates,
-                    )
-                    .with_item_builder(
-                        TabBarItem::new()
-                            .key("history")
-                            .label(tr!("History"))
-                            .icon_class("fa fa-history"),
-                        move |_| {
-                            AptHistory::new()
-                                .base_url(base_url.clone())
-                                .enable_term_log(true)
-                                .into()
-                        },
-                    );
-
-                panel = panel.with_child(tabs);
-            }
+            Some(UpdateTreeEntry::Node(entry)) => return self.render_node_panel(ctx, entry),
             Some(UpdateTreeEntry::Remote(remote_entry)) => {
                 let title: Html = Row::new()
                     .gap(2)
                     .class(AlignItems::Baseline)
                     .with_child(Fa::new("server"))
-                    // TRANSLATORS: The parameter is the name of the remote.
-                    .with_child(tr!("Update List - {0}", remote_entry.remote))
+                    .with_child(remote_entry.remote.clone())
                     .into();
 
                 panel = panel.title(title);
+                let versions = PackageVersions::new(remote_entry.remote.clone(), remote_entry.ty)
+                    .expected_nodes(remote_entry.node_names.clone());
                 match remote_entry.poll_status {
                     RemoteUpdateStatus::Error => {
                         let fallback = tr!("the remote could not be reached");
@@ -649,6 +663,11 @@ impl UpdateTreeComponent {
                             "Could not fetch update status: {0}",
                             err
                         )));
+                        panel = panel
+                            .with_child(Container::new().padding(2).with_child(tr!(
+                                "Showing cached package versions from the last successful refresh."
+                            )))
+                            .with_child(versions);
                     }
                     RemoteUpdateStatus::Unknown => {
                         panel = panel.with_child(centered_message(
@@ -657,10 +676,7 @@ impl UpdateTreeComponent {
                         ));
                     }
                     RemoteUpdateStatus::Success => {
-                        panel = panel.with_child(centered_message(
-                            tr!("No node selected"),
-                            tr!("Select a node to show available updates."),
-                        ));
+                        panel = panel.with_child(versions);
                     }
                 }
             }
@@ -679,7 +695,7 @@ impl UpdateTreeComponent {
             }
         }
 
-        panel
+        panel.into()
     }
 }
 
