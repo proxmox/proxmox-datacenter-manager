@@ -13,7 +13,7 @@ use yew::html::Scope;
 use yew::virtual_dom::{VComp, VNode};
 
 use proxmox_yew_comp::percent_encoding::percent_encode_component;
-use proxmox_yew_comp::{Status, http_get};
+use proxmox_yew_comp::{Status, TaskViewer, http_get};
 use pwt::css;
 use pwt::prelude::*;
 use pwt::state::{Loader, SharedState, SharedStateObserver};
@@ -39,6 +39,8 @@ use pdm_api_types::{RemoteUpid, TaskListItem};
 /// A running migration of a guest, as found in the log of its task.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RunningMigration {
+    /// The UPID of the task of the migration.
+    upid: String,
     /// The remote the guest is migrated away from.
     remote: String,
     /// The node the guest is migrated away from.
@@ -102,6 +104,7 @@ async fn load_running_migration(task: &TaskListItem) -> Result<Option<RunningMig
     };
 
     Ok(Some(RunningMigration {
+        upid: task.upid.clone(),
         remote: upid.remote().to_string(),
         node: task.node.clone(),
         guest: guest.to_string(),
@@ -289,6 +292,8 @@ pub enum Msg {
     DataChanged,
     MigrationsChanged,
     RemoteListChanged(RemoteList),
+    /// Shows the task with the given UPID, or closes it.
+    ShowTask(Option<String>),
 }
 
 thread_local! {
@@ -300,7 +305,9 @@ thread_local! {
 pub struct DashboardMapComp {
     loader: Loader<GeoJson>,
     points: Vec<WorldPoint<PoiInfo>>,
-    connections: Vec<MapConnection>,
+    // the connections of the migrations with the UPID of their task
+    migrations: Vec<(String, MapConnection)>,
+    shown_task: Option<String>,
     _status_observer: SharedStateObserver<LoadResult<ResourcesStatus, Error>>,
     _location_observer: SharedStateObserver<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
     _migration_observer: SharedStateObserver<LoadResult<Vec<RunningMigration>, Error>>,
@@ -375,7 +382,7 @@ impl DashboardMapComp {
         points
     }
 
-    fn calculate_connections(&self, ctx: &Context<Self>) -> Vec<MapConnection> {
+    fn calculate_migrations(&self, ctx: &Context<Self>) -> Vec<(String, MapConnection)> {
         let read_guard = ctx.props().migrations.read();
         let Some(migrations) = &read_guard.data else {
             return Vec::new();
@@ -393,16 +400,15 @@ impl DashboardMapComp {
                     .with_child(span(format!("{}/{}", migration.remote, migration.node)))
                     .with_child(Fa::new("long-arrow-right"))
                     .with_child(span(format!("{target_remote}/{}", migration.target_node)));
-                Some(
-                    MapConnection::new(from, to)
-                        .label(tr!("Migration"))
-                        .tooltip(tooltip),
-                )
+                let connection = MapConnection::new(from, to)
+                    .label(tr!("Migration"))
+                    .tooltip(tooltip);
+                Some((migration.upid.clone(), connection))
             })
             .collect()
     }
 
-    /// A summary of what the map shows, where each part opens a list that leads to its remotes.
+    /// A summary of what the map shows, where each part opens a list of its remotes or migrations.
     ///
     /// Returns `None` if there is nothing on the map.
     fn render_status(&self, ctx: &Context<Self>) -> Option<Html> {
@@ -444,15 +450,15 @@ impl DashboardMapComp {
                 (!items.is_empty()).then(|| button.menu(Menu::new().items(items)))
             };
 
-        // leads to the remote a guest is migrated away from
+        // opens the task of the migration
         let migrations: Vec<MenuEntry> = self
-            .connections
+            .migrations
             .iter()
-            .filter_map(|connection| {
+            .filter_map(|(upid, connection)| {
                 let link = ctx.link().clone();
-                let remote = self.points.get(connection.from)?.data.remote.name.clone();
+                let upid = upid.clone();
                 let item = MenuItem::new(connection.tooltip.clone()?)
-                    .on_select(move |_| navigate_to(&link, &remote, None));
+                    .on_select(move |_| link.send_message(Msg::ShowTask(Some(upid.clone()))));
                 Some(item.into())
             })
             .collect();
@@ -486,7 +492,7 @@ impl DashboardMapComp {
 
     fn update_data(&mut self, ctx: &Context<Self>) {
         self.points = Self::calculate_points(ctx);
-        self.connections = self.calculate_connections(ctx);
+        self.migrations = self.calculate_migrations(ctx);
     }
 }
 
@@ -533,7 +539,8 @@ impl yew::Component for DashboardMapComp {
         let mut this = Self {
             loader,
             points: Vec::new(),
-            connections: Vec::new(),
+            migrations: Vec::new(),
+            shown_task: None,
             _status_observer,
             _location_observer,
             _migration_observer,
@@ -555,16 +562,17 @@ impl yew::Component for DashboardMapComp {
             Msg::DataChanged => self.update_data(ctx),
             Msg::MigrationsChanged => {
                 // they are loaded far more often than they change
-                let connections = self.calculate_connections(ctx);
-                if connections == self.connections {
+                let migrations = self.calculate_migrations(ctx);
+                if migrations == self.migrations {
                     return false;
                 }
-                self.connections = connections;
+                self.migrations = migrations;
             }
             Msg::RemoteListChanged(remote_list) => {
                 self.remote_list = remote_list;
                 self.update_data(ctx);
             }
+            Msg::ShowTask(upid) => self.shown_task = upid,
         }
         true
     }
@@ -591,11 +599,31 @@ impl yew::Component for DashboardMapComp {
             .state_id("PdmWorldMap")
             .show_labels(true)
             .points(self.points.clone())
-            .connections(self.connections.clone());
+            .connections(
+                self.migrations
+                    .iter()
+                    .map(|(_, connection)| connection.clone())
+                    .collect::<Vec<_>>(),
+            );
         if let Some(status) = self.render_status(ctx) {
             map.set_status(status);
         }
-        map.into()
+
+        let task = self.shown_task.as_ref().and_then(|upid| {
+            let remote_upid: RemoteUpid = upid.parse().ok()?;
+            let base_url = format!(
+                "/{}/remotes/{}/tasks",
+                remote_upid.remote_type(),
+                remote_upid.remote()
+            );
+            let link = ctx.link().clone();
+            Some(
+                TaskViewer::new(upid.clone())
+                    .base_url(base_url)
+                    .on_close(move |_| link.send_message(Msg::ShowTask(None))),
+            )
+        });
+        html! {<>{map}{task}</>}
     }
 }
 
@@ -900,6 +928,7 @@ mod test {
 
     fn migration(target_node: &str, target_host: &str) -> RunningMigration {
         RunningMigration {
+            upid: "UPID:a!pve1".to_string(),
             remote: "a".to_string(),
             node: "a1".to_string(),
             guest: "VM 100".to_string(),
@@ -957,6 +986,7 @@ mod test {
             status: None,
         };
         let migration = RunningMigration {
+            upid: "found".to_string(),
             remote: "a".to_string(),
             node: "pve1".to_string(),
             guest: "VM 100".to_string(),
