@@ -65,4 +65,5 @@ Their implementation can be found in `cli/admin` and `cli/client`, respectively.
 
 ## Documentation
 
-Documentation (user-facing as well as developer-facing) can be found in `docs/`.
+The administrator documentation is in `docs/`, the developer documentation in
+[docs/dev](docs/dev/README.md).
