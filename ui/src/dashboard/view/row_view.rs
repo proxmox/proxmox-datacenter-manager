@@ -745,9 +745,14 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
 
 #[cfg(test)]
 mod tests {
-    use pdm_api_types::views::{RowWidget, WidgetType};
+    use std::collections::HashSet;
 
-    use super::{Position, new_widget_position};
+    use pdm_api_types::views::{LeaderboardGraphType, LeaderboardType, RowWidget, WidgetType};
+
+    use super::{
+        Position, add_widget, extract_row_layout, finish_layout, move_widget, new_widget_position,
+        update_widget_by_key,
+    };
 
     fn layout(rows: &[&[(usize, usize)]]) -> Vec<Vec<(Position, RowWidget)>> {
         rows.iter()
@@ -781,5 +786,206 @@ mod tests {
             new_widget_position(&layout(&[&[]]), 0),
             Position { row: 0, item: 0 }
         );
+    }
+
+    #[test]
+    fn widget_update_targets_only_added_widget_after_move_save_and_drag() {
+        let initial_rows = vec![
+            vec![RowWidget {
+                flex: None,
+                title: Some("Row 0".to_string()),
+                r#type: WidgetType::Sdn,
+            }],
+            vec![
+                RowWidget {
+                    flex: Some(2.0),
+                    title: Some("Row 1A".to_string()),
+                    r#type: WidgetType::Ceph,
+                },
+                RowWidget {
+                    flex: None,
+                    title: Some("Row 1B".to_string()),
+                    r#type: WidgetType::Updates,
+                },
+            ],
+        ];
+
+        // move a widget across rows, then save and re-extract so positions are renumbered
+        let moved_before_save = move_widget(
+            &extract_row_layout(&initial_rows),
+            Position { row: 1, item: 1 },
+            Position { row: 0, item: 1 },
+        );
+        let saved_rows = finish_layout(&moved_before_save, &HashSet::new());
+        let mut current = extract_row_layout(&saved_rows);
+
+        // drag row 0's second widget (key (0, 1)) into row 1 while keeping its key
+        current = move_widget(
+            &current,
+            Position { row: 0, item: 1 },
+            Position { row: 1, item: 1 },
+        );
+
+        // adding a widget to row 0 must skip (0, 1), which is still in use in row 1
+        let added_key = add_widget(
+            &mut current,
+            Position { row: 0, item: 1 },
+            WidgetType::Leaderboard {
+                leaderboard_type: LeaderboardType::GuestCpu,
+                graph_type: LeaderboardGraphType::Heatmap,
+            },
+        );
+        assert_eq!(added_key, Position { row: 0, item: 2 });
+
+        let updated = RowWidget {
+            flex: None,
+            title: Some("Node Memory".to_string()),
+            r#type: WidgetType::Leaderboard {
+                leaderboard_type: LeaderboardType::NodeMemory,
+                graph_type: LeaderboardGraphType::Bar,
+            },
+        };
+        let mut edited_titles = HashSet::new();
+        update_widget_by_key(&mut current, &mut edited_titles, added_key, updated.clone());
+        assert!(edited_titles.contains(&added_key));
+
+        // updating an unknown key is a no-op
+        update_widget_by_key(
+            &mut current,
+            &mut edited_titles,
+            Position { row: 9, item: 9 },
+            RowWidget {
+                flex: Some(4.0),
+                title: Some("Unused".to_string()),
+                r#type: WidgetType::Map,
+            },
+        );
+        assert_eq!(edited_titles.len(), 1);
+
+        assert_eq!(current[0].len(), 2);
+        assert_eq!(current[0][0].0, Position { row: 0, item: 0 });
+        assert!(current[0][0].1 == saved_rows[0][0]);
+        assert_eq!(current[0][1].0, added_key);
+        assert!(current[0][1].1 == updated);
+
+        assert_eq!(current[1].len(), 2);
+        assert_eq!(current[1][0].0, Position { row: 1, item: 0 });
+        assert!(current[1][0].1 == saved_rows[1][0]);
+        assert_eq!(current[1][1].0, Position { row: 0, item: 1 });
+        assert!(current[1][1].1 == saved_rows[0][1]);
+    }
+
+    #[test]
+    fn finish_layout_normalizes_only_edited_titles() {
+        let rows = vec![
+            vec![
+                RowWidget {
+                    flex: None,
+                    title: Some("  Lab  ".to_string()),
+                    r#type: WidgetType::Sdn,
+                },
+                RowWidget {
+                    flex: None,
+                    title: Some("   ".to_string()),
+                    r#type: WidgetType::Map,
+                },
+                RowWidget {
+                    flex: None,
+                    title: Some("Exact".to_string()),
+                    r#type: WidgetType::Updates,
+                },
+                RowWidget {
+                    flex: None,
+                    title: None,
+                    r#type: WidgetType::Ceph,
+                },
+            ],
+            vec![
+                RowWidget {
+                    flex: Some(2.0),
+                    title: Some("  Untouched Opt  ".to_string()),
+                    r#type: WidgetType::Leaderboard {
+                        leaderboard_type: LeaderboardType::GuestCpu,
+                        graph_type: LeaderboardGraphType::Heatmap,
+                    },
+                },
+                RowWidget {
+                    flex: Some(3.0),
+                    title: Some("Initial".to_string()),
+                    r#type: WidgetType::Updates,
+                },
+                RowWidget {
+                    flex: Some(2.0),
+                    title: Some("Old".to_string()),
+                    r#type: WidgetType::Ceph,
+                },
+            ],
+        ];
+
+        let mut current = extract_row_layout(&rows);
+        let mut edited_titles = HashSet::new();
+
+        // changing a non-title option leaves the existing title untouched
+        update_widget_by_key(
+            &mut current,
+            &mut edited_titles,
+            Position { row: 1, item: 0 },
+            RowWidget {
+                flex: Some(2.0),
+                title: Some("  Untouched Opt  ".to_string()),
+                r#type: WidgetType::Leaderboard {
+                    leaderboard_type: LeaderboardType::GuestCpu,
+                    graph_type: LeaderboardGraphType::Bar,
+                },
+            },
+        );
+        assert!(!edited_titles.contains(&Position { row: 1, item: 0 }));
+
+        // edit a title, then drag that widget into row 0 so normalization follows its key
+        update_widget_by_key(
+            &mut current,
+            &mut edited_titles,
+            Position { row: 1, item: 1 },
+            RowWidget {
+                flex: Some(3.0),
+                title: Some("  Custom Title \t ".to_string()),
+                r#type: WidgetType::Updates,
+            },
+        );
+        update_widget_by_key(
+            &mut current,
+            &mut edited_titles,
+            Position { row: 1, item: 2 },
+            RowWidget {
+                flex: Some(2.0),
+                title: Some(" \t\n ".to_string()),
+                r#type: WidgetType::Ceph,
+            },
+        );
+        current = move_widget(
+            &current,
+            Position { row: 1, item: 1 },
+            Position { row: 0, item: 4 },
+        );
+
+        let finished = finish_layout(&current, &edited_titles);
+        assert_eq!(finished[0][0].title.as_deref(), Some("  Lab  "));
+        assert_eq!(finished[0][1].title.as_deref(), Some("   "));
+        assert_eq!(finished[0][2].title.as_deref(), Some("Exact"));
+        assert_eq!(finished[0][3].title.as_deref(), None);
+        assert_eq!(finished[0][4].title.as_deref(), Some("Custom Title"));
+        assert_eq!(finished[0][4].flex, Some(3.0));
+
+        assert_eq!(finished[1][0].title.as_deref(), Some("  Untouched Opt  "));
+        assert!(matches!(
+            finished[1][0].r#type,
+            WidgetType::Leaderboard {
+                leaderboard_type: LeaderboardType::GuestCpu,
+                graph_type: LeaderboardGraphType::Bar,
+            }
+        ));
+        assert_eq!(finished[1][1].title.as_deref(), None);
+        assert_eq!(finished[1][1].flex, Some(2.0));
+        assert!(matches!(finished[1][1].r#type, WidgetType::Ceph));
     }
 }
