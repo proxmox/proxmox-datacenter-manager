@@ -20,16 +20,12 @@ feedback.
 
 * **Guest and resource management:**
 
-  - Bulk actions on virtual guests across the selection in the central guest list, building on the
-    cluster-wide bulk-action endpoints that the underlying Proxmox products provide and degrading
-    gracefully where they are missing; the same operations also through the admin CLI, with
-    aggregated progress and per-item results.
-  - More information in resource overviews and detail panels, and more options in the migration
-    dialog, such as a bandwidth limit and an online/offline preference.
-  - Management of further core configurations of remote resources: a backup-job overview with
-    last-execution status, and basic guest configuration beyond snapshots, lifecycle and migration.
-    Proxmox Datacenter Manager keeps linking out to the remote's full interface for anything complex.
-  - A console for remote resources (nodes and guests).
+  - Bulk actions: combined progress and per-guest results.
+  - Extended resource overviews and detail panels, including an overview of backup jobs with the
+    result of the last run. Proxmox Datacenter Manager keeps linking to the remote's own web
+    interface for complex configuration.
+  - Additional migration dialog options, such as a bandwidth limit and a choice of online or offline
+    migration.
 
 * **Remotes and onboarding:**
 
@@ -50,15 +46,15 @@ feedback.
 
 * **Search and usability:**
 
-  - More expressive search and filter syntax: wildcards for view filter values, richer expressions
-    in the resource search bar, and additional category keywords.
+  - More expressive search and filter syntax: wildcards for view filter values and richer
+    expressions in the resource search bar.
   - Polish error messages and handling across the web interface, the CLI and the API, with richer
     presentation of API errors and more actionable guidance on common failure modes.
 
 * **Further integrations and resilience:**
 
   - Integration of further Proxmox projects: Proxmox Mail Gateway as a remote, and deeper Proxmox
-    Backup Server integration including job status, datastore content browsing and prune retention.
+    Backup Server integration including job status and prune retention.
   - Off-site replication copies of virtual guests for manual recovery on a datacenter failure (not
     HA).
   - Evaluate an active-standby architecture for Proxmox Datacenter Manager itself, to avoid a single
