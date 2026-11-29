@@ -13,11 +13,13 @@ This solution supports managing both single-node installations and complex clust
 of Proxmox Datacenter Manager, these connected instances are referred to as **remotes**.
 
 The platform allows for active resource control, enabling administrators to execute power
-operations, apply system updates, and perform live migrations across the infrastructure. It acts as
-a high-level control plane while providing a seamless transition ("escape hatch") to the native web
-interfaces of individual remotes for granular configuration. This architecture ensures a loosely
-coupled system where the central manager does not become a bottleneck or a single point of failure
-for the operation of the underlying remotes.
+operations, apply system updates, and perform live migrations across the infrastructure. By
+combining information from all connected remotes, it enables tasks that no single remote can handle
+on its own, such as searching across remotes, migrating guests between them, and bulk operations on
+many guests. Detailed configuration, such as guest hardware or storage, network, and cluster setup,
+intentionally stays in each remote's web interface, which Proxmox Datacenter Manager links to
+directly. This architecture ensures a loosely coupled system where the central manager does not
+become a bottleneck or a single point of failure for the operation of the underlying remotes.
 
 .. image:: images/screenshots/global-overview-dashboard.png
   :target: _images/global-overview-dashboard.png
