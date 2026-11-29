@@ -1,3 +1,177 @@
+proxmox-datacenter-manager (1.1.13) trixie; urgency=medium
+
+  * Proxmox VE remotes: add rebooting guests, and resetting, pausing and
+    hibernating virtual machines. Stopping a guest can first abort its active
+    shutdown tasks, so that a guest stuck in a shutdown can be stopped. This
+    needs Proxmox VE 8.2 or newer and is not possible for guests managed by HA.
+
+  * remote nodes: add rebooting and shutting down the nodes of Proxmox VE and
+    Proxmox Backup Server remotes, for example to boot a new kernel after an
+    upgrade. This needs the Sys.PowerManagement privilege. The remote runs the
+    command after answering, so there is no task to follow.
+
+  * Proxmox VE remotes: edit the basic settings, tags and notes of guests, like
+    CPU, memory, name, start at boot, start and shutdown order and protection,
+    and the notes of nodes. Changes that a running guest cannot apply stay
+    pending until it is restarted, and a configuration digest can guard against
+    concurrent edits. Editing tags needs Resource.Modify on the remote, and
+    editing the start and shutdown order of a virtual machine needs
+    System.Modify on the remote.
+
+  * Proxmox VE remotes: start, shut down or hibernate many guests in one task,
+    or migrate them to another node of the same remote. This requires
+    pve-manager 9.0.13 or newer, or 9.1.2 to set the number of parallel jobs.
+    Bulk shutdown stops guests that exceed the timeout by default, as in
+    Proxmox VE. Turn off Force Stop to leave them running.
+
+  * remotes:
+    - add a status overview of all remotes: whether they can be reached, when
+      data was last collected, the last error and the product version of each
+      node. It does not contact the remotes.
+    - detect remotes that manage the same cluster, for example a cluster added
+      a second time under another address, which showed all of its guests
+      twice. The status overview names them, and adding such a cluster again is
+      refused. This requires Proxmox VE 9.3 or newer on the remotes.
+    - a remote can be disabled, for example during maintenance, with 'remote
+      update <id> --disable true' in both command-line tools. It keeps its
+      configuration, can still be edited and have its certificates checked, and
+      is left out of queries, metrics, the dashboard, views, search, tasks,
+      updates, subscriptions and Ceph until it is enabled again.
+
+  * resources: the status and the resources of all remotes no longer wait for a
+    remote that does not answer. A request waits at most five seconds for each
+    remote, then gets its last known resources, or its error once a refresh
+    failed. Concurrent requests share one refresh of each remote instead of
+    piling up on it. Before, one node that accepted connections but did not
+    answer held up the dashboard for at least a minute.
+
+  * views:
+    - the map of a view also shows the nodes that hold the view's resources, so
+      a view that only selects guests shows where they run again.
+    - add a comment to describe what a view is for. Changing it needs the
+      privilege for the layout of the view, not the one for its filters.
+
+  * resources and search:
+    - new search categories 'node', 'tag', 'pool', 'lock' for the config lock
+      and 'ha' for the HA state. Before, a term like 'tag:prod' found nothing.
+    - search category names, including 'view', and the value of 'remote-type'
+      ignore case, so that for example 'Status:running' or 'remote-type:PVE'
+      works. View IDs still have to match exactly.
+    - guests include their config lock and HA state. Resources cached by an
+      older version lack them until the next refresh.
+
+  * Proxmox Backup Server remotes: datastores include their health, like the
+    mount status of removable datastores, an error if a datastore cannot be
+    opened, the estimated time until it is full and the last garbage
+    collection. Their status can also be 'not-mounted' or 'error', and a remote
+    with a datastore in error gets a warning. A removable datastore that is not
+    mounted gives no warning.
+
+  * Ceph:
+    - set and clear global OSD flags like noout, and mark OSDs in or out, for
+      example during node maintenance. This needs System.Modify on every
+      remote that uses the Ceph cluster. OSDs can be marked in or out while
+      their node is down, as long as one member node is online.
+    - muted health checks are reported as muted and no longer count as problems
+      in the cluster list.
+    - the cluster list can be limited to a view.
+
+  * remote updates:
+    - reading the update summary only needs Resource.Audit, so that auditors
+      can see pending updates. Refreshing it and listing the packages of a node
+      still need Resource.Modify.
+    - the summary can be limited to a view.
+    - the updates of a Proxmox VE node are refreshed once an update of its
+      package index finished, for example the daily one, instead of only every
+      six hours. On Proxmox Backup Server remotes, this only applies to updates
+      started through the Datacenter Manager.
+    - a new remote with the ID of a removed one no longer shows the nodes of
+      the removed one.
+
+  * remote tasks:
+    - migrations started directly on a Proxmox VE remote are seen within about
+      20 seconds instead of after up to ten minutes. Very short migrations can
+      still be missed. A new endpoint lists the running migrations with their
+      target, if the user may see it.
+    - the task list can be filtered by node and by guest, the latter including
+      the tasks of the guest on any node. The guest filter needs a remote, as
+      guest IDs are only unique within a remote.
+    - users with Resource.Audit on a single guest can follow and list the
+      power, migration, configuration and snapshot tasks of that guest. Before,
+      following such a task failed with a permission error. Other tasks, like
+      backups, still need the privilege on the remote.
+    - the task statistics of the dashboard no longer slow down with a longer
+      kept task history.
+    - stopping or shutting down a virtual machine on a Proxmox VE remote
+      returns its task even if it could not be recorded for tracking, as
+      Proxmox VE already accepted the request.
+
+  * node options: new options, which can be set in the web interface, through
+    the API or with 'proxmox-datacenter-manager-admin node update':
+    - 'metric-collection-interval', from 60 to 900 seconds, default 600. A
+      change takes effect after the next collection, without a restart.
+    - 'remote-task-max-days', the days of remote task history to keep, from 2
+      to 365, default 7. Lowering it removes the older history for good,
+      raising it needs more disk space.
+    - 'task-log-max-days', how long to keep the task logs of the Datacenter
+      Manager itself. If set, the daily rotation removes the archive files
+      whose tasks are all older. If not set, a fixed number of archive files is
+      kept as before.
+
+  * top entities: new lists for the memory usage of guests and for the usage of
+    storages and datastores, with a shared storage listed once. Entries with
+    the same value no longer swap places between refreshes.
+
+  * SDN: when a change is applied to several remotes, each remote is unlocked
+    as soon as its own apply succeeded, instead of after the slowest one.
+
+  * metric collection: triggering a collection for all remotes only collects
+    the remotes the user may trigger it for.
+
+  * pdm-client:
+    - new 'task list' for the tasks of all remotes, with the filters of the web
+      interface: remote, view, node, guest, time range, status, type, user and
+      running tasks only. New 'task status', 'task log' and 'task stop' take
+      the UPID as listed. 'task log --follow' fails if the task failed. The
+      task lists of single remotes use the same table, and their JSON output is
+      unchanged.
+    - new 'remote status', 'updates summary' with '--view', and 'updates
+      refresh'.
+    - 'resources' can filter by type, view and search terms.
+    - new 'reboot' for 'pve qemu' and 'pve lxc', and 'reset', 'suspend' (with
+      '--todisk' to hibernate) and 'resume' for 'pve qemu'. 'pve qemu stop' and
+      'pve lxc stop' accept '--overrule-shutdown'.
+    - new 'pve qemu set' and 'pve lxc set' for guest settings, and 'pve node
+      config' and 'pve node set' for the notes of nodes.
+    - new 'pve bulk start', 'shutdown', 'hibernate' and 'migrate' commands for
+      guests chosen by ID or by tag. Choosing by tag lists the matching guests
+      and asks for confirmation on a terminal.
+    - new 'pve node reboot', 'pve node shutdown', 'pbs node reboot' and 'pbs
+      node shutdown', which ask for confirmation on a terminal.
+    - 'task log --follow', 'updates refresh' and 'subscriptions apply-pending'
+      renew the login ticket while they wait.
+
+  * pdm-client: 'subscriptions apply-pending' prints the UPID and the task
+    result like the other commands that wait for a task, and honors
+    '--output-format'. A task with warnings no longer counts as failed. Scripts
+    that parse its output need to be adapted.
+
+  * proxmox-datacenter-manager-admin: new 'task list', 'task log' and 'task
+    stop' for the local tasks, and 'node show' and 'node update' for the node
+    options. 'remote update' can remove optional properties like the web URL
+    with '--delete'.
+
+  * docs: new chapters on the node options and the search syntax, and
+    corrections to the web interface, access control and subscription registry
+    chapters. The guest guide covers opening consoles from guest menus and
+    filtering and selecting guests in the bulk action window, including for a
+    view. Nothing is preselected; shutdown, hibernation and migration ask for
+    confirmation. The views chapter describes the widget options panel, the
+    single add-menu entry per widget type and the new line, area and bar graphs
+    for leaderboards.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sun, 29 Nov 2026 22:19:28 +0100
+
 proxmox-datacenter-manager (1.1.12) trixie; urgency=medium
 
   * access control: add an endpoint for changing a password, which asks for the
