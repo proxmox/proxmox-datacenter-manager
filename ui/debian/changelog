@@ -1,3 +1,186 @@
+proxmox-datacenter-manager-ui (1.1.8) trixie; urgency=medium
+
+  * guests: the guest list and the resource tree of a remote offer the same
+    actions for each guest:
+    - the power action that fits the status, Migrate, and a "More Actions" menu
+      with the other actions. A right click on a guest opens all its actions.
+      The guest list can also open the panel of a guest. In the guest list, the
+      actions follow the status column, so that they stay visible in narrow
+      windows.
+    - new actions: reboot, and for virtual machines pause, hibernate and reset.
+      The confirmation of Stop can abort active shutdown tasks first, which
+      needs Proxmox VE 8.2 or newer and is not offered for guests managed by
+      HA.
+    - actions are only enabled in the states that Proxmox VE accepts and with
+      the needed privileges, and their tooltip says why an action is disabled.
+      For example, Shutdown is only offered for running guests, as Proxmox VE
+      refuses to shut down a paused virtual machine.
+
+  * guest panels:
+    - the header has power and migrate buttons, and shows the tags of the
+      guest, which can be edited there.
+    - new Notes tab, and the notes of guests and nodes can be edited.
+    - the Config tab can change CPU, memory and options like the name, start at
+      boot, start and shutdown order and protection. Other settings stay
+      read-only, and changes made elsewhere in the meantime are not
+      overwritten. Editing tags, or the start and shutdown order of a virtual
+      machine, needs a privilege on the remote, not only on the guest.
+    - the consoles are merged into one Console tab like in Proxmox VE, which
+      switches between noVNC and xterm.js for virtual machines and remembers
+      the choice. Without Sys.Console, it says so instead of failing to
+      connect.
+    - new Tasks tab for guests and nodes.
+    - snapshot changes are disabled without the privilege and for templates.
+    - the title names the guest as "name (VMID)" and stays readable in narrow
+      panels.
+    - the memory and swap of containers show in the right unit. Before, 64 MiB
+      showed as 64 B. Their network devices show fewer columns by default.
+
+  * bulk actions:
+    - start, shut down or hibernate guests, or migrate them to another node of
+      the same remote. Open Bulk Actions from the guest list, a remote, one of
+      its nodes or a view to act on guests in that scope.
+    - no guests are preselected. Filter the list in the window, for example by
+      name, status, pool or tags, then check the guests to act on. Shutdown,
+      hibernation and migration ask for confirmation.
+    - Force Stop is checked by default, as in Proxmox VE. Clear it to leave
+      guests running if they do not shut down before the timeout.
+    - each remote runs one task. Bulk actions require pve-manager 9.0.13 or
+      newer, or 9.1.2 to set the number of parallel jobs.
+
+  * guest menus: open a console in its own window from More Actions or with a
+    right click. Virtual machines offer noVNC and xterm.js; containers offer
+    xterm.js.
+
+  * guest list:
+    - the filter uses the categories of the resource search, like 'pool:',
+      'lock:' or 'ha:'. The resource tree of a remote filters the same way, for
+      example with 'status:running node:pve1'.
+    - with a filter, the tree view only shows and counts the remotes with
+      matching guests.
+    - new hidden columns for the HA state, the pool and the disk usage.
+    - a badge shows the config lock of a guest, for example during a backup,
+      and tags show as the first tag and the number of the others, also in the
+      resource trees.
+    - stopped guests show no CPU and memory usage, and the usage columns are no
+      longer truncated.
+    - the sort order and the column widths are kept while the filter matches
+      nothing, and only users who may add a remote are asked to add one.
+
+  * remote nodes: the panels of Proxmox VE nodes and Proxmox Backup Server
+    remotes have Reboot and Shutdown buttons. They are disabled for a node that
+    its remote reports offline, and a shutdown warns that the Datacenter
+    Manager cannot start the node again.
+
+  * remotes:
+    - the list of remotes shows the connection status and the product version
+      of each remote. The status is "OK", "Degraded", "Failed", "Unknown" or
+      "Disabled", and the Details button tells why. Versions are marked if the
+      nodes of a cluster run different versions. The list reloads every 30
+      seconds.
+    - remotes that manage the same cluster are marked. This requires Proxmox VE
+      9.3 or newer on the remotes.
+    - actions the user lacks the privilege for are disabled, load errors show
+      in the list instead of in a dialog, and an empty list says that no
+      remotes are available.
+    - the edit dialog can disable a remote. Disabled remotes stay in the
+      navigation, marked as disabled.
+
+  * remote updates: users who may only audit remotes see the Updates tab.
+    Actions they cannot use say which privilege they need, also in the Updates
+    tab of nodes. The tooltip of a collapsed remote tells how many of its nodes
+    have pending updates or could not be checked.
+
+  * remote tasks: for users who may not refresh the task cache of a remote, the
+    refresh button reloads the cached list instead of failing with a permission
+    error. Task lists of remotes, nodes and guests hide columns that are the
+    same in every row, to give the description more room.
+
+  * dashboard:
+    - new widgets for pending updates and for the health of Ceph clusters, and
+      new leaderboards for the memory usage of guests and the usage of storages
+      and datastores. In a view, they only cover the nodes of the view. The
+      updates widget is part of the default dashboard.
+    - the add menu lists each widget type once. Use the options panel to set a
+      title or choose what the widget shows, with a preview before saving.
+    - leaderboards can show usage as a line, area or bar graph instead of the
+      default heatmap.
+    - the datastore widget also counts datastores with an error or not mounted.
+    - after saving a layout, the view uses it also if reading it back fails.
+    - top entities only link to the web interface of a remote if that link is
+      available, and the task list opened from the task summary disables the
+      details of tasks the user cannot open.
+
+  * map widget:
+    - the world map is drawn while the locations of the remotes are still
+      loading.
+    - the routes of running migrations come from the server, so they also show
+      for users who see the remotes through a view, and migrations started
+      directly on a remote show up much sooner. Opening the task of a migration
+      requires the privilege to read it.
+
+  * views: show and edit a comment that says what a view is for. Users who may
+    change a view but not its filters can edit the comment.
+
+  * main menu: views show their own icon again instead of the one of the
+    dashboard.
+
+  * configuration: new Options tab for the HTTP proxy, the metric collection
+    interval and the retention of the task history. An emptied field restores
+    the default.
+
+  * Ceph:
+    - manage the global OSD flags in the Flags tab, and mark OSDs in or out in
+      the OSDs tab. Unlike in Proxmox VE, the flags dialog only sends the flags
+      that were changed, and marking an OSD out asks for confirmation. Both
+      need System.Modify on every remote that uses the Ceph cluster.
+    - muted health checks show as muted, also in the Ceph widget of the
+      dashboard.
+    - the dashboard of a cluster always shows the four client I/O rates.
+      Before, a rate that was zero disappeared.
+    - the selected cluster is part of the URL, so reloading or bookmarking the
+      page keeps it open. The cluster list and its details fit the window
+      better, with the available space hidden by default.
+
+  * Proxmox Backup Server:
+    - datastores show their status in their icons, in the tree of the remote,
+      the search results and the resource trees: available, error, maintenance
+      mode or not mounted.
+    - the overview of a datastore shows its usage, the estimated time until it
+      is full, errors, the mount status and the last garbage collection.
+    - the tree of a remote no longer shows "Querying Remote..." forever without
+      datastores or after a failed load.
+    - "Open Shell" is disabled without Sys.Console.
+
+  * remote panels:
+    - direct links, search results and page reloads into a guest, node, storage
+      or datastore open its panel again, instead of the overview of the remote.
+    - the certificate check below a load error is only offered to users who may
+      use it, and also when only the datastore status of a Proxmox Backup
+      Server failed to load.
+    - the resource tree of a Proxmox VE remote no longer redraws all its rows
+      on every refresh, and only says that the remote is being queried during
+      the first load.
+    - wide windows give the extra room to the details of the selected resource,
+      and tabs that do not fit can be scrolled.
+
+  * SDN: the status of zones and fabrics is translated and shows next to the
+    zone names, and errors of unreachable remotes show above the zones.
+
+  * access control: the user list is read-only for users who may not change
+    users.
+
+  * administration: Package Versions is offered under Updates for users who
+    cannot see the node status.
+
+  * graphs: leave out time labels that would overlap, instead of letting them
+    run into each other.
+
+  * dialogs: in WebKit based browsers, resizing a dialog no longer selects its
+    text.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sun, 29 Nov 2026 22:19:28 +0100
+
 proxmox-datacenter-manager-ui (1.1.7) trixie; urgency=medium
 
   * add "Change Password" to the user menu, which asks for the current
