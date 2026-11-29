@@ -66,6 +66,208 @@ feedback.
 Release History
 ---------------
 
+.. _proxmox_datacenter_manager_1.2:
+
+Proxmox Datacenter Manager 1.2
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Released TBD**
+
+-  Based on Debian Trixie (13.8)
+-  Latest 7.0 Kernel as stable default
+-  Kernel 7.3 as option
+-  ZFS 2.4
+
+.. _features_highlights_1.2:
+
+Features (Highlights)
+^^^^^^^^^^^^^^^^^^^^^
+
+-  Console access to remote guests.
+
+      Administrators can open a virtual machine's graphical console (**noVNC**) or serial console
+      (**xterm.js**) from the **Console** tab, while containers open directly in **xterm.js**. To
+      keep a console visible while working elsewhere, it can also open in a separate window from
+      **More Actions** or a guest's right-click menu.
+
+      Console access requires ``Sys.Console`` on the guest and Proxmox VE 9.1 or newer on its node.
+      Templates have no console.
+
+-  Bulk guest actions and basic guest configuration.
+
+      **Bulk Actions** in the guest list, a remote, a node, or a view lets administrators filter
+      and select guests to start or shut down, running virtual machines to hibernate, or guests to
+      move to another node of the same remote, with nothing selected in advance.
+
+      For individual guests, **Config** allows changing common settings such as name, CPU, memory,
+      startup settings, and protection, while showing pending changes that can be reverted until the
+      guest restarts.
+
+-  Update history, pending changelogs, and API access logs.
+
+      **Update History** shows which packages changed and the terminal output of each APT run on the
+      host and on Proxmox VE and Proxmox Backup Server nodes that provide it. Pending changes can
+      also be reviewed grouped by source package before an upgrade.
+
+      On the Proxmox Datacenter Manager host, **Access Log** lets administrators filter or follow
+      API requests and count failures by client or user without opening a shell.
+
+-  New dashboard widgets, widget options, and running migrations on the map.
+
+      The default dashboard now includes **Remote Updates**, a new **Ceph Clusters** widget shows
+      cluster health, and leaderboards can also rank guests by memory use and storages or datastores
+      by usage. **Widget Options** lets administrators preview a title or graph before saving it.
+
+      The map can display a running migration between two remotes when both locations are known and
+      visible.
+
+-  Ceph maintenance actions and Proxmox Backup Server datastore health.
+
+      Administrators can set or clear global OSD flags such as ``noout`` and mark OSDs in or out,
+      even if an OSD's own node is down through another online member. These actions require
+      ``System.Modify`` on every Proxmox VE remote sharing the Ceph cluster.
+
+      Proxmox Backup Server datastore overviews show mount status, errors, estimated time until
+      full, and the last garbage collection.
+
+-  Remote status overview, maintenance disabling, and duplicate cluster detection.
+
+      The remotes list shows the last known connection status, while **Details** displays the last
+      error, last successful metric collection, and each node's version. Remotes can be disabled
+      during maintenance to pause polling without losing their configuration.
+
+      With Proxmox VE 9.3 or newer, the list identifies remotes with the same cluster ID, and once
+      that ID is known the add-remote wizard refuses to add the cluster again under another address.
+
+.. _changelog_overview_1.2:
+
+Changelog Overview
+^^^^^^^^^^^^^^^^^^
+
+.. _enhancements_in_the_web_interface_gui_1.2:
+
+Enhancements in the Web Interface (GUI)
+'''''''''''''''''''''''''''''''''''''''
+
+- Show the same power and console menus in the guest list and a remote's resource tree.
+- Allow editing guest tags and notes, editing Proxmox VE node notes, and viewing tasks per guest or
+  node.
+- Show guest locks, node HA maintenance status, and container memory and swap in the correct units.
+- Allow switching leaderboard charts from a heatmap to a line, area, or bar graph, and allow adding
+  a comment to a view.
+- Show warnings and running migrations on the map, and allow turning off night shading. A short
+  migration or one whose destination cannot be identified may not appear.
+- Show installed packages and kernels in **Package Versions** and allow opening a shell on the
+  remote node.
+- Add priority and systemd unit filters to the host's **System Log** and mark host reboots.
+- Add settings for the APT proxy, metrics interval, and task retention under **Configuration >
+  Options** (see :ref:`node_options`). Reducing remote task retention permanently removes the older
+  history.
+- Add **Change Password** to the user menu for ``pam`` and ``pdm`` accounts.
+- Hide or disable actions without the required privileges and clear cached data on logout.
+- Improve dark-mode contrast, navigation in narrow windows, and Firefox submenu scrolling.
+- Add Bengali, Greek, Irish, Lao, and Mongolian to the language selector.
+
+.. _resource_management_1.2:
+
+Resource Management
+'''''''''''''''''''
+
+- Allow rebooting guests and resetting, pausing, or hibernating virtual machines. Hibernation is not
+  available for HA-managed guests.
+- Allow stopping a guest stuck in shutdown by aborting its shutdown task first. This option requires
+  Proxmox VE 8.2 or newer and is not available for HA-managed guests.
+- Support bulk guest actions on ``pve-manager`` 9.0.13 or newer, and setting the parallel job limit
+  on 9.1.2 or newer. Bulk shutdown enables **Force Stop** by default so guests missing the timeout
+  are stopped forcibly; HA-managed guests follow their own shutdown rules.
+- Require ``Resource.Modify`` on the guest to edit guest settings, plus ``Resource.Modify`` on the
+  remote for tags and ``System.Modify`` on the remote for VM start/shutdown order.
+- Support searching by ``node:``, ``tag:``, ``pool:``, ``lock:``, or ``ha:``. Category names ignore
+  case while view IDs remain case-sensitive; view filters accept nested pools and tags with ``+``.
+- Allow users with ``Resource.Audit`` on a guest to list and follow its power, migration,
+  configuration, and snapshot tasks across nodes of its remote via the API and client CLI.
+- Allow limiting Ceph clusters and remote update summaries to a view. Muted Ceph checks no longer
+  count as active problems in the cluster list.
+- Show datastore status in trees and searches, and flag snapshot verifications over 30 days old. An
+  unmounted removable datastore is not treated as a remote warning.
+
+.. _remotes_management_1.2:
+
+Remotes Management
+''''''''''''''''''
+
+- Allow rebooting or shutting down a remote node with ``Sys.PowerManagement`` on the Proxmox VE
+  node or the Proxmox Backup Server remote. Proxmox Datacenter Manager cannot start the node again.
+- Return the last known resources or a collection error when a remote is slow, rather than waiting
+  for the connection to time out.
+- List guests and tasks from reachable Proxmox VE nodes even when another cluster node is offline.
+- Allow retrying failed checks in the add-remote wizard, and check existing Proxmox Backup Server
+  tokens during scans.
+- Apply replacement API tokens immediately, and avoid resending actions such as migrations after a
+  timeout.
+- Refresh update status per node. Observed package index updates trigger a fresh check on Proxmox
+  VE; on Proxmox Backup Server this applies to updates started through Proxmox Datacenter Manager.
+- Report failed Proxmox Backup Server subscription checks and avoid counting a remote twice.
+- Remove cached data and ACL entries when removing a remote so a reused ID does not inherit them.
+
+.. _backend_improvements_1.2:
+
+Backend Improvements
+''''''''''''''''''''
+
+- Add **Access Log** request and statistics endpoints on the Proxmox Datacenter Manager host,
+  requiring ``System.Audit`` on ``/system/log``.
+- Support management bonds and VLAN tags in prepared installer answers, report when the installer is
+  too old for an answer, and check network and disk settings before installation.
+- Allow users from non-PAM realms to open the host shell with ``Sys.Console`` on ``/system`` and
+  valid PAM login credentials on the host.
+- Reject empty LDAP and Active Directory passwords, and restrict access to authentication and API
+  logs.
+- Validate network interface comments and preserve recorded metrics across restarts.
+- Recover damaged remote task archives and avoid losing long-running tasks from history.
+- Roll back pending SDN changes on a remote if applying them fails, and report the failed task.
+
+.. _command_line_interface_enhancements_1.2:
+
+Command Line Interface Enhancements
+'''''''''''''''''''''''''''''''''''
+
+- Add cross-remote ``task list``, plus ``task status``, ``task log`` (with ``--follow`` to wait for
+  the result), and ``task stop`` to ``proxmox-datacenter-manager-client``.
+- Add ``remote status``, ``updates summary --view <view>``, ``updates refresh``, and ``resources``
+  filtering by type, view, or search term to ``proxmox-datacenter-manager-client``.
+- Add ``pve bulk`` for guests by ID or tag, ``pve qemu set`` and ``pve lxc set`` for guest settings,
+  and ``reboot`` and ``shutdown`` for ``pve node`` and ``pbs node``.
+- Support IPv6 hosts and certificate verification by fingerprint in
+  ``proxmox-datacenter-manager-client``, and print prompts to standard error to keep JSON output
+  clean.
+- Add host ``task list``, ``task log``, and ``task stop``, ``node show`` and ``node update``, and
+  ``cert info`` and ``cert update`` commands to ``proxmox-datacenter-manager-admin``.
+
+.. _known_issues_breaking_changes_1.2:
+
+Known Issues & Breaking Changes
+'''''''''''''''''''''''''''''''
+
+- Update scripts that parse ``subscriptions apply-pending``. When it starts a task, text output
+  includes its ID and result; with JSON output the ID goes to standard error. Warnings count as
+  success.
+- Use ``user passwd`` with a server running version 1.1.12 or newer. Only user administrators can
+  still set passwords through a user update. The ``root@pam`` account cannot be deleted.
+- API tokens can no longer change passwords or two-factor entries. Regenerating another user's token
+  secret requires ``Access.Modify`` on both ``/access/users`` and ``/access/acl``.
+- Reading another user's account, tokens, or two-factor entries requires ``Access.Audit`` on
+  ``/access/users``. Syncing an LDAP or Active Directory realm requires ``Access.Modify`` there.
+- Changing view filters requires ``Resource.Modify`` on ``/view``, not just on the individual view.
+- Listing a remote or seeing its subscription key requires ``Resource.Audit`` on the remote itself.
+  A view can limit the Ceph cluster list but does not grant access to a cluster.
+- Reading the ACME terms of service requires ``System.Modify`` on ``/system/certificates``.
+- Use the actual node name for remote updates and shells, not an alias such as ``localhost`` on
+  Proxmox VE. New ACL entries must use paths checked by the API.
+- Remote API timeouts now return HTTP 504. A connection failure or rejected remote credentials
+  return HTTP 502.
+- Use the Proxmox VE remote endpoints for node SDN status. The duplicate host endpoints are gone.
+
 .. _proxmox_datacenter_manager_1.1:
 
 Proxmox Datacenter Manager 1.1
