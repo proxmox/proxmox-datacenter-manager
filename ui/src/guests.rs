@@ -640,9 +640,6 @@ impl LoadableComponent for GuestPanelComp {
             return column.into();
         }
 
-        // the table stays in place while it shows nothing, so that it keeps its sort order and
-        // column layout
-        let display = (visible == 0).then_some("none");
         let on_row_menu = {
             let link = ctx.link().clone();
             let store = self.store.clone();
@@ -664,22 +661,20 @@ impl LoadableComponent for GuestPanelComp {
                 .hover(true)
                 .on_row_context_click(on_row_menu)
                 .class(FlexFit)
-                .style("display", display)
                 .into(),
             ViewMode::Tree => DataTable::new(self.tree_columns.clone(), self.tree_store.clone())
                 .selection(self.selection.clone())
                 .hover(true)
                 .on_row_context_click(on_row_menu)
                 .class(FlexFit)
-                .style("display", display)
                 .into(),
         };
         column.add_child(table);
 
-        if visible == 0 {
+        let state = (visible == 0).then(|| {
             // DataTable has no placeholder in this toolkit version, so render an
             // explicit, centered empty state that tells the three cases apart.
-            let state = if self.remote_count == 0 {
+            if self.remote_count == 0 {
                 // only the remotes the user may see count, so a user who may not add remotes
                 // could not act on a hint to add one
                 let hint = if self
@@ -707,9 +702,12 @@ impl LoadableComponent for GuestPanelComp {
                     tr!("No matching guests"),
                     tr!("No guest matches the current filter."),
                 )
-            };
-            column.add_child(state);
-        }
+            }
+        });
+        // The table stays in place while it shows nothing, so that it keeps its columns, sort order
+        // and widths. yew matches children without a key from the end, so an explanation added
+        // only when shown would take the place of the table, which would then be created anew.
+        column.add_optional_child(state);
         column.into()
     }
 
