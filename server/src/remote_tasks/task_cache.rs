@@ -18,7 +18,7 @@ use zstd::Encoder;
 
 use proxmox_sys::fs::CreateOptions;
 
-use pdm_api_types::{RemoteUpid, remotes::RemoteType};
+use pdm_api_types::RemoteUpid;
 
 /// Filename for the file containing running tasks.
 const ACTIVE_FILENAME: &str = "active";
@@ -513,12 +513,7 @@ impl<'a> WritableTaskCache<'a> {
                 }
             };
 
-            let node = match task.upid.remote_type() {
-                RemoteType::Pve => native_upid.node(),
-                // The node success map uses 'localhost' as a node name for PBS remotes,
-                // not the one from the UPID.
-                RemoteType::Pbs => "localhost",
-            };
+            let node = super::inventory_node(&native_upid);
             let remote = task.upid.remote();
 
             if node_success_map.node_successful(remote, node) {
@@ -543,12 +538,7 @@ impl<'a> WritableTaskCache<'a> {
                 }
             };
 
-            let node = match task.upid.remote_type() {
-                RemoteType::Pve => native_upid.node(),
-                // The node success map uses 'localhost' as a node name for PBS remotes,
-                // not the one from the UPID.
-                RemoteType::Pbs => "localhost",
-            };
+            let node = super::inventory_node(&native_upid);
             let remote = task.upid.remote();
 
             if node_success_map.node_successful(remote, node) {

@@ -48,6 +48,14 @@ impl TaskScope {
     }
 }
 
+/// PBS task IDs carry the hostname, but the node in the inventory is named `localhost`.
+fn inventory_node(upid: &NativeUpid) -> &str {
+    match upid {
+        NativeUpid::PveUpid(upid) => &upid.node,
+        NativeUpid::PbsUpid(_) => "localhost",
+    }
+}
+
 /// Get visible tasks for all remotes.
 pub async fn get_tasks(
     filters: TaskFilters,
@@ -143,7 +151,7 @@ async fn select_tasks<T: Send + 'static>(
                     })
                     .ok()?;
                 let visible = match &view {
-                    Some(view) => view.is_node_included(task.upid.remote(), upid.node()),
+                    Some(view) => view.is_node_included(task.upid.remote(), inventory_node(&upid)),
                     None => check_privs(&task.upid),
                 };
                 if !visible || !scope.includes(&upid) || !matches_filters(&filters, &task, &upid) {
@@ -312,6 +320,9 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
+
+        assert_eq!(super::inventory_node(&node_task), "node2");
+        assert_eq!(super::inventory_node(&pbs_task), "localhost");
 
         let scope = |node: Option<&str>, vmid| TaskScope {
             node: node.map(String::from),
