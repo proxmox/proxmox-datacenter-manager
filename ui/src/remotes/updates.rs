@@ -1161,6 +1161,7 @@ mod tests {
                 kernel: None,
                 number_of_updates: 0,
                 last_refresh: 100,
+                versions_last_refresh: None,
                 status: NodeUpdateStatus::Success,
                 status_message: None,
                 versions: vec![PackageVersion {

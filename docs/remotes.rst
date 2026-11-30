@@ -50,9 +50,7 @@ Remote Status
 -------------
 
 The list of remotes under "Remotes > Configuration" shows the connection status and the version of
-each remote next to its configuration. It is based on the data that Proxmox Datacenter Manager
-collects in the background, so the remotes are not contacted to show the list. The list refreshes
-every 30 seconds.
+each remote next to its configuration. The list refreshes every 30 seconds.
 
 * **Connection**: Whether Proxmox Datacenter Manager can collect metrics from the remote and reach
   its configured endpoints. This differs from the status on the dashboard, which reflects problems
@@ -78,22 +76,20 @@ every 30 seconds.
   Proxmox VE 9.3 and newer can report an ID of their cluster, which Proxmox Datacenter Manager
   collects to detect remotes that manage the same cluster. If it has collected the same cluster ID
   from another remote, the "Add Remote" wizard refuses the duplicate.
-* **Version**: The installed version of Proxmox VE or Proxmox Backup Server, as found by the last
-  update check. Update checks run every six hours and when using "Refresh all" under "Remotes >
-  Updates". Proxmox Datacenter Manager also refreshes a node after observing a finished package
-  index update task, such as one started by Proxmox VE's "Refresh" button or daily ``pveupdate``
-  job. For Proxmox VE, this is best effort: only recent tasks are listed, and tasks of other users
-  appear only if the remote's API token has ``Sys.Audit`` on ``/``. For Proxmox Backup Server, it
-  applies to tasks tracked by Proxmox Datacenter Manager, including updates started from it. If the
-  nodes of a cluster run different versions, the highest one is shown with an information icon that
-  opens the details dialog with each node's version.
+* **Version**: The installed version of Proxmox VE or Proxmox Backup Server. Opening the panel or
+  pressing Reload checks the versions of nodes in the update summary, unless they were checked in
+  the last minute. This updates the versions under "Remotes > Updates" too, without checking for
+  available updates or changing the time of the last update check. The automatic 30-second reload
+  reads the cached values. If a node does not answer in time, its cached version stays in the list.
+  If the nodes of a cluster run different versions, the highest one is shown with an information
+  icon that opens the details dialog with each node's version.
 
 The column **Last Collection**, the time since metrics were last collected successfully, can be
 shown through the "Columns" entry in the menu of any column header.
 
-On the command line, ``proxmox-datacenter-manager-client remote status`` shows the same
-information for enabled remotes; disabled remotes are omitted from its output, while
-``remote list`` marks them with ``disabled: true``.
+On the command line, ``proxmox-datacenter-manager-client remote status`` shows the cached
+information for enabled remotes. It omits disabled remotes, while ``remote list`` marks them with
+``disabled: true``.
 
 Proxmox VE Remote
 -----------------

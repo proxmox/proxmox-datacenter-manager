@@ -1,8 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use anyhow::{Error, bail};
+use futures::{StreamExt, stream};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, Semaphore};
+use tokio::time::{Instant, timeout_at};
 
 use proxmox_apt_api_types::{APTRepositoriesResult, APTStandardRepoSummary, APTUpdateInfo};
 use proxmox_apt_history::{HistoryEntry, HistoryListOptions, TermLogFormat, TransactionChangelog};
@@ -20,7 +24,9 @@ use pdm_api_types::remotes::{Remote, RemoteType};
 use pve_api_types::GetAptTermLogFormat;
 
 use crate::namespaced_cache::CacheError;
-use crate::parallel_fetcher::ParallelFetcher;
+use crate::parallel_fetcher::{
+    DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_CONNECTIONS_PER_REMOTE, ParallelFetcher,
+};
 use crate::{api_cache, connection, context, remote_error};
 
 const OLD_CACHEFILE: &str = concat!(pdm_buildcfg::PDM_CACHE_DIR_M!(), "/remote-updates.json");
@@ -50,6 +56,7 @@ impl From<&NodeUpdateInfo> for NodeUpdateSummary {
             kernel: None,
             number_of_updates: value.updates.len() as u32,
             last_refresh: value.last_refresh,
+            versions_last_refresh: None,
             status: NodeUpdateStatus::Success,
             status_message: None,
             versions: value.versions.clone(),
@@ -64,6 +71,7 @@ fn node_error_summary(err: &Error) -> NodeUpdateSummary {
         kernel: None,
         number_of_updates: 0,
         last_refresh: 0,
+        versions_last_refresh: None,
         status: NodeUpdateStatus::Error,
         status_message: Some(remote_error::describe_error(err)),
         versions: Vec::new(),
@@ -415,16 +423,23 @@ fn keep_stored_entry(stored: i64, incoming: i64, now: i64) -> bool {
 fn merge_node_summary(
     nodes: &mut NodeUpdateSummaryWrapper,
     node: String,
-    summary: NodeUpdateSummary,
+    mut summary: NodeUpdateSummary,
     fetched: i64,
     now: i64,
 ) {
-    let keep = nodes
-        .get(&node)
-        .is_some_and(|stored| keep_stored_entry(stored.last_refresh, fetched, now));
-    if !keep {
-        nodes.insert(node, summary);
+    if let Some(stored) = nodes.get(&node) {
+        if keep_stored_entry(stored.last_refresh, fetched, now) {
+            return;
+        }
+        if stored
+            .versions_last_refresh
+            .is_some_and(|version_time| keep_stored_entry(version_time, fetched, now))
+        {
+            summary.versions.clone_from(&stored.versions);
+            summary.versions_last_refresh = stored.versions_last_refresh;
+        }
     }
+    nodes.insert(node, summary);
 }
 
 async fn update_cached_summary_for_node(
@@ -790,7 +805,7 @@ async fn fetch_available_updates(
 
             let package_versions =
                 map_pve_package_versions(node.clone(), client.get_package_versions(&node).await?);
-            let versions = product_version(&package_versions, "pve-manager");
+            let versions = product_version(&package_versions, remote.ty.product_package());
 
             let repos = client.get_apt_repositories(&node).await?;
             let subscription_info = client.get_subscription(&node).await?;
@@ -814,7 +829,7 @@ async fn fetch_available_updates(
 
             let package_versions =
                 map_pbs_package_versions(node.clone(), client.get_package_versions().await?);
-            let versions = product_version(&package_versions, "proxmox-backup-server");
+            let versions = product_version(&package_versions, remote.ty.product_package());
 
             let repos = client.get_apt_repositories().await?;
             let subscription_info = client.get_subscription().await?;
@@ -848,6 +863,148 @@ fn map_pve_update_info(info: pve_api_types::AptUpdateInfo) -> APTUpdateInfo {
         section: info.section,
         extra_info: None,
     }
+}
+
+const VERSION_WAIT: Duration = Duration::from_secs(5);
+const VERSION_MAX_AGE: i64 = 60;
+
+// Only explicit version refreshes share this lock. Cached status reads and full update checks do
+// not wait for remote I/O. A second tab checks freshness after the first publishes its results.
+static VERSION_REFRESH: Mutex<()> = Mutex::const_new(());
+
+fn version_is_recent(node: &NodeUpdateSummary, now: i64) -> bool {
+    [Some(node.last_refresh), node.versions_last_refresh]
+        .into_iter()
+        .flatten()
+        .any(|time| time > 0 && (0..VERSION_MAX_AGE).contains(&now.saturating_sub(time)))
+}
+
+fn store_product_version(
+    node: &mut NodeUpdateSummary,
+    ty: RemoteType,
+    version: Option<String>,
+    fetched: i64,
+    now: i64,
+) -> bool {
+    if keep_stored_entry(node.last_refresh, fetched, now)
+        || node
+            .versions_last_refresh
+            .is_some_and(|time| keep_stored_entry(time, fetched, now))
+    {
+        return false;
+    }
+    let package = ty.product_package();
+    node.versions.retain(|entry| entry.package != package);
+    if let Some(version) = version {
+        node.versions.push(PackageVersion {
+            package: package.into(),
+            version,
+        });
+    }
+    node.versions_last_refresh = Some(fetched);
+    true
+}
+
+/// Refresh just the installed versions of known nodes on the caller's remotes. One deadline for
+/// the batch lets us publish the answers already received without waiting on the slowest remote.
+pub(crate) async fn refresh_product_versions(remotes: &[Remote]) -> Result<(), Error> {
+    let deadline = Instant::now() + VERSION_WAIT;
+    let Ok(_guard) = timeout_at(deadline, VERSION_REFRESH.lock()).await else {
+        return Ok(());
+    };
+    let cached = get_cached_summary_or_default().await?;
+    let fetched = proxmox_time::epoch_i64();
+    let slots = &Semaphore::new(DEFAULT_MAX_CONNECTIONS);
+    let mut probes = stream::SelectAll::new();
+    for remote in remotes {
+        let Some(summary) = cached
+            .remotes
+            .get(&remote.id)
+            .filter(|entry| entry.remote_type == remote.ty)
+        else {
+            continue;
+        };
+        let nodes: Vec<_> = summary
+            .nodes
+            .iter()
+            .filter(|(_, node)| !version_is_recent(node, fetched))
+            .map(|(name, _)| name.clone())
+            .collect();
+        probes.push(
+            stream::iter(nodes)
+                .map(move |node| async move {
+                    let _permit = slots.acquire().await.unwrap();
+                    let version = installed_product_version(remote, &node).await;
+                    (remote, node, version)
+                })
+                .buffer_unordered(DEFAULT_MAX_CONNECTIONS_PER_REMOTE),
+        );
+    }
+    let mut results = Vec::new();
+    while let Ok(Some((remote, node, version))) = timeout_at(deadline, probes.next()).await {
+        match version {
+            Ok(version) => results.push((remote, node, version)),
+            Err(err) => log::debug!(
+                "could not query version of '{node}' on '{}': {err}",
+                remote.id
+            ),
+        }
+    }
+    drop(probes);
+    if results.is_empty() {
+        return Ok(());
+    }
+
+    let cache = api_cache::write_global().await?;
+    let (config, _) = pdm_config::remotes::config()?;
+    let Some(mut summary) = cache.get::<UpdateSummary>(UPDATE_SUMMARY_CACHE_KEY).await? else {
+        return Ok(());
+    };
+    let mut changed = false;
+    let now = proxmox_time::epoch_i64();
+    for (remote, name, version) in results {
+        if !config
+            .get(&remote.id)
+            .is_some_and(|configured| !configured.is_disabled() && same_remote(configured, remote))
+        {
+            continue;
+        }
+        if let Some(node) = summary
+            .remotes
+            .get_mut(&remote.id)
+            .filter(|entry| entry.remote_type == remote.ty)
+            .and_then(|entry| entry.nodes.get_mut(&name))
+        {
+            changed |= store_product_version(node, remote.ty, version, fetched, now);
+        }
+    }
+    if changed {
+        cache.set(UPDATE_SUMMARY_CACHE_KEY, summary).await?;
+    }
+    Ok(())
+}
+
+/// Read just the installed versions, without refreshing the node's update or repository status.
+async fn installed_product_version(remote: &Remote, node: &str) -> Result<Option<String>, Error> {
+    let versions = match remote.ty {
+        RemoteType::Pve => {
+            let packages = connection::make_pve_client(remote)?
+                .get_package_versions(node)
+                .await?;
+            map_pve_package_versions(node.into(), packages)
+        }
+        RemoteType::Pbs => {
+            let packages = connection::make_pbs_client(remote)?
+                .get_package_versions()
+                .await?;
+            map_pbs_package_versions(node.into(), packages)
+        }
+    };
+    Ok(product_version(&versions, remote.ty.product_package())
+        .into_iter()
+        .next()
+        .map(|v| v.version)
+        .filter(|v| !v.is_empty()))
 }
 
 /// The version of the product package, which the update summary carries for every node.
@@ -1136,6 +1293,45 @@ mod tests {
         ] {
             assert_eq!(keep_stored_entry(stored, incoming, now), keep, "{label}");
         }
+    }
+
+    #[test]
+    fn version_probe_updates_only_the_product_and_has_its_own_lifetime() {
+        let mut node = NodeUpdateSummary::from(&NodeUpdateInfo::default());
+        node.last_refresh = 100;
+        node.number_of_updates = 7;
+        node.versions = vec![PackageVersion {
+            package: "pve-manager".into(),
+            version: "9.2.38".into(),
+        }];
+        assert!(version_is_recent(&node, 159));
+        assert!(!version_is_recent(&node, 160));
+        assert!(store_product_version(
+            &mut node,
+            RemoteType::Pve,
+            Some("9.3.1".into()),
+            160,
+            160
+        ));
+        assert_eq!(node.product_version(RemoteType::Pve), Some("9.3.1"));
+        assert_eq!((node.last_refresh, node.number_of_updates), (100, 7));
+        assert!(version_is_recent(&node, 219));
+        assert!(!version_is_recent(&node, 220));
+        assert!(!store_product_version(
+            &mut node,
+            RemoteType::Pve,
+            None,
+            150,
+            161
+        ));
+
+        let mut nodes = NodeUpdateSummaryWrapper::default();
+        nodes.insert("n1".into(), node);
+        let mut check = NodeUpdateSummary::from(&NodeUpdateInfo::default());
+        check.last_refresh = 155;
+        merge_node_summary(&mut nodes, "n1".into(), check, 155, 162);
+        assert_eq!(nodes["n1"].last_refresh, 155);
+        assert_eq!(nodes["n1"].product_version(RemoteType::Pve), Some("9.3.1"));
     }
 
     #[test]

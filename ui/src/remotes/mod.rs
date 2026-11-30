@@ -281,7 +281,12 @@ pub fn system_configuration() -> Html {
                 .key("configuration")
                 .label(tr!("Configuration"))
                 .icon_class("fa fa-cogs"),
-            |_| RemoteConfigPanel::new().into(),
+            |tab| {
+                yew::props!(RemoteConfigPanel {
+                    visible: tab.visible
+                })
+                .into()
+            },
         )
         .with_item_builder(
             TabBarItem::new()

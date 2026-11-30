@@ -657,6 +657,7 @@ mod tests {
                     kernel: None,
                     number_of_updates: 1,
                     last_refresh: 0,
+                    versions_last_refresh: None,
                     status: NodeUpdateStatus::Success,
                     status_message: None,
                     versions: Vec::new(),

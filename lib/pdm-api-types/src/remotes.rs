@@ -57,6 +57,14 @@ pub enum RemoteType {
 }
 
 impl RemoteType {
+    /// Package whose installed version identifies the product release.
+    pub fn product_package(self) -> &'static str {
+        match self {
+            Self::Pve => "pve-manager",
+            Self::Pbs => "proxmox-backup-server",
+        }
+    }
+
     pub fn default_port(&self) -> u16 {
         match self {
             RemoteType::Pve => 8006,
@@ -352,7 +360,7 @@ pub struct RemoteStatusSummary {
     /// Endpoints whose last connection attempt failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreachable_endpoints: Vec<UnreachableEndpoint>,
-    /// The product version of each node, as of the last update check.
+    /// The installed product version of each node.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<String, String>,
     /// The other remotes that reported the same cluster ID, so they manage the same cluster.

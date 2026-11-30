@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -99,7 +100,10 @@ pub async fn create_remote(mut data: Value, remote_type: RemoteType) -> Result<(
 }
 
 #[derive(PartialEq, Properties)]
-pub struct RemoteConfigPanel;
+pub struct RemoteConfigPanel {
+    #[prop_or(true)]
+    pub visible: bool,
+}
 
 impl RemoteConfigPanel {
     pub fn new() -> Self {
@@ -118,6 +122,7 @@ pub enum ViewState {
 }
 
 pub enum Msg {
+    RefreshVersions,
     RemoveItem(bool),
     /// The loaded remotes and their status.
     Loaded(
@@ -135,6 +140,7 @@ pub struct PbsRemoteConfigPanel {
     load_error: Option<String>,
     /// Whether the list of remotes loaded once, so that an empty store means there are none.
     loaded: bool,
+    refresh_versions: Cell<bool>,
     status_error: Option<String>,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
@@ -156,9 +162,13 @@ impl LoadableComponent for PbsRemoteConfigPanel {
         ctx: &LoadableComponentContext<Self>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
         let link = ctx.link().clone();
+        let refresh_versions = self.refresh_versions.take();
         Box::pin(async move {
             let client = crate::pdm_client();
-            let (remotes, status) = futures::join!(load_remotes(), client.remote_status());
+            let (remotes, status) = futures::join!(
+                load_remotes(),
+                client.remote_status_with_versions(refresh_versions)
+            );
             // Errors are shown inline, as a failed load would replace an open dialog.
             link.send_message(Msg::Loaded(
                 remotes.map_err(|err| crate::error_text(&err)),
@@ -193,14 +203,28 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             remote_list_columns,
             load_error: None,
             loaded: false,
+            refresh_versions: Cell::new(ctx.props().visible),
             status_error: None,
             acl_context,
             _acl_context_handle,
         }
     }
 
+    fn changed(&mut self, ctx: &LoadableComponentContext<Self>, old: &Self::Properties) -> bool {
+        if ctx.props().visible && !old.visible {
+            self.refresh_versions.set(true);
+            ctx.link().send_reload();
+        }
+        true
+    }
+
     fn update(&mut self, ctx: &LoadableComponentContext<Self>, msg: Self::Message) -> bool {
         match msg {
+            Msg::RefreshVersions => {
+                self.refresh_versions.set(true);
+                ctx.link().send_reload();
+                false
+            }
             Msg::RemoveItem(v) => {
                 if let Some(key) = self.selection.selected_key() {
                     let link = ctx.link().clone();
@@ -354,7 +378,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             .with_child({
                 let loading = self.loading();
                 let link = ctx.link().clone();
-                Button::refresh(loading).onclick(move |_| link.send_reload())
+                Button::refresh(loading).onclick(move |_| link.send_message(Msg::RefreshVersions))
             });
 
         Some(toolbar.into())

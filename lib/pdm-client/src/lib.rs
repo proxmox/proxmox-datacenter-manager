@@ -210,8 +210,18 @@ impl<T: HttpApiClient> PdmClient<T> {
     pub async fn remote_status(
         &self,
     ) -> Result<Vec<pdm_api_types::remotes::RemoteStatusSummary>, Error> {
-        let path = "/api2/extjs/remotes/status";
-        Ok(self.0.get(path).await?.expect_json()?.data)
+        self.remote_status_with_versions(false).await
+    }
+
+    /// Get remote status, optionally querying the nodes for their installed product versions.
+    pub async fn remote_status_with_versions(
+        &self,
+        refresh_versions: bool,
+    ) -> Result<Vec<pdm_api_types::remotes::RemoteStatusSummary>, Error> {
+        let path = ApiPathBuilder::new("/api2/extjs/remotes/status")
+            .maybe_arg("refresh-versions", &refresh_versions.then_some(true))
+            .build();
+        Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
     /// Re-probe a configured node's TLS certificate (ignoring the pinned fingerprint),

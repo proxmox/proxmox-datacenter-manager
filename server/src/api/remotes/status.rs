@@ -20,6 +20,16 @@ use crate::remote_updates;
 use super::RemoteIterator;
 
 #[api(
+    input: {
+        properties: {
+            "refresh-versions": {
+                type: Boolean,
+                description: "Refresh installed product versions in the cached update summary.",
+                optional: true,
+                default: false,
+            },
+        },
+    },
     returns: {
         description: "The status of each remote.",
         type: Array,
@@ -35,8 +45,9 @@ use super::RemoteIterator;
 /// Get the status of each remote, from the data that was last collected from it.
 ///
 /// The status is based on the last metric collection and the last connection attempt to each
-/// configured endpoint. The remotes are not contacted for this.
+/// configured endpoint. Only a request for fresh versions contacts the remotes.
 pub async fn get_remote_status(
+    refresh_versions: bool,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<RemoteStatusSummary>, Error> {
     let auth_id: Authid = rpcenv
@@ -55,6 +66,11 @@ pub async fn get_remote_status(
             .into_iter()
             .map(|state| (state.remote.clone(), state))
             .collect();
+    if refresh_versions {
+        if let Err(err) = remote_updates::refresh_product_versions(&remotes).await {
+            log::error!("could not refresh installed product versions: {err:#}");
+        }
+    }
     // The versions are the least important part, so do not fail the whole call without them.
     let updates = remote_updates::get_available_updates_summary()
         .await
@@ -212,6 +228,7 @@ mod tests {
     fn node_summary(versions: &[(&str, &str)]) -> NodeUpdateSummary {
         NodeUpdateSummary {
             kernel: None,
+            versions_last_refresh: None,
             number_of_updates: 0,
             last_refresh: 0,
             status: NodeUpdateStatus::Success,

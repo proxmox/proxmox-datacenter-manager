@@ -163,6 +163,9 @@ pub struct NodeUpdateSummary {
     /// Status message (e.g. error message)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_message: Option<String>,
+    /// Unix timestamp of a version-only refresh since the last update check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versions_last_refresh: Option<i64>,
     /// Versions of the most important packages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<PackageVersion>,
@@ -187,10 +190,7 @@ impl NodeUpdateSummary {
     /// Returns the installed product version (`pve-manager` or `proxmox-backup-server`) if
     /// present and non-empty.
     pub fn product_version(&self, remote_type: RemoteType) -> Option<&str> {
-        let package = match remote_type {
-            RemoteType::Pve => "pve-manager",
-            RemoteType::Pbs => "proxmox-backup-server",
-        };
+        let package = remote_type.product_package();
         self.versions
             .iter()
             .find(|entry| entry.package == package && !entry.version.is_empty())
