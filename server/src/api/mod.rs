@@ -1,5 +1,6 @@
 //! Common API endpoints
 
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Error, bail};
@@ -79,17 +80,34 @@ fn ping() -> Result<String, Error> {
             repoid: {
                 type: String,
                 description: "The repoid."
-            }
+            },
+            "ui-version": {
+                type: String,
+                optional: true,
+                description: "The installed web interface package version.",
+            },
         }
     }
 )]
 /// Return the program's version/release info
 fn version() -> Result<Value, Error> {
-    Ok(json!({
+    let mut info = json!({
         "version": pdm_buildcfg::PROXMOX_PKG_VERSION,
         "release": pdm_buildcfg::PROXMOX_PKG_RELEASE,
         "repoid": pdm_buildcfg::PROXMOX_PKG_REPOID
-    }))
+    });
+    if let Some(version) = ui_version() {
+        info["ui-version"] = version.into();
+    }
+    Ok(info)
+}
+
+/// The version of the web interface installed alongside the index template.
+pub fn ui_version() -> Option<String> {
+    let marker =
+        std::fs::read_to_string(Path::new(pdm_buildcfg::JS_DIR).join("ui-version")).ok()?;
+    let version = marker.trim();
+    (!version.is_empty()).then(|| version.to_owned())
 }
 
 /// Check a [`RemoteUpid`] matches the expected remote name and type.

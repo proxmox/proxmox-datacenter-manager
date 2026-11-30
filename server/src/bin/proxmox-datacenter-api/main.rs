@@ -124,6 +124,7 @@ async fn get_index_future(env: RestEnvironment, parts: Parts) -> Response<proxmo
         "NodeName": nodename,
         "UserName": user,
         "CSRFPreventionToken": csrf_token,
+        "UIVersion": server::api::ui_version().unwrap_or_default(),
         "debug": debug,
     });
 
