@@ -22,7 +22,7 @@ fn read_notes() -> Result<(String, ConfigDigest), Error> {
 
 #[api(
     access: {
-        permission: &Permission::Privilege(&["system"], PRIV_SYS_AUDIT, false),
+        permission: &Permission::Privilege(&["system", "notes"], PRIV_SYS_AUDIT, false),
     },
     returns: {
         description: "Notes, utf8 encoded markdown file.",

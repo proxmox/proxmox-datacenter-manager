@@ -211,7 +211,10 @@ impl Component for PdmMainMenu {
             views,
         );
 
-        if self.acl_context.check_privs(&["system"], PRIV_SYS_AUDIT) {
+        if self
+            .acl_context
+            .check_privs(&["system", "notes"], PRIV_SYS_AUDIT)
+        {
             let allow_editing = self
                 .acl_context
                 .check_privs(&["system", "notes"], PRIV_SYS_MODIFY);
