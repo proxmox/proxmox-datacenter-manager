@@ -1021,15 +1021,30 @@ impl TaskCache {
                 };
                 let mut archive_files = self.archive_files(lock)?;
                 archive_files.reverse();
-                archive_files.push(self.active_file());
 
-                TaskArchiveIterator::new(
+                // A running task can have started before tasks already in the archive.
+                let active = TaskArchiveIterator::new(
+                    None,
+                    vec![self.active_file()],
+                    since,
+                    lock,
+                    corrupted.clone(),
+                )?;
+                let finished = TaskArchiveIterator::new(
                     Some(journal_file.into()),
                     archive_files,
                     since,
                     lock,
                     corrupted,
-                )
+                )?;
+
+                Ok(TaskArchiveIterator {
+                    inner: Box::new(MergeTaskIterator::new(
+                        finished.inner.peekable(),
+                        active.inner.peekable(),
+                    )),
+                    _lock: lock,
+                })
             }
             GetTasks::Active => {
                 let archive_files = vec![self.active_file()];
@@ -1812,6 +1827,21 @@ mod tests {
 
         assert_starttimes(&cache, &[2000]);
 
+        Ok(())
+    }
+
+    #[test]
+    fn older_active_task_does_not_hide_journal_archive_overlap() -> Result<(), Error> {
+        let (_tmp_dir, cache) = make_cache()?;
+        let cache = cache.write()?;
+        cache.new_file(1000, false)?;
+
+        let finished = task(1100, Some(1110));
+        add_tasks(&cache, vec![task(1000, None), finished.clone()])?;
+        cache.apply_journal()?;
+        add_tasks(&cache, vec![finished.clone(), finished])?;
+
+        assert_starttimes(&cache, &[1100, 1000]);
         Ok(())
     }
 
