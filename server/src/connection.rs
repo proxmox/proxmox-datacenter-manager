@@ -1303,13 +1303,16 @@ macro_rules! try_request {
                 let path = $path_and_query;
                 log::warn!("all endpoints failed, retrying {hostname:?} once - {path}");
                 let request = client.$how($method.clone(), $path_and_query, params.as_ref());
-                if let Ok(result) = tokio::time::timeout(REQUEST_TIMEOUT, request).await {
-                    let result = result.map_err(|err| endpoint.annotate(err, Some(path)));
-                    if result.is_ok() {
-                        set_host_reachability(&$self.remote, &hostname, ConnectionState::Reachable);
-                    }
-                    return result;
+                let Ok(result) = tokio::time::timeout(REQUEST_TIMEOUT, request).await else {
+                    // it may have reached the server this time, unlike the failure before
+                    log::error!("client timed out on request {path}, giving up");
+                    return Err(request_timeout_error(&endpoint));
+                };
+                let result = result.map_err(|err| endpoint.annotate(err, Some(path)));
+                if result.is_ok() {
+                    set_host_reachability(&$self.remote, &hostname, ConnectionState::Reachable);
                 }
+                return result;
             }
 
             if let Some(err) = last_err {
@@ -1741,6 +1744,50 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_repeated_request_that_times_out_reports_the_timeout() {
+        let _cache = REACHABILITY_CACHE.lock().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connected = Arc::new(Notify::new());
+        let notify = Arc::clone(&connected);
+        tokio::spawn(async move {
+            // the first connection fails in the TLS handshake, the second one gets no answer
+            drop(listener.accept().await.unwrap());
+            let (_socket, _) = listener.accept().await.unwrap();
+            notify.notify_one();
+            std::future::pending::<()>().await;
+        });
+        let client = proxmox_client::Client::new(format!("https://{address}").parse().unwrap());
+        client.set_authentication(proxmox_client::Token {
+            userid: "root@pam!test".into(),
+            value: "test".into(),
+            prefix: "PVEAPIToken".into(),
+            perl_compat: false,
+        });
+        let entry = MultiClientEntry {
+            client: Arc::new(client),
+            ..endpoint_entry(address)
+        };
+        let client = MultiClient::new(format!("repeated-timeout-{address}"), vec![entry]);
+
+        let request = client.request(Method::POST, "/", None::<()>);
+        tokio::pin!(request);
+        tokio::select! {
+            result = &mut request => panic!("finished before it was repeated: {:?}", result.err()),
+            _ = connected.notified() => {}
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+
+        let error = request.await.err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("'{address}' did not answer within 60 seconds")
+        );
     }
 
     #[tokio::test]
