@@ -466,12 +466,9 @@ impl ClientFactory for DefaultClientFactory {
         remote: &Remote,
         node: &str,
     ) -> Result<Arc<PveClient>, Error> {
-        let cache = crate::remote_cache::RemoteMappingCache::get();
-        match cache.info_by_node_name(&remote.id, node) {
-            Some(info) if info.is_reachable() => {
-                self.make_pve_client_with_endpoint(remote, Some(&info.hostname))
-            }
-            _ => self.make_pve_client(remote),
+        match reachable_endpoint_of_node(&remote.id, node) {
+            Some(hostname) => self.make_pve_client_with_endpoint(remote, Some(&hostname)),
+            None => self.make_pve_client(remote),
         }
     }
 
@@ -504,6 +501,23 @@ pub fn make_pve_client_with_endpoint(
     context::pdm_application()
         .client_factory()
         .make_pve_client_with_endpoint(remote, target_endpoint)
+}
+
+/// Remember whether `hostname` of `remote` answered, so that later requests choose their endpoints
+/// accordingly.
+fn set_host_reachability(remote: &str, hostname: &str, state: ConnectionState) {
+    if let Ok(mut cache) = crate::remote_cache::RemoteMappingCache::write() {
+        cache.mark_host_reachable(remote, hostname, state);
+        let _ = cache.save();
+    }
+}
+
+/// The endpoint of `node` of `remote`, if the node is known and its endpoint reachable.
+fn reachable_endpoint_of_node(remote: &str, node: &str) -> Option<String> {
+    crate::remote_cache::RemoteMappingCache::get()
+        .info_by_node_name(remote, node)
+        .filter(|info| info.is_reachable())
+        .map(|info| info.hostname.clone())
 }
 
 /// Create a new API client for PVE remotes and try to make it connect to a specific *node*.
@@ -1055,15 +1069,11 @@ macro_rules! try_request {
                     Ok(result) => {
                         if !reachable {
                             log::info!("marking {hostname:?} as reachable again");
-                            if let Ok(mut cache) = crate::remote_cache::RemoteMappingCache::write()
-                            {
-                                cache.mark_host_reachable(
-                                    &$self.remote,
-                                    &hostname,
-                                    ConnectionState::Reachable,
-                                );
-                                let _ = cache.save();
-                            }
+                            set_host_reachability(
+                                &$self.remote,
+                                &hostname,
+                                ConnectionState::Reachable,
+                            );
                         }
                         return result;
                     }
@@ -1085,19 +1095,16 @@ macro_rules! try_request {
                     (None, None) => None,
                 };
                 if let Some(err) = err {
-                    if let Ok(mut cache) = crate::remote_cache::RemoteMappingCache::write() {
-                        log::debug!(
-                            "could not reach host '{}' on remote '{}', marking as unreachable",
-                            hostname,
-                            $self.remote
-                        );
-                        cache.mark_host_reachable(
-                            &$self.remote,
-                            &hostname,
-                            ConnectionState::Unreachable(err),
-                        );
-                        let _ = cache.save();
-                    }
+                    log::debug!(
+                        "could not reach host '{}' on remote '{}', marking as unreachable",
+                        hostname,
+                        $self.remote
+                    );
+                    set_host_reachability(
+                        &$self.remote,
+                        &hostname,
+                        ConnectionState::Unreachable(err),
+                    );
                 }
 
                 // The host stays marked as unreachable, so a repeated request goes elsewhere.
@@ -1117,14 +1124,7 @@ macro_rules! try_request {
                 if let Ok(result) = tokio::time::timeout(REQUEST_TIMEOUT, request).await {
                     let result = result.map_err(|err| endpoint.annotate(err, Some(path)));
                     if result.is_ok() {
-                        if let Ok(mut cache) = crate::remote_cache::RemoteMappingCache::write() {
-                            cache.mark_host_reachable(
-                                &$self.remote,
-                                &hostname,
-                                ConnectionState::Reachable,
-                            );
-                            let _ = cache.save();
-                        }
+                        set_host_reachability(&$self.remote, &hostname, ConnectionState::Reachable);
                     }
                     return result;
                 }
