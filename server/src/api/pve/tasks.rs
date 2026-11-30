@@ -124,7 +124,11 @@ async fn read_task_status(
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<pve_api_types::TaskStatus, Error> {
     check_task_read_privs(&remote, &upid, rpcenv)?;
-    get_task_status(remote, upid, wait).await
+    let status = get_task_status(remote, upid.clone(), wait).await?;
+    if !status.is_running() {
+        crate::remote_tasks::refresh_task::refresh_remote_if_task_active(upid);
+    }
+    Ok(status)
 }
 
 /// Get the status of a task without checking the privileges of a caller.

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Error;
@@ -63,6 +63,82 @@ const DROP_UNPOLLABLE_TASK_AFTER: Duration = Duration::from_secs(300);
 /// Bounds the refreshes of the updates of nodes whose package index was updated, as the nodes of
 /// many remotes may update it at about the same time every day.
 static UPDATE_REFRESHES: Semaphore = Semaphore::const_new(5);
+
+static IN_FLIGHT_REMOTE_REFRESHES: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct InFlightRefreshGuard<'a> {
+    set: &'a Mutex<HashSet<String>>,
+    remote: String,
+}
+
+impl<'a> InFlightRefreshGuard<'a> {
+    fn try_acquire(set: &'a Mutex<HashSet<String>>, remote: &str) -> Option<Self> {
+        let mut guard = set.lock().unwrap();
+        if guard.insert(remote.to_string()) {
+            Some(Self {
+                set,
+                remote: remote.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for InFlightRefreshGuard<'_> {
+    fn drop(&mut self) {
+        self.set.lock().unwrap().remove(&self.remote);
+    }
+}
+
+/// Refresh `upid`'s remote task cache in the background if `upid` is still recorded as active.
+pub fn refresh_remote_if_task_active(upid: RemoteUpid) {
+    tokio::spawn(async move {
+        let target = upid.clone();
+        let is_active = tokio::task::spawn_blocking(move || -> Result<bool, Error> {
+            Ok(super::get_cache()
+                .read()?
+                .get_tasks(GetTasks::Active)?
+                .any(|task| task.upid == target))
+        })
+        .await;
+        let Ok(Ok(true)) = is_active else {
+            return;
+        };
+
+        let remote_id = upid.remote().to_string();
+        let Some(_guard) =
+            InFlightRefreshGuard::try_acquire(&IN_FLIGHT_REMOTE_REFRESHES, &remote_id)
+        else {
+            return;
+        };
+
+        let remote = match tokio::task::spawn_blocking(pdm_config::remotes::config).await {
+            Ok(Ok((config, _))) => match config.get(&remote_id) {
+                Some(remote) if !remote.is_disabled() => remote.clone(),
+                _ => return,
+            },
+            Ok(Err(err)) => {
+                log::warn!(
+                    "could not load remotes to refresh task cache for '{remote_id}': {err:#}"
+                );
+                return;
+            }
+            Err(err) => {
+                log::warn!("could not join config task for '{remote_id}': {err}");
+                return;
+            }
+        };
+
+        if let Err(err) = refresh_taskcache(vec![remote]).await {
+            log::debug!(
+                "could not refresh task cache for '{remote_id}' after task '{upid}' ended: \
+                 {err:#}"
+            );
+        }
+    });
+}
 
 /// (Ephemeral) Remote task fetching task state.
 pub struct TaskState {
@@ -1200,5 +1276,20 @@ mod tests {
         task_state.filter_poll_errors(&mut results);
         assert_eq!(results, HashMap::from([(upid("a"), error())]));
         assert!(task_state.poll_failing_since.is_empty());
+    }
+
+    #[test]
+    fn in_flight_refresh_guard_deduplicates_per_remote() {
+        let set = Mutex::new(HashSet::new());
+
+        let first_a = InFlightRefreshGuard::try_acquire(&set, "remote-a");
+        assert!(first_a.is_some());
+        assert!(InFlightRefreshGuard::try_acquire(&set, "remote-a").is_none());
+
+        let first_b = InFlightRefreshGuard::try_acquire(&set, "remote-b");
+        assert!(first_b.is_some());
+
+        drop(first_a);
+        assert!(InFlightRefreshGuard::try_acquire(&set, "remote-a").is_some());
     }
 }

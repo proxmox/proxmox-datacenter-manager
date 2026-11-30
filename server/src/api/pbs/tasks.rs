@@ -26,7 +26,7 @@ pub const UPID_API_ROUTER: Router = Router::new()
 #[sortable]
 const UPID_API_SUBDIRS: SubdirMap = &sorted!([
     ("log", &Router::new().get(&API_METHOD_READ_TASK_LOG)),
-    ("status", &Router::new().get(&API_METHOD_GET_TASK_STATUS)),
+    ("status", &Router::new().get(&API_METHOD_READ_TASK_STATUS)),
 ]);
 
 #[api(
@@ -93,6 +93,19 @@ async fn stop_task(remote: String, upid: RemoteUpid) -> Result<(), Error> {
     returns: { type: pdm_api_types::pbs::TaskStatus },
 )]
 /// Get the status of a task from a Proxmox Backup Server instance.
+async fn read_task_status(
+    remote: String,
+    upid: RemoteUpid,
+    wait: bool,
+) -> Result<pdm_api_types::pbs::TaskStatus, Error> {
+    let status = get_task_status(remote, upid.clone(), wait).await?;
+    if !status.is_running() {
+        crate::remote_tasks::refresh_task::refresh_remote_if_task_active(upid);
+    }
+    Ok(status)
+}
+
+/// Get the status of a task from a Proxmox Backup Server instance without triggering a cache refresh.
 pub async fn get_task_status(
     remote: String,
     upid: RemoteUpid,
