@@ -319,8 +319,15 @@ impl yew::Component for QemuPanelComp {
                     let vmid = props.info.vmid;
                     move |_| {
                         render_console(may_open, version.as_ref(), &node, || {
+                            // Navigating the connected iframe can trigger its leave confirmation.
+                            // Start a new console session when migration changes the node instead.
                             html! {
-                                <QemuConsole remote={remote.clone()} node={node.clone()} {vmid} />
+                                <QemuConsole
+                                    key={node.clone()}
+                                    remote={remote.clone()}
+                                    node={node.clone()}
+                                    {vmid}
+                                />
                             }
                         })
                     }
