@@ -139,7 +139,7 @@ pub(crate) fn render_tree_column(icon: Html, text: impl Into<Html>) -> Row {
         .min_width(0)
         .class(AlignItems::Center)
         .gap(2)
-        .with_child(icon)
+        .with_child(Row::new().style("flex-shrink", "0").with_child(icon))
         .with_child(
             Container::new()
                 .with_child(text)
