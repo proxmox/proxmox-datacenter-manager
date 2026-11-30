@@ -1,3 +1,23 @@
+proxmox-datacenter-manager (1.1.15) trixie; urgency=medium
+
+  * metric collection:
+    - keep a remote's collection position when storing its data fails, so the
+      next collection fetches the missing data again instead of skipping it.
+      If storing a series keeps failing, stop retrying it after 35 minutes
+      and log an error, without holding back the rest of the remote.
+    - wait two minutes before retrying a failed history fetch for a node, so
+      frequently refreshed dashboards do not repeat the failing request every
+      few seconds, while other nodes continue to be collected.
+    - rediscover a returning node whose clock lags behind the rest of its
+      cluster, even when dashboards trigger frequent collections.
+    - apply collection interval changes made through the web interface or the
+      CLI right away, instead of waiting for the previously scheduled run.
+
+  * api: report the installed web interface version, so open browser tabs can
+    detect an update.
+
+ -- Proxmox Support Team <support@proxmox.com>  Tue, 01 Dec 2026 00:46:10 +0100
+
 proxmox-datacenter-manager (1.1.14) trixie; urgency=medium
 
   * access control:
