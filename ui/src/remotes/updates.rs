@@ -1158,6 +1158,7 @@ mod tests {
         remote.nodes.insert(
             "n1".into(),
             NodeUpdateSummary {
+                kernel: None,
                 number_of_updates: 0,
                 last_refresh: 100,
                 status: NodeUpdateStatus::Success,

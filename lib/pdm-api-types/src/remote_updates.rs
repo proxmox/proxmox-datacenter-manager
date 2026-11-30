@@ -151,6 +151,9 @@ pub enum ProductRepositoryStatus {
 #[serde(rename_all = "kebab-case")]
 /// Per-node update summary.
 pub struct NodeUpdateSummary {
+    /// Kernel comparison, if requested, permitted and both releases are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<KernelComparison>,
     /// Number of available updates.
     pub number_of_updates: u32,
     /// Unix timestamp of the last refresh.
@@ -166,6 +169,18 @@ pub struct NodeUpdateSummary {
     /// Repository status.
     #[serde(default)]
     pub repository_status: ProductRepositoryStatus,
+}
+
+#[api]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+/// Running kernel and newest installed kernel of a node at the last update refresh.
+pub struct KernelComparison {
+    /// Running kernel release.
+    pub running: String,
+    /// Newer installed kernel release, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer: Option<String>,
 }
 
 impl NodeUpdateSummary {
@@ -213,6 +228,54 @@ pub struct NodePackageVersions {
     pub versions: Vec<NodePackage>,
 }
 
+impl NodePackageVersions {
+    /// Compare kernel image package versions, not release names. Without the running kernel's
+    /// package there is no baseline for a comparison.
+    pub fn kernel_comparison(&self) -> Option<KernelComparison> {
+        let running = self.running_kernel.as_deref()?;
+        let mut baseline = None;
+        let mut newest = None;
+        for package in &self.versions {
+            if package.state != PackageState::Installed {
+                continue;
+            }
+            let Some(release) = kernel_release(&package.package) else {
+                continue;
+            };
+            let version = package
+                .version
+                .as_deref()?
+                .parse::<proxmox_deb_version::Version>()
+                .ok()?;
+            if release == running {
+                baseline = Some(version.clone());
+            }
+            if newest
+                .as_ref()
+                .is_none_or(|(_, current)| &version > current)
+            {
+                newest = Some((release, version));
+            }
+        }
+        let (release, version) = newest?;
+        let baseline = baseline?;
+        Some(KernelComparison {
+            running: running.to_string(),
+            newer: (version > baseline && release != running).then(|| release.to_string()),
+        })
+    }
+}
+
+/// Kernel image release, excluding meta packages such as `proxmox-kernel-6.17`.
+pub fn kernel_release(package: &str) -> Option<&str> {
+    let release = package
+        .strip_prefix("proxmox-kernel-")
+        .or_else(|| package.strip_prefix("pve-kernel-"))?;
+    let release = release.strip_suffix("-signed").unwrap_or(release);
+    (release.starts_with(|c: char| c.is_ascii_digit()) && release.ends_with("-pve"))
+        .then_some(release)
+}
+
 #[api]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -243,6 +306,36 @@ pub struct NodePackage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_comparison() {
+        let mut node: NodePackageVersions = serde_json::from_value(serde_json::json!({
+            "node": "n1", "last-refresh": 100, "running-kernel": "6.8-2-pve",
+            "versions": [
+                {"package": "proxmox-kernel-6.8-2-pve", "version": "6.8-2", "state": "installed"},
+                {"package": "proxmox-kernel-6.8-10-pve-signed", "version": "6.8-10", "state": "installed"}
+            ]
+        })).unwrap();
+        let comparison = node.kernel_comparison().unwrap();
+        let json = serde_json::to_value(&comparison).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"running": "6.8-2-pve", "newer": "6.8-10-pve"})
+        );
+        assert_eq!(
+            serde_json::from_value::<KernelComparison>(json).unwrap(),
+            comparison
+        );
+        node.versions[1].version = Some("invalid:epoch".into());
+        assert!(node.kernel_comparison().is_none());
+        node.versions.pop();
+        assert_eq!(
+            serde_json::to_value(node.kernel_comparison().unwrap()).unwrap(),
+            serde_json::json!({"running": "6.8-2-pve"})
+        );
+        node.running_kernel = Some("custom".into());
+        assert!(node.kernel_comparison().is_none());
+    }
 
     #[test]
     fn package_without_version_round_trips() {

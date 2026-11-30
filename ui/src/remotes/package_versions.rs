@@ -24,7 +24,9 @@ use proxmox_yew_comp::{
     LoadableComponentScopeExt, LoadableComponentState,
 };
 
-use pdm_api_types::remote_updates::{NodePackage, NodePackageVersions, PackageState};
+use pdm_api_types::remote_updates::{
+    NodePackage, NodePackageVersions, PackageState, kernel_release,
+};
 use pdm_api_types::remotes::RemoteType;
 
 use crate::{compare_package_versions, pdm_client};
@@ -85,53 +87,8 @@ fn running_info_packages(remote_type: RemoteType) -> (&'static str, &'static str
     }
 }
 
-/// The kernel release of a kernel image package, for example `6.17.2-1-pve` for
-/// `proxmox-kernel-6.17.2-1-pve-signed`.
-///
-/// Returns `None` for other packages, including the meta packages like `proxmox-kernel-6.17`.
-fn kernel_release(package: &str) -> Option<&str> {
-    let release = package
-        .strip_prefix("proxmox-kernel-")
-        .or_else(|| package.strip_prefix("pve-kernel-"))?;
-    let release = release.strip_suffix("-signed").unwrap_or(release);
-
-    (release.starts_with(|c: char| c.is_ascii_digit()) && release.ends_with("-pve"))
-        .then_some(release)
-}
-
-/// The newest installed kernel, if it is newer than the running one.
-///
-/// Kernels are compared by their package version, so this stays silent if the running kernel is
-/// not one of the installed kernel packages.
-fn newer_installed_kernel(node: &NodePackageVersions) -> Option<&str> {
-    let running = node.running_kernel.as_deref()?;
-
-    let mut running_version = None;
-    let mut newest: Option<(&str, &str)> = None;
-    for package in &node.versions {
-        let Some(release) = kernel_release(&package.package) else {
-            continue;
-        };
-        if package.state != PackageState::Installed {
-            continue;
-        }
-        let Some(version) = package.version.as_deref() else {
-            continue;
-        };
-        if release == running {
-            running_version = Some(version);
-        }
-        if newest.is_none_or(|(_, current)| {
-            compare_package_versions(version, current) == Ordering::Greater
-        }) {
-            newest = Some((release, version));
-        }
-    }
-
-    let (newest_release, newest_version) = newest?;
-    let running_version = running_version?;
-    (compare_package_versions(newest_version, running_version) == Ordering::Greater)
-        .then_some(newest_release)
+fn newer_installed_kernel(node: &NodePackageVersions) -> Option<String> {
+    node.kernel_comparison()?.newer
 }
 
 #[derive(Clone, PartialEq)]
@@ -629,7 +586,7 @@ mod tests {
             ("proxmox-kernel-6.17.2-1-pve-signed", "6.17.2-1"),
         ];
         assert_eq!(
-            newer_installed_kernel(&node("a", "6.17.2-1-pve", &packages)),
+            newer_installed_kernel(&node("a", "6.17.2-1-pve", &packages)).as_deref(),
             Some("6.17.4-1-pve")
         );
         assert_eq!(

@@ -211,6 +211,7 @@ mod tests {
 
     fn node_summary(versions: &[(&str, &str)]) -> NodeUpdateSummary {
         NodeUpdateSummary {
+            kernel: None,
             number_of_updates: 0,
             last_refresh: 0,
             status: NodeUpdateStatus::Success,

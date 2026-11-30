@@ -47,6 +47,7 @@ struct NodeUpdateInfo {
 impl From<&NodeUpdateInfo> for NodeUpdateSummary {
     fn from(value: &NodeUpdateInfo) -> Self {
         Self {
+            kernel: None,
             number_of_updates: value.updates.len() as u32,
             last_refresh: value.last_refresh,
             status: NodeUpdateStatus::Success,
@@ -60,6 +61,7 @@ impl From<&NodeUpdateInfo> for NodeUpdateSummary {
 /// Build a [`NodeUpdateSummary`] describing a failed fetch for a single node.
 fn node_error_summary(err: &Error) -> NodeUpdateSummary {
     NodeUpdateSummary {
+        kernel: None,
         number_of_updates: 0,
         last_refresh: 0,
         status: NodeUpdateStatus::Error,

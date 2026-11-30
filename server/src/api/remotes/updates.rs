@@ -1,11 +1,16 @@
 //! API for getting a remote update update summary.
 
+use std::future::Future;
+
 use anyhow::{Context, Error};
 
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::{
     APTRepositoriesResult, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, RemoteUpid, UPID,
-    remote_updates::{NodePackageVersions, RemoteUpdateStatus, UpdateSummary},
+    remote_updates::{
+        NodePackageVersions, NodeUpdateStatus, RemoteUpdateStatus, RemoteUpdateSummary,
+        UpdateSummary,
+    },
     remotes::REMOTE_ID_SCHEMA,
 };
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, VIEW_ID_SCHEMA};
@@ -45,6 +50,12 @@ const SUBDIRS: SubdirMap = &sorted!([
                 schema: VIEW_ID_SCHEMA,
                 optional: true,
             },
+            "include-kernel": {
+                description: "Include the cached kernel comparison for nodes with direct remote and node system audit access.",
+                type: bool,
+                default: false,
+                optional: true,
+            },
         },
     },
     access: {
@@ -57,6 +68,7 @@ const SUBDIRS: SubdirMap = &sorted!([
 /// Return available update summary for managed remote nodes.
 pub async fn update_summary(
     view: Option<String>,
+    include_kernel: bool,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<UpdateSummary, Error> {
     let auth_id = rpcenv
@@ -90,7 +102,52 @@ pub async fn update_summary(
         }),
     }
 
+    if include_kernel {
+        for (remote, summary) in update_summary.remotes.iter_mut() {
+            include_kernels(
+                remote,
+                summary,
+                |path| user_info.lookup_privs(&auth_id, path) & PRIV_RESOURCE_AUDIT != 0,
+                remote_updates::get_package_versions_for_remote(remote),
+            )
+            .await;
+        }
+    }
     Ok(update_summary)
+}
+
+async fn include_kernels(
+    remote: &str,
+    summary: &mut RemoteUpdateSummary,
+    may_audit: impl Fn(&[&str]) -> bool,
+    versions: impl Future<Output = Result<Vec<NodePackageVersions>, Error>>,
+) {
+    if summary.status != RemoteUpdateStatus::Success
+        || summary.nodes.is_empty()
+        || !may_audit(&["resource", remote])
+    {
+        return;
+    }
+    let versions = match versions.await {
+        Ok(versions) => versions,
+        Err(err) => {
+            log::warn!("could not read package versions for remote '{remote}': {err:#}");
+            return;
+        }
+    };
+    for versions in versions {
+        let Some(node) = summary.nodes.get_mut(&versions.node) else {
+            continue;
+        };
+        // A failed refresh retains the last successful package list. Do not present it as part of
+        // a different observation.
+        if node.status == NodeUpdateStatus::Success
+            && node.last_refresh == versions.last_refresh
+            && may_audit(&["resource", remote, "node", &versions.node, "system"])
+        {
+            node.kernel = versions.kernel_comparison();
+        }
+    }
 }
 
 /// Keep only the nodes of the view in the summary.
@@ -597,6 +654,7 @@ mod tests {
             summary.nodes.insert(
                 node.to_string(),
                 NodeUpdateSummary {
+                    kernel: None,
                     number_of_updates: 1,
                     last_refresh: 0,
                     status: NodeUpdateStatus::Success,
@@ -607,6 +665,38 @@ mod tests {
             );
         }
         summary
+    }
+
+    #[tokio::test]
+    async fn kernel_comparison_scope() {
+        let versions = serde_json::from_value::<super::NodePackageVersions>(serde_json::json!({
+            "node": "visible", "last-refresh": 100, "running-kernel": "6.8-1-pve",
+            "versions": [{"package": "proxmox-kernel-6.8-1-pve", "version": "6.8-1", "state": "installed"}]
+        })).unwrap();
+        for (remote_audit, node_audit, last_refresh, expected) in [
+            (false, true, 100, false),
+            (true, false, 100, false),
+            (true, true, 99, false),
+            (true, true, 100, true),
+        ] {
+            let mut summary = remote_summary(RemoteUpdateStatus::Success, &["visible"]);
+            summary.nodes.get_mut("visible").unwrap().last_refresh = last_refresh;
+            super::include_kernels(
+                "r",
+                &mut summary,
+                |path| match path {
+                    ["resource", "r"] => remote_audit,
+                    ["resource", "r", "node", "visible", "system"] => node_audit,
+                    _ => false,
+                },
+                async {
+                    assert!(remote_audit);
+                    Ok(vec![versions.clone()])
+                },
+            )
+            .await;
+            assert_eq!(summary.nodes["visible"].kernel.is_some(), expected);
+        }
     }
 
     #[test]

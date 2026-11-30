@@ -43,6 +43,7 @@ proxmox-base64 = "1"
 proxmox-client = "1.0.4"
 proxmox-daemon = "1"
 proxmox-deb-changelog = "0.1"
+proxmox-deb-version = "0.1"
 proxmox-disks = "0.2"
 proxmox-docgen = "1"
 proxmox-http = { version = "1.0.4", features = [ "client", "http-helpers", "websocket" ] } # see below
