@@ -111,9 +111,12 @@ impl LoadableComponent for VnetStatusComponent {
     type ViewState = ();
 
     fn create(_ctx: &LoadableComponentContext<Self>) -> Self {
+        let store = Store::new();
+        store.set_sorter(default_sorter);
+
         Self {
             state: LoadableComponentState::new(),
-            store: Store::new(),
+            store,
             columns: Self::columns(),
             selected_node: None,
             nodes: Default::default(),
@@ -187,8 +190,6 @@ impl LoadableComponent for VnetStatusComponent {
                         self.store
                             .write()
                             .set_data(vnet_status.into_iter().map(MacVrfEntry::from).collect());
-
-                        self.store.set_sorter(default_sorter);
 
                         self.error_msg = None;
                     }

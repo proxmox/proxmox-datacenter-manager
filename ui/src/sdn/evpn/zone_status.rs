@@ -119,9 +119,12 @@ impl LoadableComponent for ZoneStatusComponent {
     type ViewState = ();
 
     fn create(_ctx: &LoadableComponentContext<Self>) -> Self {
+        let store = Store::new();
+        store.set_sorter(default_sorter);
+
         Self {
             state: LoadableComponentState::new(),
-            store: Store::new(),
+            store,
             columns: Self::columns(),
             selected_node: None,
             nodes: Default::default(),
@@ -195,8 +198,6 @@ impl LoadableComponent for ZoneStatusComponent {
                         self.store
                             .write()
                             .set_data(zone_status.into_iter().map(IpVrfEntry::from).collect());
-
-                        self.store.set_sorter(default_sorter);
 
                         self.error_msg = None;
                     }
