@@ -23,8 +23,11 @@ static APP: OnceLock<PdmApplication> = OnceLock::new();
 
 /// Dependency-inject concrete implementations needed at runtime.
 pub fn init() -> Result<PdmApplication, Error> {
-    let factory = context_factory()?;
+    init_with_factory(&context_factory()?)
+}
 
+/// Initialize the application and legacy accessors with the same context factory.
+pub fn init_with_factory(factory: &impl ContextFactory) -> Result<PdmApplication, Error> {
     let app = factory.make_pdm_application()?;
     APP.set(app.clone())
         .map_err(|_| anyhow::format_err!("context::init was already called"))?;

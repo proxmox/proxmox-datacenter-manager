@@ -1,4 +1,55 @@
-use anyhow::Error;
+use std::sync::Arc;
+
+use anyhow::{Context, Error};
+use pdm_api_types::resource::{AsResourceView, ResourceView};
+use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT};
+use proxmox_access_control::CachedUserInfo;
+use proxmox_router::RpcEnvironment;
+
+#[derive(Clone)]
+pub(crate) struct ResourceAudit {
+    user_info: Arc<CachedUserInfo>,
+    auth_id: Authid,
+}
+
+impl ResourceAudit {
+    pub fn new(rpcenv: &dyn RpcEnvironment) -> Result<Self, Error> {
+        Ok(Self {
+            auth_id: rpcenv
+                .get_auth_id()
+                .context("no authid available")?
+                .parse()?,
+            user_info: CachedUserInfo::new()?,
+        })
+    }
+
+    pub fn allows(&self, path: &[&str]) -> bool {
+        self.user_info.lookup_privs(&self.auth_id, path) & PRIV_RESOURCE_AUDIT != 0
+    }
+
+    pub fn require(&self, path: &[&str]) -> Result<(), Error> {
+        self.user_info
+            .check_privs(&self.auth_id, path, PRIV_RESOURCE_AUDIT, false)
+    }
+
+    pub fn any_below(&self, path: &[&str]) -> Result<bool, Error> {
+        self.user_info
+            .any_privs_below(&self.auth_id, path, PRIV_RESOURCE_AUDIT)
+    }
+
+    pub fn resource(&self, remote: &str, resource: &impl AsResourceView) -> bool {
+        let object = |kind, id: &str| self.allows(&["resource", remote, kind, id]);
+        match resource.as_resource_view() {
+            ResourceView::PveQemu(r) => object("guest", &r.vmid.to_string()),
+            ResourceView::PveLxc(r) => object("guest", &r.vmid.to_string()),
+            ResourceView::PveNode(r) => object("node", &r.node),
+            ResourceView::PbsNode(r) => object("node", &r.name),
+            ResourceView::PveStorage(r) => object("storage", &r.storage),
+            ResourceView::PbsDatastore(r) => object("datastore", &r.name),
+            ResourceView::PveNetwork(_) => self.allows(&["resource", remote]),
+        }
+    }
+}
 
 pub(crate) fn init() {
     static ACCESS_CONTROL_CONFIG: pdm_api_types::AccessControlConfig =

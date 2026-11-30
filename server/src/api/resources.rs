@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, join_all};
 
@@ -25,9 +25,8 @@ use pdm_api_types::subscription::{
     NodeSubscriptionInfo, RemoteSubscriptionState, RemoteSubscriptions, SubscriptionLevel,
 };
 use pdm_api_types::views::LeaderboardType;
-use pdm_api_types::{Authid, CachedLocationInfo, PRIV_RESOURCE_AUDIT, VIEW_ID_SCHEMA};
+use pdm_api_types::{CachedLocationInfo, VIEW_ID_SCHEMA};
 use pdm_search::{Search, SearchTerm};
-use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
@@ -38,6 +37,7 @@ use proxmox_subscription::SubscriptionStatus;
 use pve_api_types::{ClusterResource, ClusterResourceNetworkType, ClusterResourceType};
 use serde::{Deserialize, Serialize};
 
+use crate::acl::ResourceAudit;
 use crate::api::remotes::RemoteIterator;
 use crate::api_cache::ApiCache;
 use crate::context::PdmApplication;
@@ -199,17 +199,12 @@ impl From<RemoteWithResources> for RemoteResources {
     }
 }
 
-fn check_remote_priv(user_info: &CachedUserInfo, auth_id: &Authid, remote: &str) -> bool {
-    user_info.lookup_privs(auth_id, &["resource", remote]) & PRIV_RESOURCE_AUDIT != 0
-}
-
 fn get_checked_view(
-    user_info: &CachedUserInfo,
-    auth_id: &Authid,
+    audit: &ResourceAudit,
     view: Option<&str>,
 ) -> Result<Option<views::View>, Error> {
     if let Some(view) = view {
-        user_info.check_privs(auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
+        audit.require(&["view", view])?;
     }
     views::get_optional_view(view)
 }
@@ -341,23 +336,14 @@ pub(crate) async fn get_resources_impl(
     let view = take_view_from_search(view, &mut filters)?;
     let view = view.as_deref();
 
-    let user_info = CachedUserInfo::new()?;
-    let mut opt_auth_id = None;
-    if let Some(ref rpcenv) = rpcenv {
-        let auth_id: Authid = rpcenv
-            .get_auth_id()
-            .context("no authid available")?
-            .parse()?;
-
-        // NOTE: Assumption is that the regular permission check is completely replaced by a check
-        // on the view ACL object *if* a view is selected.
-        if let Some(view) = &view {
-            user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
-        } else if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
+    let mut audit = rpcenv.as_deref().map(ResourceAudit::new).transpose()?;
+    if let Some(access) = &audit {
+        if let Some(view) = view {
+            access.require(&["view", view])?;
+            audit = None; // The view is a separate grant.
+        } else if !access.any_below(&["resource"])? {
             http_bail!(FORBIDDEN, "user has no access to resources");
         }
-
-        opt_auth_id = Some(auth_id);
     }
 
     let (remotes_config, _) = pdm_config::remotes::config()?;
@@ -368,13 +354,19 @@ pub(crate) async fn get_resources_impl(
     let remotes_only = is_remotes_only(&filters);
 
     for (remote_name, remote) in RemoteIterator::from_config(remotes_config) {
-        if let Some(view) = &view {
-            if view.can_skip_remote(&remote_name) {
-                continue;
-            }
-        } else if let Some(ref auth_id) = opt_auth_id {
-            let remote_privs = user_info.lookup_privs(auth_id, &["resource", &remote_name]);
-            if remote_privs & PRIV_RESOURCE_AUDIT == 0 {
+        if view
+            .as_ref()
+            .is_some_and(|v| v.can_skip_remote(&remote_name))
+        {
+            continue;
+        }
+        let remote_visible = audit
+            .as_ref()
+            .is_none_or(|a| a.allows(&["resource", &remote_name]));
+        if let Some(access) = &audit {
+            if !remote_visible
+                && (remotes_only || !access.any_below(&["resource", &remote_name])?)
+            {
                 continue;
             }
         }
@@ -391,8 +383,9 @@ pub(crate) async fn get_resources_impl(
         }
         let filter = filters.clone();
         let view = view.clone();
+        let audit = audit.clone();
         let handle = tokio::spawn(async move {
-            let (resources, error) = match get_resources_for_remote(&remote, max_age).await {
+            let (mut resources, error) = match get_resources_for_remote(&remote, max_age).await {
                 Ok(resources) => (resources, None),
                 Err(error) => {
                     tracing::debug!("failed to get resources from remote - {error}");
@@ -400,14 +393,23 @@ pub(crate) async fn get_resources_impl(
                 }
             };
 
+            if let Some(access) = audit {
+                resources.retain(|r| access.resource(&remote_name, r));
+            }
             let mut remote_with_resources = RemoteWithResources {
                 remote_name,
                 remote,
                 resources,
                 error,
             };
-            remote_with_resources
-                .filter_resources(view.as_ref(), resource_type, &filter, remotes_only)
+            let included = remote_with_resources.filter_resources(
+                view.as_ref(),
+                resource_type,
+                &filter,
+                remotes_only,
+            );
+            // A child grant does not include the remote itself or its fetch error.
+            (included && (remote_visible || !remote_with_resources.resources.is_empty()))
                 .then_some(remote_with_resources)
         });
 
@@ -683,17 +685,12 @@ pub async fn get_subscription_status(
 
     let mut futures = Vec::new();
 
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    let view = get_checked_view(&user_info, &auth_id, view.as_deref())?;
+    let audit = ResourceAudit::new(rpcenv)?;
+    let view = get_checked_view(&audit, view.as_deref())?;
 
     for (remote_name, remote) in remotes {
         // a view grants access to its resources, but not to the keys of their remotes
-        let show_keys = check_remote_priv(&user_info, &auth_id, &remote_name);
+        let show_keys = audit.allows(&["resource", &remote_name]);
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
@@ -785,9 +782,7 @@ pub async fn get_subscription_status(
     },
     access: {
         permission: &Permission::Anybody,
-        description: "The user needs to have at least `Resource.Audit` on one resources under `/resource`.
-        Only resources for which the user has `Resource.Audit` on `/resource/{remote_name}` will be
-        considered when calculating the top entities."
+        description: "Requires Resource.Audit on each ranked resource, or on the selected view."
     },
     returns: { type: TopEntities }
 )]
@@ -799,15 +794,10 @@ fn get_top_entities(
     leaderboard_type: Option<Vec<LeaderboardType>>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<TopEntities, Error> {
-    let user_info = CachedUserInfo::new()?;
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
+    let audit = ResourceAudit::new(rpcenv)?;
     if let Some(view) = &view {
-        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
-    } else if !user_info.any_privs_below(&auth_id, &["resource"], PRIV_RESOURCE_AUDIT)? {
+        audit.require(&["view", view])?;
+    } else if !audit.any_below(&["resource"])? {
         http_bail!(FORBIDDEN, "user has no access to resources");
     }
 
@@ -821,7 +811,7 @@ fn get_top_entities(
             // number of remotes to check.
             !view.can_skip_remote(remote_name)
         } else {
-            user_info.lookup_privs(&auth_id, &["resource", remote_name]) & PRIV_RESOURCE_AUDIT != 0
+            audit.any_below(&["resource", remote_name]).unwrap_or(false)
         }
     };
 
@@ -829,7 +819,7 @@ fn get_top_entities(
         if let Some(view) = &view {
             view.resource_matches(remote, resource)
         } else {
-            true
+            audit.resource(remote, resource)
         }
     };
 
@@ -1617,20 +1607,15 @@ async fn get_location_info(
 
     let mut futures = Vec::new();
 
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    let view = get_checked_view(&user_info, &auth_id, view.as_deref())?;
+    let audit = ResourceAudit::new(rpcenv)?;
+    let view = get_checked_view(&audit, view.as_deref())?;
 
     for (remote_name, remote) in remotes {
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
             }
-        } else if !check_remote_priv(&user_info, &auth_id, &remote_name) {
+        } else if !audit.allows(&["resource", &remote_name]) {
             continue;
         }
 
