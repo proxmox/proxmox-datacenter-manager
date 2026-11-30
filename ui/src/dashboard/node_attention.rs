@@ -5,7 +5,7 @@ use pdm_api_types::remote_updates::{
 };
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{PveNodeHaState, RemoteResources, Resource};
-use proxmox_yew_comp::{AclContext, utils::render_epoch};
+use proxmox_yew_comp::{AclContext, Status, utils::render_epoch};
 use pwt::prelude::*;
 use pwt::widget::{ActionIcon, Column, Panel, Row, Tooltip, container::span, error_message};
 
@@ -17,6 +17,10 @@ fn current(node: &NodeUpdateSummary, now: i64) -> bool {
     node.status == NodeUpdateStatus::Success
         && node.last_refresh > 0
         && (-300..=12 * 3600).contains(&now.saturating_sub(node.last_refresh))
+}
+
+fn has_nodes(inventory: &[RemoteResources]) -> bool {
+    inventory.iter().any(|remote| !remote.resources.is_empty())
 }
 
 pub(super) fn panel(
@@ -171,7 +175,13 @@ pub(super) fn panel(
     if summary.is_none() && updates.error.is_none() {
         rows.add_child(loading_column());
     } else if empty && updates.error.is_none() {
-        rows.add_child(tr!("No nodes needing attention"));
+        if !has_nodes(inventory) {
+            return panel.with_child(super::empty_panel_message(tr!("No nodes available")));
+        }
+        return panel.with_child(super::status_column(
+            Status::Success.into(),
+            tr!("No nodes needing attention"),
+        ));
     }
     panel.with_child(rows)
 }
@@ -179,6 +189,28 @@ pub(super) fn panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn healthy_state_requires_nodes_in_scope() {
+        let mut inventory = [RemoteResources {
+            remote: "pbs".into(),
+            resources: Vec::new(),
+            error: None,
+        }];
+        assert!(!has_nodes(&inventory));
+        inventory[0].resources.push(Resource::PbsNode(
+            pdm_api_types::resource::PbsNodeResource {
+                id: "remote/pbs/node/pbs".into(),
+                name: "pbs".into(),
+                uptime: 100,
+                cpu: 0.0,
+                maxcpu: 1.0,
+                mem: 0,
+                maxmem: 1024,
+            },
+        ));
+        assert!(has_nodes(&inventory));
+    }
 
     #[test]
     fn only_compare_recent_successes() {
