@@ -29,13 +29,15 @@ pub mod sdn_client;
 pub mod test_support;
 
 use anyhow::Error;
-use serde_json::Value;
+use serde_json::{Value, json};
+
+pub(crate) async fn send_api_command(command: &Value) -> Result<(), Error> {
+    let pid = proxmox_rest_server::read_pid(pdm_buildcfg::PDM_API_PID_FN)?;
+    let socket = proxmox_daemon::command_socket::path_from_pid(pid);
+    proxmox_daemon::command_socket::send(socket, command).await?;
+    Ok(())
+}
 
 pub(crate) async fn reload_api_certificate() -> Result<(), Error> {
-    let proxy_pid = proxmox_rest_server::read_pid(pdm_buildcfg::PDM_API_PID_FN)?;
-    let sock = proxmox_daemon::command_socket::path_from_pid(proxy_pid);
-    let _: Value =
-        proxmox_daemon::command_socket::send_raw(sock, "{\"command\":\"reload-certificate\"}\n")
-            .await?;
-    Ok(())
+    send_api_command(&json!({ "command": "reload-certificate" })).await
 }

@@ -140,10 +140,7 @@ pub async fn forget_remote(remote: String) -> Result<(), Error> {
         return Ok(());
     }
 
-    let pid = proxmox_rest_server::read_pid(pdm_buildcfg::PDM_API_PID_FN)?;
-    let socket = proxmox_daemon::command_socket::path_from_pid(pid);
-    proxmox_daemon::command_socket::send(socket, &forget_remote_command(&remote)).await?;
-    Ok(())
+    crate::send_api_command(&forget_remote_command(&remote)).await
 }
 
 /// Register the command through which other processes drop the state of a removed remote, see
