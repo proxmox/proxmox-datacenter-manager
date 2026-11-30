@@ -5,7 +5,7 @@ use pwt::css;
 use pwt::prelude::*;
 use pwt::state::SharedState;
 use pwt::widget::Fa;
-use pwt::widget::{Column, Container, Row, error_message};
+use pwt::widget::{Container, Row, error_message};
 use pwt::widget::{Panel, charts::PieChart};
 
 use pdm_api_types::remotes::RemoteType;
@@ -102,40 +102,54 @@ pub fn create_gauge_panel(
                 ),
             };
 
-            let chart = |percentage: f64, icon: Fa, title: String, extra_text: String| -> Column {
-                let subtitle = conf.subtitle.then_some(
+            let chart = |percentage: Option<f64>, icon: Fa, title: String, value: String| {
+                let graphic: Html = match percentage {
+                    Some(pct) => PieChart::gauge(title.clone(), pct)
+                        .class(css::Overflow::Auto)
+                        .text(format!("{:.0}%", pct * 100.))
+                        .angle_start(75.0)
+                        .angle_end(285.0)
+                        .show_tooltip(false)
+                        .into(),
+                    None => Container::new()
+                        .class(css::AlignSelf::Center)
+                        .padding_bottom(2)
+                        .with_child(icon.clone().large_4x())
+                        .into(),
+                };
+                let subtitle = (conf.subtitle || percentage.is_none()).then(|| {
                     Row::new()
                         .gap(1)
                         .class(css::AlignItems::Center)
                         .class(css::JustifyContent::Center)
-                        .with_child(icon)
-                        .with_child(&title),
-                );
-                Column::new()
-                    .flex(1.0)
-                    .width("0") // correct flex base size for calculation
-                    .max_height(250)
-                    .with_child(
-                        PieChart::gauge(title, percentage)
-                            .class(css::Overflow::Auto)
-                            .text(format!("{:.0}%", percentage * 100.))
-                            .angle_start(75.0)
-                            .angle_end(285.0)
-                            .show_tooltip(false),
-                    )
-                    .with_optional_child(subtitle)
-                    .with_child(
-                        Container::new()
-                            .padding_top(1)
-                            .class(css::TextAlign::Center)
-                            .with_child(extra_text),
-                    )
+                        .with_optional_child(percentage.map(|_| icon))
+                        .with_child(title)
+                });
+                html! {<>
+                    {graphic}
+                    {for subtitle.map(Html::from)}
+                    {Container::new().padding_top(1).with_child(value)}
+                </>}
             };
 
-            Row::new()
-                .flex(1.0)
-                .class(css::AlignItems::Center)
-                .padding(4)
+            let byte_chart = |(used, total): (u64, u64), icon, title| {
+                if total == 0 {
+                    chart(None, icon, title, tr!("Unavailable"))
+                } else {
+                    chart(
+                        Some(used as f64 / total as f64),
+                        icon,
+                        title,
+                        tr!("{0} of {1}", HumanByte::from(used), HumanByte::from(total)),
+                    )
+                }
+            };
+
+            Container::new()
+                .class("pdm-gauge-grid")
+                .class(css::TextAlign::Center)
+                .padding_y(4)
+                .padding_x(2)
                 .with_optional_child(cpu.map(|(used, total)| {
                     let pct = if total == 0.0 { 0.0 } else { used / total };
                     let extra_text = match remote_type {
@@ -155,32 +169,14 @@ pub fn create_gauge_panel(
                             )
                         }
                     };
-                    chart(pct, Fa::new("cpu"), tr!("CPU"), extra_text)
+                    chart(Some(pct), Fa::new("cpu"), tr!("CPU"), extra_text)
                 }))
-                .with_optional_child(mem.map(|(used, total)| {
-                    chart(
-                        if total == 0 {
-                            0.0
-                        } else {
-                            used as f64 / total as f64
-                        },
-                        Fa::new("memory"),
-                        tr!("Memory"),
-                        tr!("{0} of {1}", HumanByte::from(used), HumanByte::from(total)),
-                    )
-                }))
-                .with_optional_child(storage.map(|(used, total)| {
-                    chart(
-                        if total == 0 {
-                            0.0
-                        } else {
-                            used as f64 / total as f64
-                        },
-                        Fa::new("database"),
-                        tr!("Storage"),
-                        tr!("{0} of {1}", HumanByte::from(used), HumanByte::from(total)),
-                    )
-                }))
+                .with_optional_child(
+                    mem.map(|usage| byte_chart(usage, Fa::new("memory"), tr!("Memory"))),
+                )
+                .with_optional_child(
+                    storage.map(|usage| byte_chart(usage, Fa::new("database"), tr!("Storage"))),
+                )
         }))
         .with_optional_child(is_loading.then_some(loading_column()))
         .with_optional_child(
