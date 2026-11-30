@@ -336,6 +336,9 @@ pub enum WidgetType {
         #[serde(default, skip_serializing_if = "LeaderboardGraphType::is_default")]
         graph_type: LeaderboardGraphType,
     },
+    TaskList {
+        mode: TaskListMode,
+    },
     TaskSummary {
         grouping: TaskSummaryGrouping,
     },
@@ -426,6 +429,14 @@ impl LeaderboardGraphType {
 pub enum TaskSummaryGrouping {
     Category,
     Remote,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Hash, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskListMode {
+    Failed,
+    Running,
+    Migrations,
 }
 
 #[cfg(test)]
@@ -538,6 +549,9 @@ mod test {
         let widgets = [
             serde_json::json!({ "widget-type": "updates", "title": "Updates" }),
             serde_json::json!({ "widget-type": "ceph" }),
+            serde_json::json!({ "widget-type": "task-list", "mode": "failed" }),
+            serde_json::json!({ "widget-type": "task-list", "mode": "running" }),
+            serde_json::json!({ "widget-type": "task-list", "mode": "migrations" }),
             serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-memory" }),
             serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "storage-usage" }),
             serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-net-in" }),

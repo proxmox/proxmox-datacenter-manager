@@ -20,7 +20,7 @@ use crate::dashboard::view::row_element::RowElement;
 use crate::dashboard::view::widget_options::{WidgetOptions, widget_type_name};
 
 use pdm_api_types::views::{
-    LeaderboardType, RowWidget, TaskSummaryGrouping, ViewLayout, WidgetType,
+    LeaderboardType, RowWidget, TaskListMode, TaskSummaryGrouping, ViewLayout, WidgetType,
 };
 
 #[derive(Properties, PartialEq)]
@@ -717,6 +717,9 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
         WidgetType::Leaderboard {
             leaderboard_type: LeaderboardType::GuestCpu,
             graph_type: Default::default(),
+        },
+        WidgetType::TaskList {
+            mode: TaskListMode::Failed,
         },
         WidgetType::TaskSummary {
             grouping: TaskSummaryGrouping::Category,

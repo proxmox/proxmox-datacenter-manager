@@ -9,8 +9,8 @@ use pwt_macros::builder;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::GuestType;
 use pdm_api_types::views::{
-    LeaderboardGraphType, LeaderboardType, NodeResourceType, RowWidget, TaskSummaryGrouping,
-    WidgetType,
+    LeaderboardGraphType, LeaderboardType, NodeResourceType, RowWidget, TaskListMode,
+    TaskSummaryGrouping, WidgetType,
 };
 
 use super::leaderboard_label;
@@ -27,6 +27,7 @@ pub fn widget_type_name(widget_type: &WidgetType) -> String {
         WidgetType::Sdn => tr!("SDN Panel"),
         WidgetType::Ceph => tr!("Ceph Panel"),
         WidgetType::Leaderboard { .. } => tr!("Leaderboard"),
+        WidgetType::TaskList { .. } => tr!("Task List"),
         WidgetType::TaskSummary { .. } => tr!("Task Summary"),
         WidgetType::ResourceTree => tr!("Resource Tree"),
         WidgetType::NodeResourceGauge { .. } => tr!("Resource Usage"),
@@ -189,6 +190,18 @@ impl Component for WidgetOptionsComp {
                     ),
                 );
             }
+            WidgetType::TaskList { mode } => panel.add_field(
+                tr!("Tasks"),
+                option_selector(
+                    *mode,
+                    vec![
+                        (TaskListMode::Failed, tr!("Failed")),
+                        (TaskListMode::Running, tr!("Running")),
+                        (TaskListMode::Migrations, tr!("Migrations")),
+                    ],
+                    set_type.reform(|mode| WidgetType::TaskList { mode }),
+                ),
+            ),
             WidgetType::TaskSummary { grouping } => {
                 panel.add_field(
                     tr!("Grouping"),

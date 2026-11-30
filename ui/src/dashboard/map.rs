@@ -26,60 +26,20 @@ use pwt_macros::{builder, widget};
 
 use crate::dashboard::loading_column;
 use crate::remotes::remote_status_display;
-use crate::{LoadResult, navigate_to, pdm_client};
+use crate::{LoadResult, navigate_to};
 
 use pdm_api_types::CachedLocationInfo;
 use pdm_api_types::Location as RemoteLocation;
 use pdm_api_types::firewall::GuestKind;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{RemoteInfo, RemoteStatus, ResourcesStatus};
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid};
+use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid, RunningMigration};
 
-/// A running migration of a guest to another remote.
-#[derive(Clone, PartialEq, Debug)]
-pub struct RunningMigration {
-    /// The UPID of the task of the migration.
-    upid: RemoteUpid,
-    /// The remote the guest is migrated away from.
-    remote: String,
-    /// The node the guest is migrated away from.
-    node: String,
-    /// The migrated guest, for example `VM 100`.
-    guest: String,
-    /// The remote the guest is migrated to.
-    target_remote: String,
-    /// The node the guest is migrated to.
-    target_node: String,
-}
-
-/// Loads the running guest migrations to other remotes.
-///
-/// Migrations inside of a cluster are left out, and so are migrations whose target is not known or
-/// not visible to the user.
-pub async fn load_running_migrations(
-    view: Option<AttrValue>,
-) -> Result<Vec<RunningMigration>, Error> {
-    let migrations = pdm_client().running_migrations(view.as_deref()).await?;
-    Ok(migrations
-        .into_iter()
-        .filter_map(|migration| {
-            let target_remote = migration
-                .target_remote
-                .filter(|target| *target != migration.remote)?;
-            let guest = match migration.guest_type {
-                GuestKind::Qemu => format!("VM {}", migration.vmid),
-                GuestKind::Lxc => format!("CT {}", migration.vmid),
-            };
-            Some(RunningMigration {
-                upid: migration.upid,
-                remote: migration.remote,
-                node: migration.node,
-                guest,
-                target_remote,
-                target_node: migration.target_node?,
-            })
-        })
-        .collect())
+pub(super) fn migration_guest(migration: &RunningMigration) -> String {
+    match migration.guest_type {
+        GuestKind::Qemu => tr!("VM {0}", migration.vmid),
+        GuestKind::Lxc => tr!("CT {0}", migration.vmid),
+    }
 }
 
 /// Returns the index of the point of a node.
@@ -105,7 +65,11 @@ fn migration_route(
     migration: &RunningMigration,
 ) -> Option<(usize, usize)> {
     let from = find_point(points, &migration.remote, &migration.node)?;
-    let to = find_point(points, &migration.target_remote, &migration.target_node)?;
+    let target = migration.target_remote.as_deref()?;
+    if target == migration.remote {
+        return None;
+    }
+    let to = find_point(points, target, migration.target_node.as_deref()?)?;
     Some((from, to))
 }
 
@@ -251,12 +215,13 @@ impl DashboardMapComp {
                 let tooltip = Row::new()
                     .gap(2)
                     .class(css::AlignItems::Center)
-                    .with_child(span(&migration.guest))
+                    .with_child(span(migration_guest(migration)))
                     .with_child(span(format!("{}/{}", migration.remote, migration.node)))
                     .with_child(Fa::new("long-arrow-right"))
                     .with_child(span(format!(
                         "{}/{}",
-                        migration.target_remote, migration.target_node
+                        migration.target_remote.as_deref()?,
+                        migration.target_node.as_deref()?
                     )));
                 let connection = MapConnection::new(from, to)
                     .label(tr!("Migration"))
@@ -761,9 +726,10 @@ mod test {
                 .unwrap(),
             remote: "a".to_string(),
             node: "a1".to_string(),
-            guest: "VM 100".to_string(),
-            target_remote: target_remote.to_string(),
-            target_node: target_node.to_string(),
+            guest_type: super::GuestKind::Qemu,
+            vmid: 100,
+            target_remote: Some(target_remote.to_string()),
+            target_node: Some(target_node.to_string()),
         }
     }
 

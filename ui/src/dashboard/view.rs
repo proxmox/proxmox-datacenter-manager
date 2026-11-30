@@ -28,14 +28,14 @@ use crate::dashboard::refresh_config_edit::{
     RefreshConfig, refresh_config_id,
 };
 use crate::dashboard::subscription_info::create_subscriptions_dialog;
-use crate::dashboard::tasks::get_task_options;
 use crate::dashboard::{
-    DashboardStatusRow, RunningMigration, create_ceph_panel, create_gauge_panel,
-    create_guest_panel, create_map_panel, create_node_panel, create_pbs_datastores_panel,
+    DashboardStatusRow, create_ceph_panel, create_gauge_panel, create_guest_panel,
+    create_map_panel, create_node_panel, create_pbs_datastores_panel,
     create_refresh_config_edit_window, create_remote_panel, create_resource_tree, create_sdn_panel,
     create_subscription_panel, create_task_summary_panel, create_title_with_icon,
-    create_top_entities_panel, create_updates_panel, load_running_migrations,
+    create_top_entities_panel, create_updates_panel,
 };
+use crate::dashboard::{task_list, tasks::get_task_options};
 use crate::guests::GuestEntry;
 use crate::pve::blocked_reason;
 use crate::remotes::AddWizard;
@@ -49,12 +49,12 @@ use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{GuestType, RemoteResources, Resource, ResourcesStatus};
 use pdm_api_types::subscription::RemoteSubscriptions;
 use pdm_api_types::views::{
-    LeaderboardType, NodeResourceType, RowWidget, TaskSummaryGrouping, ViewConfig, ViewLayout,
-    ViewTemplate, WidgetType,
+    LeaderboardType, NodeResourceType, RowWidget, TaskListMode, TaskSummaryGrouping, ViewConfig,
+    ViewLayout, ViewTemplate, WidgetType,
 };
 use pdm_api_types::{
-    CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid, TaskFilters,
-    TaskStatistics,
+    CachedLocationInfo, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid, RunningMigration,
+    TaskFilters, TaskListItem, TaskStatistics,
 };
 use pdm_client::types::TopEntities;
 use pdm_search::{Search, SearchTerm};
@@ -135,6 +135,7 @@ pub enum LoadingResult {
     Resources(Result<ResourcesStatus, Error>),
     /// The calculated leaderboards with their data.
     TopEntities(Result<(Vec<LeaderboardType>, TopEntities), proxmox_client::Error>),
+    TaskList(TaskListMode, Result<Vec<TaskListItem>, Error>),
     TaskStatistics(Result<TaskStatistics, Error>),
     SubscriptionInfo(Result<Vec<RemoteSubscriptions>, Error>),
     Locations(Result<HashMap<String, CachedLocationInfo>, Error>),
@@ -157,7 +158,7 @@ pub enum Msg {
     /// Open the bulk action dialog for the guests of a view, or close it with `None`.
     BulkAction(Option<BulkGuestAction>),
     /// Open the task progress viewer for a started single-remote bulk task, or close with `None`.
-    ShowTask(Option<RemoteUpid>),
+    ShowTask(Option<(RemoteUpid, Option<i64>)>),
     Edit(EditingMessage),
     LayoutUpdate(ViewLayout),
     LayoutSaved(
@@ -193,7 +194,7 @@ struct ViewComp {
     /// Open bulk action dialog with the action and view guests captured when chosen.
     bulk_dialog: Option<(BulkGuestAction, Rc<Vec<GuestEntry>>)>,
     /// Open task viewer for a single-remote bulk action started from this view.
-    shown_task: Option<RemoteUpid>,
+    shown_task: Option<(RemoteUpid, Option<i64>)>,
 
     remote_list: Option<RemoteList>,
     _remote_list_handle: Option<ContextHandle<RemoteList>>,
@@ -218,6 +219,7 @@ struct WidgetRenderArgs {
     top_entities:
         SharedState<LoadResult<(Vec<LeaderboardType>, TopEntities), proxmox_client::Error>>,
     statistics: SharedState<LoadResult<TaskStatistics, Error>>,
+    task_lists: SharedState<HashMap<TaskListMode, LoadResult<Vec<TaskListItem>, Error>>>,
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
     migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
     updates: SharedState<LoadResult<UpdateSummary, Error>>,
@@ -230,14 +232,14 @@ fn render_widget(
     item: &RowWidget,
     render_args: WidgetRenderArgs,
     refresh_config: RefreshConfig,
-    may_add_remotes: bool,
-    may_audit_remotes: bool,
+    acl: &AclContext,
 ) -> Html {
     let WidgetRenderArgs {
         status,
         subscriptions,
         top_entities,
         statistics,
+        task_lists,
         locations,
         migrations,
         updates,
@@ -247,13 +249,14 @@ fn render_widget(
 
     let (task_hours, task_since) = get_task_options(refresh_config.task_last_hours);
 
+    let may_audit_remotes = acl.any_privs_below(&["resource"], PRIV_RESOURCE_AUDIT);
     let mut widget = match &item.r#type {
         WidgetType::Nodes { remote_type } => create_node_panel(*remote_type, status),
         WidgetType::Guests { guest_type } => {
             create_guest_panel(guest_type.map(|g| g.into()), status)
         }
         WidgetType::Remotes { show_wizard } => {
-            let show_wizard = *show_wizard && may_add_remotes;
+            let show_wizard = *show_wizard && acl.check_privs(&["resource"], PRIV_RESOURCE_MODIFY);
             create_remote_panel(
                 status,
                 show_wizard.then_some(link.callback(|_| Msg::CreateWizard(Some(RemoteType::Pve)))),
@@ -271,6 +274,14 @@ fn render_widget(
             leaderboard_type,
             graph_type,
         } => create_top_entities_panel(top_entities, *leaderboard_type, *graph_type),
+        WidgetType::TaskList { mode } => {
+            let open = link.callback(|task| Msg::ShowTask(Some(task)));
+            if *mode == TaskListMode::Migrations {
+                task_list::migrations_panel(&migrations.read(), acl, open)
+            } else {
+                task_list::tasks_panel(task_lists.read().get(mode), *mode, acl, open)
+            }
+        }
         WidgetType::TaskSummary { grouping } => {
             let remotes = match grouping {
                 TaskSummaryGrouping::Category => None,
@@ -351,6 +362,14 @@ fn default_widget_title(
             };
             (icon, leaderboard_label(*leaderboard_type))
         }
+        WidgetType::TaskList { mode } => (
+            "list",
+            match mode {
+                TaskListMode::Failed => tr!("Failed Tasks (Last {0}h)", task_hours),
+                TaskListMode::Running => tr!("Running Tasks"),
+                TaskListMode::Migrations => tr!("Running Migrations"),
+            },
+        ),
         WidgetType::TaskSummary { grouping } => match grouping {
             TaskSummaryGrouping::Category => (
                 "list",
@@ -482,7 +501,10 @@ impl ViewComp {
         let link = ctx.link().clone();
         let view = ctx.props().view.clone();
         self.async_pool.spawn(async move {
-            let res = load_running_migrations(view).await;
+            let res = pdm_client()
+                .running_migrations(view.as_deref())
+                .await
+                .map_err(Error::from);
             link.send_message(Msg::LoadingResult(LoadingResult::Migrations(res)));
         });
     }
@@ -562,6 +584,27 @@ impl ViewComp {
                     }
                 };
 
+                let lists_future =
+                    futures::future::join_all(required.task_lists.iter().map(|&mode| {
+                        let view = view.as_deref();
+                        let link = &link;
+                        async move {
+                            let res = pdm_client()
+                                .list_remote_tasks(
+                                    &task_list::filters(mode, since),
+                                    None,
+                                    None,
+                                    None,
+                                    view,
+                                )
+                                .await
+                                .map_err(Error::from);
+                            link.send_message(Msg::LoadingResult(LoadingResult::TaskList(
+                                mode, res,
+                            )));
+                        }
+                    }));
+
                 let subs_future = async {
                     if required.subscriptions {
                         let res = load_subscriptions(view.as_deref(), force_subscriptions).await;
@@ -618,6 +661,7 @@ impl ViewComp {
                     status_future,
                     entities_future,
                     tasks_future,
+                    lists_future,
                     subs_future,
                     location_future,
                     updates_future,
@@ -638,6 +682,8 @@ struct RequiredApiCalls {
     status: bool,
     leaderboards: Vec<LeaderboardType>,
     task_statistics: bool,
+    task_lists: Vec<TaskListMode>,
+    migration_list: bool,
     subscriptions: bool,
     locations: bool,
     migrations: bool,
@@ -682,6 +728,17 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                         } => {
                             if !api_calls.leaderboards.contains(&leaderboard_type) {
                                 api_calls.leaderboards.push(leaderboard_type);
+                            }
+                        }
+                        WidgetType::TaskList {
+                            mode: TaskListMode::Migrations,
+                        } => {
+                            api_calls.migrations = true;
+                            api_calls.migration_list = true;
+                        }
+                        WidgetType::TaskList { mode } => {
+                            if !api_calls.task_lists.contains(&mode) {
+                                api_calls.task_lists.push(mode);
                             }
                         }
                         WidgetType::TaskSummary { .. } => api_calls.task_statistics = true,
@@ -820,6 +877,7 @@ impl Component for ViewComp {
                 status: SharedState::new(LoadResult::new()),
                 top_entities: SharedState::new(LoadResult::new()),
                 statistics: SharedState::new(LoadResult::new()),
+                task_lists: SharedState::new(HashMap::new()),
                 subscriptions: SharedState::new(LoadResult::new()),
                 locations: SharedState::new(LoadResult::new()),
                 migrations: SharedState::new(LoadResult::new()),
@@ -858,6 +916,13 @@ impl Component for ViewComp {
                 LoadingResult::TopEntities(top_entities) => {
                     self.render_args.top_entities.write().update(top_entities)
                 }
+                LoadingResult::TaskList(mode, result) => self
+                    .render_args
+                    .task_lists
+                    .write()
+                    .entry(mode)
+                    .or_default()
+                    .update(result),
                 LoadingResult::TaskStatistics(task_statistics) => {
                     self.render_args.statistics.write().update(task_statistics)
                 }
@@ -873,6 +938,10 @@ impl Component for ViewComp {
                         migrations.read().error.as_ref().map(crate::error_text)
                     };
                     let old_error = error_text(&self.render_args.migrations);
+                    let list_changed = self.template.data.as_ref().is_some_and(|template| {
+                        required_api_calls(&template.layout).migration_list
+                    }) && self.render_args.migrations.read().data.as_ref()
+                        != migrations.as_ref().ok();
                     {
                         let mut result = self.render_args.migrations.write();
                         // a failed load does not tell which migrations still run, so show none
@@ -882,9 +951,8 @@ impl Component for ViewComp {
                         }
                         result.update(migrations);
                     }
-                    // The map follows the migrations on its own, and they are loaded much too
-                    // often to render the whole view each time. Only their error is shown here.
-                    return error_text(&self.render_args.migrations) != old_error;
+                    // The map follows the migrations on its own.
+                    return list_changed || error_text(&self.render_args.migrations) != old_error;
                 }
                 LoadingResult::Updates(updates) => {
                     self.render_args.updates.write().update(updates);
@@ -1096,6 +1164,7 @@ impl Component for ViewComp {
         self.load_guard = None;
         self.render_args.subscriptions.write().clear();
         self.render_args.top_entities.write().clear();
+        self.render_args.task_lists.write().clear();
         // the old pool took a pending request with it
         self.migrations_loading = false;
         // they belong to the old view
@@ -1122,7 +1191,7 @@ impl Component for ViewComp {
         let may_add_remotes = self
             .acl_context
             .check_privs(&["resource"], PRIV_RESOURCE_MODIFY);
-        let may_audit_remotes = self.may_audit_remotes();
+        let acl = self.acl_context.clone();
 
         let state = match props.view {
             Some(_) => DefaultDashboard::Widgets,
@@ -1250,8 +1319,7 @@ impl Component for ViewComp {
                             widget,
                             args.clone(),
                             refresh_config.clone(),
-                            may_add_remotes,
-                            may_audit_remotes,
+                            &acl,
                         )
                     }
                 })
@@ -1303,11 +1371,19 @@ impl Component for ViewComp {
             )
             .show_remote(true)
             .on_sent(ctx.link().callback(|_| Msg::Reload(true)))
-            .on_task(ctx.link().callback(|upid| Msg::ShowTask(Some(upid))))
+            .on_task(
+                ctx.link()
+                    .callback(|upid| Msg::ShowTask(Some((upid, None)))),
+            )
         }));
-        view.add_optional_child(self.shown_task.as_ref().map(|upid| {
+        view.add_optional_child(self.shown_task.as_ref().map(|(upid, endtime)| {
             TaskViewer::new(upid.to_string())
-                .base_url(format!("/pve/remotes/{}/tasks", upid.remote()))
+                .endtime(*endtime)
+                .base_url(format!(
+                    "/{}/remotes/{}/tasks",
+                    upid.remote_type(),
+                    upid.remote()
+                ))
                 .on_close(ctx.link().callback(|_| Msg::ShowTask(None)))
         }));
 
