@@ -200,26 +200,18 @@ impl From<RemoteWithResources> for RemoteResources {
 }
 
 fn check_remote_priv(user_info: &CachedUserInfo, auth_id: &Authid, remote: &str) -> bool {
-    user_info
-        .check_privs(auth_id, &["resource", remote], PRIV_RESOURCE_AUDIT, false)
-        .is_ok()
+    user_info.lookup_privs(auth_id, &["resource", remote]) & PRIV_RESOURCE_AUDIT != 0
 }
 
-/// When returning true, all remotes are allowed and no per-remote permission check should be
-/// necessary
-fn check_all_remotes_allowed(
+fn get_checked_view(
     user_info: &CachedUserInfo,
     auth_id: &Authid,
     view: Option<&str>,
-) -> Result<bool, Error> {
-    Ok(if let Some(view) = view {
+) -> Result<Option<views::View>, Error> {
+    if let Some(view) = view {
         user_info.check_privs(auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
-        false
-    } else {
-        user_info
-            .check_privs(auth_id, &["resource"], PRIV_RESOURCE_AUDIT, false)
-            .is_ok()
-    })
+    }
+    views::get_optional_view(view)
 }
 
 #[api(
@@ -697,23 +689,21 @@ pub async fn get_subscription_status(
         .parse()?;
     let user_info = CachedUserInfo::new()?;
 
-    let allow_all = check_all_remotes_allowed(&user_info, &auth_id, view.as_deref())?;
-
-    let view = views::get_optional_view(view.as_deref())?;
+    let view = get_checked_view(&user_info, &auth_id, view.as_deref())?;
 
     for (remote_name, remote) in remotes {
+        // a view grants access to its resources, but not to the keys of their remotes
+        let show_keys = check_remote_priv(&user_info, &auth_id, &remote_name);
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
             }
-        } else if !allow_all && !check_remote_priv(&user_info, &auth_id, &remote_name) {
+        } else if !show_keys {
             continue;
         }
 
         let view = view.clone();
         let app_clone = app.clone();
-        // a view grants access to its resources, but not to the keys of their remotes
-        let show_keys = check_remote_priv(&user_info, &auth_id, &remote_name);
 
         let future = async move {
             let (node_status, error) =
@@ -1632,16 +1622,14 @@ async fn get_location_info(
         .parse()?;
     let user_info = CachedUserInfo::new()?;
 
-    let allow_all = check_all_remotes_allowed(&user_info, &auth_id, view.as_deref())?;
-
-    let view = views::get_optional_view(view.as_deref())?;
+    let view = get_checked_view(&user_info, &auth_id, view.as_deref())?;
 
     for (remote_name, remote) in remotes {
         if let Some(view) = &view {
             if view.can_skip_remote(&remote_name) {
                 continue;
             }
-        } else if !allow_all && !check_remote_priv(&user_info, &auth_id, &remote_name) {
+        } else if !check_remote_priv(&user_info, &auth_id, &remote_name) {
             continue;
         }
 
