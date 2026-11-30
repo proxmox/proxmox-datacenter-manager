@@ -202,6 +202,7 @@ impl yew::Component for LxcPanelComp {
                     move |_| {
                         Container::new()
                             .class(FlexFit)
+                            .class("pdm-guest-config")
                             .with_child(
                                 Column::new()
                                     .padding(4)

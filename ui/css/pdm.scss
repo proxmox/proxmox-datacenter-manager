@@ -25,6 +25,15 @@
     }
 }
 
+.pdm-guest-config {
+    container-type: size;
+
+    // Leave room for the section title. Long grids then scroll below their own toolbar.
+    > .pwt-flex-direction-column > .pwt-flex-fit {
+        max-height: 80cqh;
+    }
+}
+
 .pdm-type-icon {
     position: relative;
 
