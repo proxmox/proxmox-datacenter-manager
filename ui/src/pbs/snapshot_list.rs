@@ -29,8 +29,8 @@ use pwt::{AsyncPool, css};
 
 use pbs_api_types::percent_encoding::percent_encode_component;
 use pbs_api_types::{
-    BackupContent, BackupGroup, BackupNamespace, BackupType, CryptMode, NamespaceListItem,
-    SnapshotListItem, SnapshotVerifyState, VerifyState,
+    BackupContent, BackupDir, BackupGroup, BackupNamespace, BackupType, CryptMode, Fingerprint,
+    NamespaceListItem, SnapshotListItem, SnapshotVerifyState, VerifyState,
 };
 
 use proxmox_yew_comp::http_stream::Stream;
@@ -206,11 +206,21 @@ impl GroupEntry {
     }
 }
 
+/// An archive of a snapshot, with the key that the snapshot was encrypted with.
+#[derive(PartialEq, Clone)]
+struct FileEntry {
+    ns: Rc<BackupNamespace>,
+    backup: BackupDir,
+    fingerprint: Option<Fingerprint>,
+    file: BackupContent,
+}
+
 #[derive(PartialEq, Clone)]
 enum SnapshotTreeEntry {
     Namespace(NamespaceEntry),
     Group(GroupEntry),
     Snapshot(Rc<BackupNamespace>, SnapshotListItem),
+    File(FileEntry),
 }
 
 impl SnapshotTreeEntry {
@@ -219,7 +229,7 @@ impl SnapshotTreeEntry {
         match self {
             SnapshotTreeEntry::Group(entry) => entry.latest.as_ref(),
             SnapshotTreeEntry::Snapshot(_, snapshot) => Some(snapshot),
-            SnapshotTreeEntry::Namespace(_) => None,
+            SnapshotTreeEntry::Namespace(_) | SnapshotTreeEntry::File(_) => None,
         }
     }
 
@@ -232,6 +242,7 @@ impl SnapshotTreeEntry {
     fn size(&self) -> Option<u64> {
         match self {
             SnapshotTreeEntry::Snapshot(_, snapshot) => snapshot.size,
+            SnapshotTreeEntry::File(entry) => entry.file.size,
             _ => None,
         }
     }
@@ -259,6 +270,10 @@ impl SnapshotTreeEntry {
                 snapshot.size?;
                 Some(snapshot_encryption(snapshot))
             }
+            SnapshotTreeEntry::File(entry) => {
+                entry.file.size?;
+                file_encryption(&entry.file)
+            }
             SnapshotTreeEntry::Namespace(_) => None,
         }
     }
@@ -268,7 +283,7 @@ impl SnapshotTreeEntry {
         let count = match self {
             SnapshotTreeEntry::Namespace(entry) => &entry.verify,
             SnapshotTreeEntry::Group(entry) => &entry.verify,
-            SnapshotTreeEntry::Snapshot(..) => return None,
+            SnapshotTreeEntry::Snapshot(..) | SnapshotTreeEntry::File(_) => return None,
         };
         (count.total() > 0).then_some(count)
     }
@@ -290,6 +305,10 @@ impl ExtractPrimaryKey for SnapshotTreeEntry {
             SnapshotTreeEntry::Snapshot(ns, entry) => {
                 Key::from(format!("snapshot:{ns}:{}", entry.backup))
             }
+            SnapshotTreeEntry::File(entry) => Key::from(format!(
+                "file:{}:{}:{}",
+                entry.ns, entry.backup, entry.file.filename
+            )),
         }
     }
 }
@@ -304,6 +323,9 @@ fn compare_entries(a: &SnapshotTreeEntry, b: &SnapshotTreeEntry) -> Ordering {
             a.backup.cmp(&b.backup)
         }
         (SnapshotTreeEntry::Namespace(a), SnapshotTreeEntry::Namespace(b)) => a.ns.cmp(&b.ns),
+        (SnapshotTreeEntry::File(a), SnapshotTreeEntry::File(b)) => {
+            a.file.filename.cmp(&b.file.filename)
+        }
         (SnapshotTreeEntry::Group(_), SnapshotTreeEntry::Namespace(_)) => Ordering::Less,
         (SnapshotTreeEntry::Namespace(_), SnapshotTreeEntry::Group(_)) => Ordering::Greater,
         _ => Ordering::Equal,
@@ -592,7 +614,20 @@ impl SnapshotListComp {
             if let SnapshotTreeEntry::Group(entry) = group.record_mut() {
                 entry.add(&item, now);
             }
-            group.append(SnapshotTreeEntry::Snapshot(ns, item));
+            let mut files = item.files.clone();
+            files.sort_by(|a, b| a.filename.cmp(&b.filename));
+            let backup = item.backup.clone();
+            let fingerprint = item.fingerprint.clone();
+            let mut snapshot = group.append(SnapshotTreeEntry::Snapshot(ns.clone(), item));
+            snapshot.set_expanded(self.expanded.contains(&snapshot.key()));
+            for file in files {
+                snapshot.append(SnapshotTreeEntry::File(FileEntry {
+                    ns: ns.clone(),
+                    backup: backup.clone(),
+                    fingerprint: fingerprint.clone(),
+                    file,
+                }));
+            }
             changed_nodes.insert(group_key);
         }
 
@@ -853,7 +888,8 @@ fn render_name(item: &SnapshotTreeEntry) -> Html {
             },
             entry.group.to_string(),
         ),
-        SnapshotTreeEntry::Snapshot(_, entry) => ("file-o", entry.backup.to_string()),
+        SnapshotTreeEntry::Snapshot(_, entry) => ("folder-o", entry.backup.to_string()),
+        SnapshotTreeEntry::File(entry) => ("file-o", entry.file.filename.clone()),
     };
     let protected = matches!(item, SnapshotTreeEntry::Snapshot(_, entry) if entry.protected);
     // the title shows a name cut by a narrow column
@@ -920,9 +956,9 @@ fn render_encryption(item: &SnapshotTreeEntry) -> Html {
     let content = html! {<>{icon}<span>{text}</span></>};
     // a group may have snapshots with different keys
     let key = match item {
-        SnapshotTreeEntry::Snapshot(_, snapshot) if encryption != Encryption::None => {
-            snapshot.fingerprint.as_ref()
-        }
+        _ if encryption == Encryption::None => None,
+        SnapshotTreeEntry::Snapshot(_, snapshot) => snapshot.fingerprint.as_ref(),
+        SnapshotTreeEntry::File(entry) => entry.fingerprint.as_ref(),
         _ => None,
     };
     match key {
@@ -1013,7 +1049,7 @@ fn render_verification(entry: &SnapshotTreeEntry) -> Html {
         SnapshotTreeEntry::Namespace(entry) if entry.verify.total() > 0 => {
             render_verify_counts(&entry.verify, true)
         }
-        SnapshotTreeEntry::Namespace(_) => "".into(),
+        SnapshotTreeEntry::Namespace(_) | SnapshotTreeEntry::File(_) => "".into(),
         SnapshotTreeEntry::Group(entry) => render_verify_counts(&entry.verify, false),
         SnapshotTreeEntry::Snapshot(_, entry) => match &entry.verification {
             Some(state) => {
