@@ -74,64 +74,45 @@
     height: map-get($line-height, "label-large");
 }
 
+.fa-cpu, .fa-memory, .fa-cdrom, .fa-sdn-vnet, .fa-sdn {
+    &::before {
+        content: " ";
+        mask-size: contain;
+        mask-repeat: no-repeat;
+        mask-position: center;
+        width: 1em;
+        height: 1em;
+        vertical-align: bottom;
+        display: inline-block;
+        background-color: var(--pwt-color);
+    }
+
+    .pwt-nav-link &::before,
+    .pwt-panel-header-text &::before,
+    .pwt-datatable-content &::before {
+        font-size: 16px;
+    }
+}
+
 .fa-cpu::before {
-    content: " ";
     mask-image: url(./images/icon-cpu.svg);
-    mask-size: 16px 16px;
-    mask-repeat: no-repeat;
-    width: 16px;
-    height: 16px;
-    vertical-align: bottom;
-    display: inline-block;
-    background-color: var(--pwt-color);
 }
 
 .fa-memory::before {
-    content: " ";
     mask-image: url(./images/icon-memory.svg);
-    mask-size: 16px 16px;
-    mask-repeat: no-repeat;
-    width: 16px;
-    height: 16px;
-    vertical-align: bottom;
-    display: inline-block;
-    background-color: var(--pwt-color);
 }
 
 .fa-cdrom::before {
-    content: " ";
     mask-image: url(./images/icon-cd-drive.svg);
-    mask-size: 16px 16px;
-    mask-repeat: no-repeat;
-    width: 16px;
-    height: 16px;
-    vertical-align: bottom;
-    display: inline-block;
-    background-color: var(--pwt-color);
 }
 
 .fa-sdn-vnet::before {
-    content: " ";
     mask-image: url(./images/icon-sdn-vnet.svg);
-    mask-size: 16px 16px;
-    mask-repeat: no-repeat;
-    background-color: var(--pwt-color);
-    width: 16px;
-    height: 16px;
-    vertical-align: bottom;
-    display: inline-block;
 }
 
-.fa-sdn:before {
-    content: " ";
+.fa-sdn::before {
     mask-image: url(../images/icon-sdn.svg);
-    mask-size: 16px 16px;
-    mask-repeat: no-repeat;
-    background-color: var(--pwt-color);
-    width: 16px;
-    height: 16px;
     vertical-align: middle;
-    display: inline-block;
 }
 
 // Ceph logo as a mask so it inherits the text color (monochrome, adapts to
