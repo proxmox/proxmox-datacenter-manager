@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -19,8 +19,15 @@ struct State {
 #[serde(rename_all = "kebab-case")]
 /// A remote's metric collection state.
 pub struct RemoteStatus {
-    /// Most recent datapoint - time stamp is based on remote time
+    /// Most recent datapoint - time stamp is based on remote time.
+    /// For PBS remotes this is the single cursor; for PVE cluster remotes this tracks the overall
+    /// maximum and acts as the upgrade fallback before `node_most_recent_datapoint` is populated.
     pub most_recent_datapoint: i64,
+    /// Per-node most recent datapoint timestamps for PVE cluster remotes, keyed by node name.
+    /// Persisted so a partial scrape omitting one node does not advance that node's cursor past
+    /// its uncollected history.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_most_recent_datapoint: BTreeMap<String, i64>,
     /// Last successful metric collection - timestamp based on PDM's time
     pub last_collection: Option<i64>,
     #[serde(skip)]
@@ -101,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_and_load() -> Result<(), Error> {
+    fn round_trips_cluster_and_node_cursors() -> Result<(), Error> {
         let file = tempfile::NamedTempFile::new()?;
         let options = get_create_options();
         let mut state = MetricCollectionState::new(file.path().into(), options);
@@ -110,6 +117,10 @@ mod tests {
             "some-remote".into(),
             RemoteStatus {
                 most_recent_datapoint: 1234,
+                node_most_recent_datapoint: BTreeMap::from([
+                    ("pve1".into(), 1234),
+                    ("pve2".into(), 1200),
+                ]),
                 ..Default::default()
             },
         );
@@ -120,6 +131,23 @@ mod tests {
 
         let status = state.get_status("some-remote").unwrap();
         assert_eq!(status.most_recent_datapoint, 1234);
+        assert_eq!(status.node_most_recent_datapoint.get("pve1"), Some(&1234));
+        assert_eq!(status.node_most_recent_datapoint.get("pve2"), Some(&1200));
+
+        Ok(())
+    }
+
+    #[test]
+    fn loads_legacy_state_without_node_cursors() -> Result<(), Error> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            file.path(),
+            r#"{"remote-status":{"legacy":{"most-recent-datapoint":5678}}}"#,
+        )?;
+        let legacy_state = MetricCollectionState::new(file.path().into(), get_create_options());
+        let legacy = legacy_state.get_status("legacy").unwrap();
+        assert_eq!(legacy.most_recent_datapoint, 5678);
+        assert!(legacy.node_most_recent_datapoint.is_empty());
 
         Ok(())
     }

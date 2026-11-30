@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -18,15 +19,29 @@ use proxmox_section_config::typed::SectionConfigData;
 use proxmox_sys::fs::CreateOptions;
 
 use pdm_api_types::remotes::{Remote, RemoteType};
+use pve_api_types::ClusterMetrics;
 
+use crate::connection::PveClient;
 use crate::context::PdmApplication;
 use crate::metric_collection::rrd_task::CollectionStats;
 use crate::{remote_error, task_utils};
 
 use super::{
-    rrd_task::{RrdStoreRequest, RrdStoreResult},
+    rrd_task::{FUTURE_DATAPOINT_TOLERANCE, RrdStoreRequest, RrdStoreResult, pve_node_name},
     state::{MetricCollectionState, RemoteStatus},
 };
+
+/// Maximum cursor spread (seconds) folded into the single cluster-wide scrape without triggering a
+/// targeted `node-list` backfill. Covers normal 10 s `pvestatd` tick stagger and minor cross-node
+/// clock skew up to [`FUTURE_DATAPOINT_TOLERANCE`].
+const NODE_CLUSTER_OVERLAP_WINDOW: i64 = 60;
+/// Maximum lookback window (seconds) for targeted node backfill. `pvestatd` retains ~30 minutes of
+/// history (181 x 10 s generations), so bounding lookback to 35 minutes recovers the full retained
+/// ring buffer even after a much longer outage.
+const MAX_NODE_BACKFILL_AGE: i64 = 35 * 60;
+/// Age gap (seconds) behind the cluster leader after which an unseen node cursor is pruned from
+/// persisted state (for example after a node is permanently removed from a cluster).
+const STALE_NODE_PRUNE_AGE: i64 = 24 * 60 * 60;
 
 /// Location of the metric collection state file.
 const METRIC_COLLECTION_STATE_FILE: &str = concat!(
@@ -354,26 +369,21 @@ impl RemoteMetricCollectionTask {
         sender: Sender<RrdStoreRequest>,
         _permit: OwnedSemaphorePermit,
     ) -> (String, RemoteStatus) {
-        let (result_tx, result_rx) = oneshot::channel();
-
         let now = proxmox_time::epoch_i64();
-        let start = Instant::now();
 
         let res: Result<RrdStoreResult, Error> = async {
             match remote.ty {
                 RemoteType::Pve => {
                     let client = app.client_factory().make_pve_client(&remote)?;
-                    let metrics = client
-                        .cluster_metrics_export(
-                            Some(true),
-                            Some(false),
-                            None,
-                            Some(status.most_recent_datapoint),
-                        )
-                        .await?;
+                    let (metrics, store_request_at, duration) = collect_pve_metrics(
+                        &remote.id,
+                        &status,
+                        client.as_ref(),
+                        proxmox_time::epoch_i64,
+                    )
+                    .await?;
 
-                    let duration = start.elapsed();
-
+                    let (result_tx, result_rx) = oneshot::channel();
                     sender
                         .send(RrdStoreRequest::Pve {
                             remote: remote.id.clone(),
@@ -381,11 +391,14 @@ impl RemoteMetricCollectionTask {
                             channel: result_tx,
                             // TODO: use as_millis_f64 once stabilized
                             response_time: duration.as_secs_f64() * 1000.,
-                            request_at: now,
+                            request_at: store_request_at,
                         })
                         .await?;
+
+                    result_rx.await.map_err(Error::from)
                 }
                 RemoteType::Pbs => {
+                    let start = Instant::now();
                     let client = app.client_factory().make_pbs_client(&remote)?;
                     let metrics = client
                         .metrics(Some(true), Some(status.most_recent_datapoint))
@@ -393,6 +406,7 @@ impl RemoteMetricCollectionTask {
 
                     let duration = start.elapsed();
 
+                    let (result_tx, result_rx) = oneshot::channel();
                     sender
                         .send(RrdStoreRequest::Pbs {
                             remote: remote.id.clone(),
@@ -403,10 +417,10 @@ impl RemoteMetricCollectionTask {
                             request_at: now,
                         })
                         .await?;
-                }
-            };
 
-            result_rx.await.map_err(Error::from)
+                    result_rx.await.map_err(Error::from)
+                }
+            }
         }
         .await;
 
@@ -414,9 +428,10 @@ impl RemoteMetricCollectionTask {
             Ok(result) => {
                 // A response without usable datapoints reports 0, which must not reset the cursor
                 // and make the next collection request the remote's whole history.
-                status.most_recent_datapoint = status
-                    .most_recent_datapoint
-                    .max(result.most_recent_timestamp);
+                apply_rrd_result(&mut status, &result);
+                if remote.ty == RemoteType::Pve {
+                    prune_stale_node_cursors(&mut status);
+                }
                 status.last_collection = Some(now);
                 status.error = None;
             }
@@ -430,6 +445,176 @@ impl RemoteMetricCollectionTask {
 
         (remote.id, status)
     }
+}
+
+async fn collect_pve_metrics(
+    remote: &str,
+    status: &RemoteStatus,
+    client: &PveClient,
+    epoch_now: impl Fn() -> i64,
+) -> Result<(ClusterMetrics, i64, Duration), Error> {
+    let mut duration = Duration::ZERO;
+    let mut export = async |nodes, start_time| {
+        let start = tokio::time::Instant::now();
+        let response = client
+            .cluster_metrics_export(Some(true), Some(false), nodes, Some(start_time))
+            .await;
+        duration += start.elapsed();
+        let mut metrics = response?;
+        let received_at = epoch_now();
+        let cutoff = received_at + FUTURE_DATAPOINT_TOLERANCE;
+        let count = metrics.data.len();
+        metrics.data.retain(|dp| dp.timestamp <= cutoff);
+        let skipped = count - metrics.data.len();
+        if skipped > 0 {
+            log::warn!(
+                "ignored {skipped} future-dated metric datapoint(s) from {remote:?} (clock skew?)"
+            );
+        }
+        Ok::<_, Error>((metrics, received_at))
+    };
+
+    let cluster_start = plan_pve_cluster_start_time(status);
+    let (mut metrics, mut received_at) = export(None, cluster_start).await?;
+    let Some((nodes, backfill_start)) = plan_pve_backfill(status, cluster_start, &metrics.data)
+    else {
+        return Ok((metrics, received_at, duration));
+    };
+
+    let node_list = nodes.join(",");
+    let mut unresolved: BTreeSet<_> = nodes.into_iter().collect();
+    match export(Some(node_list), backfill_start).await {
+        Ok((backfill, backfill_at)) => {
+            received_at = received_at.max(backfill_at);
+            for dp in backfill.data.iter().filter(|dp| dp.timestamp > 0) {
+                if let Some(node) = pve_node_name(&dp.id) {
+                    unresolved.remove(node);
+                }
+            }
+            if !backfill.data.is_empty() {
+                // A migrated guest shares one RRD across nodes. Write its older samples first
+                // within this merged batch, regardless of which export supplied them.
+                metrics.data.extend(backfill.data);
+                metrics.data.sort_by(|a, b| {
+                    a.timestamp
+                        .cmp(&b.timestamp)
+                        .then_with(|| a.id.cmp(&b.id))
+                        .then_with(|| a.metric.cmp(&b.metric))
+                });
+                metrics.data.dedup_by(|a, b| {
+                    a.timestamp == b.timestamp && a.id == b.id && a.metric == b.metric
+                });
+            }
+        }
+        Err(err) => log::warn!("could not backfill lagging node metrics from '{remote}': {err}"),
+    }
+
+    if !unresolved.is_empty() {
+        // Only node and storage series identify their node, so only those can be held for retry.
+        metrics
+            .data
+            .retain(|dp| pve_node_name(&dp.id).is_none_or(|node| !unresolved.contains(node)));
+    }
+    Ok((metrics, received_at, duration))
+}
+
+/// Choose the `start-time` for the cluster-wide PVE export.
+///
+/// Uses the earliest cursor among nodes within [`NODE_CLUSTER_OVERLAP_WINDOW`] of the cluster
+/// leader so tick stagger and minor clock skew stay on a single request, while lagging or offline
+/// nodes do not force healthy peers to re-export deep history. Falls back to
+/// `status.most_recent_datapoint` on fresh or legacy state without per-node cursors.
+fn plan_pve_cluster_start_time(status: &RemoteStatus) -> i64 {
+    let Some(&max_ts) = status.node_most_recent_datapoint.values().max() else {
+        return status.most_recent_datapoint;
+    };
+
+    status
+        .node_most_recent_datapoint
+        .values()
+        .copied()
+        .filter(|&ts| max_ts.saturating_sub(ts) <= NODE_CLUSTER_OVERLAP_WINDOW)
+        .min()
+        .unwrap_or(max_ts)
+}
+
+/// Determine which responding nodes in a cluster-wide export need a targeted backfill before
+/// committing the batch to RRD.
+///
+/// A responding node needs backfill if its previous cursor is older than `cluster_start_time`, or
+/// if it has no cursor yet on an already-initialized remote. Lookback is bounded to
+/// [`MAX_NODE_BACKFILL_AGE`] behind the newest valid observed timestamp so long outages still
+/// recover the full retained ring buffer.
+fn plan_pve_backfill(
+    status: &RemoteStatus,
+    cluster_start_time: i64,
+    metrics: &[pve_api_types::ClusterMetricsData],
+) -> Option<(Vec<String>, i64)> {
+    if cluster_start_time <= 0 || status.node_most_recent_datapoint.is_empty() {
+        return None;
+    }
+
+    let mut responded_nodes = BTreeSet::new();
+    let mut max_ts = status
+        .node_most_recent_datapoint
+        .values()
+        .copied()
+        .max()
+        .unwrap_or(0);
+
+    for dp in metrics {
+        if dp.timestamp <= 0 {
+            continue;
+        }
+        max_ts = max_ts.max(dp.timestamp);
+        if let Some(node) = pve_node_name(&dp.id) {
+            responded_nodes.insert(node);
+        }
+    }
+
+    let min_backfill_bound = max_ts.saturating_sub(MAX_NODE_BACKFILL_AGE);
+    let mut nodes_to_backfill = Vec::new();
+    let mut backfill_start = i64::MAX;
+
+    for node in responded_nodes {
+        let prev_cursor = status.node_most_recent_datapoint.get(node).copied();
+        let target_start = prev_cursor.unwrap_or(0).max(min_backfill_bound);
+        if target_start < cluster_start_time {
+            nodes_to_backfill.push(node.to_owned());
+            backfill_start = backfill_start.min(target_start);
+        }
+    }
+
+    if nodes_to_backfill.is_empty() {
+        None
+    } else {
+        Some((nodes_to_backfill, backfill_start))
+    }
+}
+
+fn apply_rrd_result(status: &mut RemoteStatus, result: &RrdStoreResult) {
+    status.most_recent_datapoint = status
+        .most_recent_datapoint
+        .max(result.most_recent_timestamp);
+
+    for (node, &ts) in &result.node_most_recent_timestamps {
+        if ts > 0 {
+            status
+                .node_most_recent_datapoint
+                .entry(node.clone())
+                .and_modify(|cur| *cur = (*cur).max(ts))
+                .or_insert(ts);
+        }
+    }
+}
+
+fn prune_stale_node_cursors(status: &mut RemoteStatus) {
+    let Some(&max_ts) = status.node_most_recent_datapoint.values().max() else {
+        return;
+    };
+    status
+        .node_most_recent_datapoint
+        .retain(|_, ts| max_ts.saturating_sub(*ts) <= STALE_NODE_PRUNE_AGE);
 }
 
 /// Get the configured metric collection interval, falling back to the default if reading the node
@@ -485,16 +670,16 @@ pub(super) mod tests {
             .perm(nix::sys::stat::Mode::from_bits_truncate(0o600))
     }
 
-    struct TestClientFactory {
-        now: i64,
-    }
+    struct TestClientFactory(Option<Arc<PveClient>>);
 
     #[async_trait::async_trait]
     impl ClientFactory for TestClientFactory {
         fn make_pve_client(&self, remote: &Remote) -> Result<Arc<PveClient>, Error> {
-            Ok(Arc::new(TestPveClient {
-                fail: remote.id.contains("fail"),
-                now: self.now,
+            Ok(self.0.clone().unwrap_or_else(|| {
+                Arc::new(TestPveClient {
+                    fail: remote.id.contains("fail"),
+                    now: NOW,
+                })
             }))
         }
         /// Create a new API client for PVE remotes, but with a specific endpoint.
@@ -579,6 +764,18 @@ pub(super) mod tests {
         }
     }
 
+    fn pve_remote(id: &str) -> Remote {
+        Remote {
+            ty: RemoteType::Pve,
+            id: id.into(),
+            nodes: Vec::new(),
+            authid: Authid::root_auth_id().clone(),
+            token: String::new(),
+            web_url: None,
+            disable: None,
+        }
+    }
+
     fn make_remote_config() -> SectionConfigData<Remote> {
         let mut sections = SectionConfigData::default();
 
@@ -586,21 +783,28 @@ pub(super) mod tests {
             let status = if i >= 2 { "fail" } else { "pass" };
             let name = format!("pve-{i}-{status}");
 
-            sections.insert(
-                name.clone(),
-                Remote {
-                    ty: pdm_api_types::remotes::RemoteType::Pve,
-                    id: name.clone(),
-                    nodes: Vec::new(),
-                    authid: Authid::root_auth_id().clone(),
-                    token: "".into(),
-                    web_url: None,
-                    disable: None,
-                },
-            );
+            sections.insert(name.clone(), pve_remote(&name));
         }
 
         sections
+    }
+
+    fn store_result(metrics: &ClusterMetrics) -> RrdStoreResult {
+        let mut result = RrdStoreResult {
+            most_recent_timestamp: 0,
+            node_most_recent_timestamps: Default::default(),
+        };
+        for entry in &metrics.data {
+            result.most_recent_timestamp = result.most_recent_timestamp.max(entry.timestamp);
+            if let Some(node) = pve_node_name(&entry.id) {
+                let ts = result
+                    .node_most_recent_timestamps
+                    .entry(node.into())
+                    .or_default();
+                *ts = (*ts).max(entry.timestamp);
+            }
+        }
+        result
     }
 
     async fn fake_rrd_task(mut rx: Receiver<RrdStoreRequest>) -> u32 {
@@ -613,12 +817,7 @@ pub(super) mod tests {
                 metrics, channel, ..
             } = request
             {
-                let most_recent_timestamp =
-                    metrics.data.iter().map(|e| e.timestamp).max().unwrap_or(0);
-
-                let _ = channel.send(RrdStoreResult {
-                    most_recent_timestamp,
-                });
+                let _ = channel.send(store_result(&metrics));
             }
         }
 
@@ -631,7 +830,7 @@ pub(super) mod tests {
 
     impl ContextFactory for TestContextFactory {
         fn make_client_factory(&self) -> Result<Arc<dyn ClientFactory + Send + Sync>, Error> {
-            Ok(Arc::new(TestClientFactory { now: NOW }))
+            Ok(Arc::new(TestClientFactory(None)))
         }
     }
 
@@ -865,4 +1064,6 @@ pub(super) mod tests {
         drop(task);
         assert_eq!(handle.await.unwrap(), 1);
     }
+
+    mod cursors;
 }

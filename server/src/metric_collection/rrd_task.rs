@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Error;
@@ -21,7 +22,7 @@ pub(super) enum RrdStoreRequest {
         metrics: ClusterMetrics,
         /// Oneshot channel to return the [`RrdStoreResult`].
         channel: oneshot::Sender<RrdStoreResult>,
-        /// Response time in ms for the API request.
+        /// Total response time in ms for the cluster export and any targeted backfill.
         response_time: f64,
         /// Timestamp at which the request was done (UNIX epoch).
         request_at: i64,
@@ -60,8 +61,23 @@ pub(super) enum RrdStoreRequest {
 
 /// Result for a [`RrdStoreRequest`].
 pub(super) struct RrdStoreResult {
-    /// Most recent timestamp of any stored metric datapoint (UNIX epoch).
+    /// Most recent observed timestamp of any accepted metric datapoint (UNIX epoch).
     pub(super) most_recent_timestamp: i64,
+    /// Most recent observed accepted datapoint timestamp per PVE node (keyed by node name).
+    pub(super) node_most_recent_timestamps: BTreeMap<String, i64>,
+}
+
+/// Extract the node name from a node-scoped PVE metric ID (`node/<name>` or
+/// `storage/<name>/<store>`).
+pub(super) fn pve_node_name(id: &str) -> Option<&str> {
+    if let Some(name) = id.strip_prefix("node/") {
+        return (!name.is_empty() && !name.contains('/')).then_some(name);
+    }
+    if let Some(rest) = id.strip_prefix("storage/") {
+        let (name, store) = rest.split_once('/')?;
+        return (!name.is_empty() && !store.is_empty() && !store.contains('/')).then_some(name);
+    }
+    None
 }
 
 /// Statistics for a (full) metric collection run.
@@ -72,9 +88,9 @@ pub(super) struct CollectionStats {
 
 /// Datapoints dated more than this far past the request time are dropped: a future-skewed sample
 /// would otherwise poison the RRD and silently drop later real samples.
-const FUTURE_DATAPOINT_TOLERANCE: i64 = 60;
+pub(super) const FUTURE_DATAPOINT_TOLERANCE: i64 = 60;
 
-/// Store a remote's metric datapoints and return the most recent timestamp seen.
+/// Store a remote's metric datapoints and return the overall and per-node most recent timestamps.
 ///
 /// Datapoints dated too far into the future (see [`FUTURE_DATAPOINT_TOLERANCE`]) are dropped.
 fn store_datapoints<T>(
@@ -83,10 +99,12 @@ fn store_datapoints<T>(
     data: Vec<T>,
     request_at: i64,
     timestamp_of: impl Fn(&T) -> i64,
+    node_of: impl Fn(&T) -> Option<&str>,
     store: impl Fn(&RrdCache, &str, &T),
-) -> i64 {
+) -> (i64, BTreeMap<String, i64>) {
     let future_cutoff = request_at + FUTURE_DATAPOINT_TOLERANCE;
     let mut most_recent_timestamp = 0;
+    let mut node_most_recent_timestamps = BTreeMap::<String, i64>::new();
     let mut skipped_future = 0u64;
     for data_point in data {
         let timestamp = timestamp_of(&data_point);
@@ -95,6 +113,12 @@ fn store_datapoints<T>(
             continue;
         }
         most_recent_timestamp = most_recent_timestamp.max(timestamp);
+        if let Some(node) = node_of(&data_point) {
+            node_most_recent_timestamps
+                .entry(node.to_owned())
+                .and_modify(|ts| *ts = (*ts).max(timestamp))
+                .or_insert(timestamp);
+        }
         store(cache, remote, &data_point);
     }
     if skipped_future > 0 {
@@ -103,7 +127,7 @@ fn store_datapoints<T>(
              from {remote:?} (clock skew?)"
         );
     }
-    most_recent_timestamp
+    (most_recent_timestamp, node_most_recent_timestamps)
 }
 
 /// Task which stores received metrics in the RRD. Metric data is fed into
@@ -124,12 +148,13 @@ pub(super) async fn store_in_rrd_task(
                     response_time,
                     request_at,
                 } => {
-                    let most_recent_timestamp = store_datapoints(
+                    let (most_recent_timestamp, node_most_recent_timestamps) = store_datapoints(
                         &cache_clone,
                         &remote,
                         metrics.data,
                         request_at,
                         |data_point| data_point.timestamp,
+                        |data_point| pve_node_name(&data_point.id),
                         store_metric_pve,
                     );
                     store_response_time(&cache_clone, &remote, response_time, request_at);
@@ -137,6 +162,7 @@ pub(super) async fn store_in_rrd_task(
                     if channel
                         .send(RrdStoreResult {
                             most_recent_timestamp,
+                            node_most_recent_timestamps,
                         })
                         .is_err()
                     {
@@ -150,12 +176,13 @@ pub(super) async fn store_in_rrd_task(
                     response_time,
                     request_at,
                 } => {
-                    let most_recent_timestamp = store_datapoints(
+                    let (most_recent_timestamp, node_most_recent_timestamps) = store_datapoints(
                         &cache_clone,
                         &remote,
                         metrics.data,
                         request_at,
                         |data_point| data_point.timestamp,
+                        |_| None,
                         store_metric_pbs,
                     );
                     store_response_time(&cache_clone, &remote, response_time, request_at);
@@ -163,6 +190,7 @@ pub(super) async fn store_in_rrd_task(
                     if channel
                         .send(RrdStoreResult {
                             most_recent_timestamp,
+                            node_most_recent_timestamps,
                         })
                         .is_err()
                     {
@@ -492,6 +520,10 @@ mod tests {
 
         // Assert
         assert_eq!(result.most_recent_timestamp, now);
+        assert_eq!(
+            result.node_most_recent_timestamps.get("some-node"),
+            Some(&now),
+        );
 
         drop(tx);
         handle.await??;
@@ -531,28 +563,32 @@ mod tests {
         let request_at = 1_700_000_000;
         let stored = std::cell::RefCell::new(Vec::<i64>::new());
 
-        // A datapoint right at the tolerance boundary is kept; one past it is dropped.
-        let most_recent = store_datapoints(
+        let cutoff = request_at + FUTURE_DATAPOINT_TOLERANCE;
+        let (most_recent, node_most_recent) = store_datapoints(
             &cache,
             "test-remote",
             vec![
-                request_at - 30,
-                request_at + FUTURE_DATAPOINT_TOLERANCE,
-                request_at + FUTURE_DATAPOINT_TOLERANCE + 1,
+                ("node/pve1", request_at - 30),
+                ("node/pve1", cutoff),
+                ("node/pve1", cutoff + 1),
             ],
             request_at,
-            |timestamp| *timestamp,
-            |_cache, _remote, timestamp| stored.borrow_mut().push(*timestamp),
+            |(_, timestamp)| *timestamp,
+            |(id, _)| pve_node_name(id),
+            |_cache, _remote, (_, timestamp)| stored.borrow_mut().push(*timestamp),
         );
 
-        // The future-dated datapoint is not stored ...
-        assert_eq!(
-            *stored.borrow(),
-            vec![request_at - 30, request_at + FUTURE_DATAPOINT_TOLERANCE],
-        );
-        // ... and the returned cursor never advances onto it.
-        assert_eq!(most_recent, request_at + FUTURE_DATAPOINT_TOLERANCE);
-
+        assert_eq!(*stored.borrow(), [request_at - 30, cutoff]);
+        assert_eq!(most_recent, cutoff);
+        assert_eq!(node_most_recent["pve1"], cutoff);
         Ok(())
+    }
+
+    #[test]
+    fn only_node_and_storage_ids_identify_a_node() {
+        assert_eq!(pve_node_name("node/pve1"), Some("pve1"));
+        assert_eq!(pve_node_name("storage/pve2/local"), Some("pve2"));
+        assert_eq!(pve_node_name("qemu/100"), None);
+        assert_eq!(pve_node_name("storage/pve2/"), None);
     }
 }
