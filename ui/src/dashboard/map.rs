@@ -33,7 +33,7 @@ use pdm_api_types::Location as RemoteLocation;
 use pdm_api_types::firewall::GuestKind;
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{RemoteInfo, RemoteStatus, ResourcesStatus};
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid, RunningMigration};
+use pdm_api_types::{RemoteUpid, RunningMigration};
 
 pub(super) fn migration_guest(migration: &RunningMigration) -> String {
     match migration.guest_type {
@@ -232,8 +232,7 @@ impl DashboardMapComp {
     }
 
     fn may_open_task(&self, upid: &RemoteUpid) -> bool {
-        self.acl_context
-            .check_privs(&["resource", upid.remote()], PRIV_RESOURCE_AUDIT)
+        crate::tasks::may_read_task(&self.acl_context, upid)
     }
 
     /// A summary of what the map shows, where each part opens a list of its remotes or migrations.

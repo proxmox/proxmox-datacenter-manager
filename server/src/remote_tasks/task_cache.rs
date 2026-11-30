@@ -513,7 +513,7 @@ impl<'a> WritableTaskCache<'a> {
                 }
             };
 
-            let node = super::inventory_node(&native_upid);
+            let node = native_upid.inventory_node();
             let remote = task.upid.remote();
 
             if node_success_map.node_successful(remote, node) {
@@ -538,7 +538,7 @@ impl<'a> WritableTaskCache<'a> {
                 }
             };
 
-            let node = super::inventory_node(&native_upid);
+            let node = native_upid.inventory_node();
             let remote = task.upid.remote();
 
             if node_success_map.node_successful(remote, node) {

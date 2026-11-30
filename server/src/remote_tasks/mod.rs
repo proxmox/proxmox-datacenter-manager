@@ -2,7 +2,9 @@ use std::sync::LazyLock;
 
 use anyhow::Error;
 
-use pdm_api_types::{NativeUpid, RemoteUpid, TaskFilters, TaskListItem, TaskStateType};
+use pdm_api_types::{
+    NativeUpid, RemoteUpid, TaskFilters, TaskListItem, TaskStateType, may_read_task,
+};
 use pve_api_types::PveUpid;
 
 pub mod migrations;
@@ -12,7 +14,6 @@ pub mod task_cache;
 use task_cache::{GetTasks, MigrationTarget, TaskCache, TaskCacheItem};
 
 use crate::acl::ResourceAudit;
-use crate::api::pve::tasks::may_read_task;
 use crate::views::{self, View};
 
 /// Base directory for the remote task cache.
@@ -47,14 +48,6 @@ impl TaskScope {
             && self
                 .vmid
                 .is_none_or(|vmid| guest_id == Some(vmid.to_string().as_str()))
-    }
-}
-
-/// PBS task IDs carry the hostname, but the node in the inventory is named `localhost`.
-fn inventory_node(upid: &NativeUpid) -> &str {
-    match upid {
-        NativeUpid::PveUpid(upid) => &upid.node,
-        NativeUpid::PbsUpid(_) => "localhost",
     }
 }
 
@@ -146,20 +139,10 @@ async fn select_tasks<T: Send + 'static>(
                     })
                     .ok()?;
                 let visible = match &view {
-                    Some(view) => view.is_node_included(task.upid.remote(), inventory_node(&upid)),
-                    None => match &upid {
-                        NativeUpid::PveUpid(parsed) => {
-                            may_read_task(task.upid.remote(), task.upid.upid(), parsed, |path| {
-                                audit.allows(path)
-                            })
-                        }
-                        NativeUpid::PbsUpid(_) => audit.allows(&[
-                            "resource",
-                            task.upid.remote(),
-                            "node",
-                            inventory_node(&upid),
-                        ]),
-                    },
+                    Some(view) => view.is_node_included(task.upid.remote(), upid.inventory_node()),
+                    None => may_read_task(task.upid.remote(), task.upid.upid(), &upid, |path| {
+                        audit.allows(path)
+                    }),
                 };
                 if !visible || !scope.includes(&upid) || !matches_filters(&filters, &task, &upid) {
                     return None;
@@ -328,8 +311,8 @@ mod tests {
                 .unwrap(),
         );
 
-        assert_eq!(super::inventory_node(&node_task), "node2");
-        assert_eq!(super::inventory_node(&pbs_task), "localhost");
+        assert_eq!(node_task.inventory_node(), "node2");
+        assert_eq!(pbs_task.inventory_node(), "localhost");
 
         let scope = |node: Option<&str>, vmid| TaskScope {
             node: node.map(String::from),

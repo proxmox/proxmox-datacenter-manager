@@ -1,7 +1,6 @@
 use anyhow::Error;
 use pdm_api_types::{
-    PRIV_RESOURCE_AUDIT, RemoteUpid, RunningMigration, TaskFilters, TaskListItem, TaskStateType,
-    views::TaskListMode,
+    RemoteUpid, RunningMigration, TaskFilters, TaskListItem, TaskStateType, views::TaskListMode,
 };
 use proxmox_yew_comp::{
     AclContext,
@@ -59,7 +58,7 @@ fn list<T>(
 }
 
 fn open_task(acl: &AclContext, upid: RemoteUpid, endtime: Option<i64>, open: &OpenTask) -> Tooltip {
-    let allowed = acl.check_privs(&["resource", upid.remote()], PRIV_RESOURCE_AUDIT);
+    let allowed = crate::tasks::may_read_task(acl, &upid);
     Tooltip::new(
         ActionIcon::new("fa fa-chevron-right")
             .disabled(!allowed)
@@ -69,7 +68,10 @@ fn open_task(acl: &AclContext, upid: RemoteUpid, endtime: Option<i64>, open: &Op
     .tip(if allowed {
         tr!("Open Task")
     } else {
-        tr!("Requires {0} on the remote", "Resource.Audit")
+        tr!(
+            "Requires the {0} privilege on the task target",
+            "Resource.Audit"
+        )
     })
 }
 

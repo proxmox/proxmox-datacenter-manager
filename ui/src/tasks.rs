@@ -1,11 +1,20 @@
+use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::utils::{
     format_task_description, format_upid, register_pbs_tasks, register_pve_tasks,
     register_task_description,
 };
 use pwt::tr;
 
-use pdm_api_types::{NativeUpid, RemoteUpid};
+use pdm_api_types::{NativeUpid, PRIV_RESOURCE_AUDIT, RemoteUpid};
 use yew::virtual_dom::Key;
+
+pub(crate) fn may_read_task(acl: &AclContext, upid: &RemoteUpid) -> bool {
+    upid.native_upid().is_ok_and(|parsed| {
+        pdm_api_types::may_read_task(upid.remote(), upid.upid(), &parsed, |path| {
+            acl.check_privs(path, PRIV_RESOURCE_AUDIT)
+        })
+    })
+}
 
 pub fn register_tasks() {
     register_pve_tasks();

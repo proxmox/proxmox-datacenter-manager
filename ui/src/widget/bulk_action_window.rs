@@ -20,7 +20,7 @@ use pwt::widget::{Button, Column, Container, Dialog, InputPanel, Row, Tooltip};
 use pwt_macros::builder;
 
 use pdm_api_types::resource::{AsResourceView, Resource};
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid};
+use pdm_api_types::{PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, RemoteUpid};
 
 use super::PveNodeSelector;
 
@@ -311,8 +311,7 @@ fn render_results(
             None => format!("{}: {}", row.remote, vms.join(", ")),
         };
         let status: Html = if let Some(upid) = &row.upid {
-            let may_read =
-                acl.is_some_and(|a| a.check_privs(&["resource", &row.remote], PRIV_RESOURCE_AUDIT));
+            let may_read = acl.is_some_and(|a| crate::tasks::may_read_task(a, upid));
             let blocked = blocked_reason((!may_read).then_some("Resource.Audit"), None);
             let (shown_task, upid) = (shown_task.clone(), upid.clone());
             Tooltip::new(
@@ -347,14 +346,17 @@ fn render_results(
                 move |_| on_close.emit(())
             }),
         ));
-    let task_viewer = shown_task.as_ref().map(|upid| {
-        TaskViewer::new(upid.to_string())
-            .base_url(format!("/pve/remotes/{}/tasks", upid.remote()))
-            .on_close({
-                let shown_task = shown_task.clone();
-                move |_| shown_task.set(None)
-            })
-    });
+    let task_viewer = shown_task
+        .as_ref()
+        .filter(|upid| acl.is_some_and(|a| crate::tasks::may_read_task(a, upid)))
+        .map(|upid| {
+            TaskViewer::new(upid.to_string())
+                .base_url(format!("/pve/remotes/{}/tasks", upid.remote()))
+                .on_close({
+                    let shown_task = shown_task.clone();
+                    move |_| shown_task.set(None)
+                })
+        });
     html! {
         <>
             {Dialog::new(action.title()).width(640).on_close(on_close.clone()).with_child(body)}
@@ -446,9 +448,9 @@ fn bulk_action_window(props: &BulkActionWindow) -> Html {
                     if let Some(cb) = on_sent {
                         cb.emit(());
                     }
-                    let may_read = acl.as_ref().is_some_and(|a| {
-                        a.check_privs(&["resource", &remote], PRIV_RESOURCE_AUDIT)
-                    });
+                    let may_read = acl
+                        .as_ref()
+                        .is_some_and(|a| crate::tasks::may_read_task(a, &upid));
                     if let Some(on_task) = on_task.filter(|_| may_read) {
                         on_close.emit(());
                         on_task.emit(upid);

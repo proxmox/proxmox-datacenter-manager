@@ -9,11 +9,10 @@ use http::uri::Authority;
 
 use pdm_api_types::firewall::GuestKind;
 use pdm_api_types::remotes::{Remote, RemoteType};
-use pdm_api_types::{NativeUpid, RemoteUpid, RunningMigration, TaskFilters};
+use pdm_api_types::{NativeUpid, RemoteUpid, RunningMigration, TaskFilters, guest_task_vmid};
 use pve_api_types::{PveUpid, TaskLogLine};
 
 use crate::acl::ResourceAudit;
-use crate::api::pve::tasks::guest_task_vmid;
 use crate::remote_cache::RemoteMappingCache;
 use crate::views;
 

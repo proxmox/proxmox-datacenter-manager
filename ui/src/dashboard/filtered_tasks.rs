@@ -24,7 +24,7 @@ use pwt::{
 };
 use pwt::{state::Store, tr, widget::Dialog};
 
-use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid, TaskFilters, TaskListItem, TaskStateType};
+use pdm_api_types::{RemoteUpid, TaskFilters, TaskListItem, TaskStateType};
 
 use crate::dashboard::view::ViewContext;
 use crate::tasks::{TaskWorkerType, format_optional_remote_upid};
@@ -287,12 +287,14 @@ fn filtered_tasks_columns(
                     let Ok(upid) = item.upid.parse::<RemoteUpid>() else {
                         return Html::default();
                     };
-                    let may_audit =
-                        acl_context.check_privs(&["resource", upid.remote()], PRIV_RESOURCE_AUDIT);
+                    let may_audit = crate::tasks::may_read_task(&acl_context, &upid);
                     let tip = if may_audit {
                         tr!("Open Task")
                     } else {
-                        tr!("Requires {0} on the remote", "Resource.Audit")
+                        tr!(
+                            "Requires the {0} privilege on the task target",
+                            "Resource.Audit"
+                        )
                     };
                     let endtime = item.endtime;
                     let link = link.clone();
