@@ -686,10 +686,13 @@ impl UpdateTreeComponent {
 
             let packages = render_update_list(&self.acl_context, remote, node, || apt.into());
 
-            // Both widgets load only once for their URL, so recreate them whenever the
-            // node's update summary was refreshed.
+            // Loading the package list advances last_refresh itself. Only recreate the widgets
+            // when the node or its reported update count or repository status changes.
             Column::new()
-                .key(format!("{remote}/{node}/{}", summary.last_refresh))
+                .key(format!(
+                    "{base_url}/{}/{:?}",
+                    summary.number_of_updates, summary.repository_status
+                ))
                 .class(FlexFit)
                 .with_child(repo_status)
                 .with_child(html! {<div role="separator" class="pwt-w-100 pwt-horizontal-rule"/>})
