@@ -215,7 +215,7 @@ pub async fn lxc_update_config(
         .parse()?;
     let user_info = CachedUserInfo::new()?;
     let remote_privs = user_info.lookup_privs(&auth_id, &["resource", &remote]);
-    let check_tags = check_tag_change_privs(changes.tags, &remote, remote_privs)?;
+    let apply_cluster_tag_rules = check_tag_change_privs(changes.tags, &remote, remote_privs)?;
 
     let (remotes, _) = pdm_config::remotes::config()?;
     let remote = get_remote(&remotes, &remote)?;
@@ -223,7 +223,7 @@ pub async fn lxc_update_config(
 
     let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
 
-    if check_tags {
+    if apply_cluster_tag_rules {
         check_tag_update(
             &remote.id,
             TagAccess::read(

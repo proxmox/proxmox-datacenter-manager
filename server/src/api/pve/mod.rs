@@ -696,7 +696,8 @@ fn check_remote_change_priv(
     Ok(())
 }
 
-/// Check the remote privilege for tag edits and report whether to check the cluster's tag rules.
+/// Returns true if the update changes tags and the caller lacks System.Modify on the remote. In
+/// that case the caller must check the cluster's tag access rules.
 fn check_tag_change_privs(
     changes_tags: bool,
     remote: &str,
