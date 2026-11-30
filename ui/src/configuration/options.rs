@@ -135,6 +135,7 @@ fn input_panel(label: String, field: impl Labelable) -> InputPanel {
     InputPanel::new()
         .class(pwt::css::FlexFit)
         .padding_x(2)
+        .padding_y(1)
         .with_field(label, field)
 }
 
