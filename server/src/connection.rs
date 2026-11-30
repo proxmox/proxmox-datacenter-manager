@@ -325,6 +325,19 @@ pub trait ClientFactory {
 
     /// Create a raw API client, also used for onboarding disabled remotes.
     fn make_raw_client(&self, remote: &Remote) -> Result<Box<Client>, Error>;
+
+    /// Create a raw API client for a specific endpoint, or the first configured one when
+    /// `target_endpoint` is `None`.
+    fn make_raw_client_with_endpoint(
+        &self,
+        remote: &Remote,
+        target_endpoint: Option<&str>,
+    ) -> Result<Box<Client>, Error> {
+        match target_endpoint {
+            None => self.make_raw_client(remote),
+            Some(_) => bail!("not implemented"),
+        }
+    }
 }
 
 /// Default production client factory
@@ -436,7 +449,18 @@ impl ClientFactory for DefaultClientFactory {
     }
 
     fn make_raw_client(&self, remote: &Remote) -> Result<Box<Client>, Error> {
-        Ok(Box::new(crate::connection::connect(remote, None)?))
+        self.make_raw_client_with_endpoint(remote, None)
+    }
+
+    fn make_raw_client_with_endpoint(
+        &self,
+        remote: &Remote,
+        target_endpoint: Option<&str>,
+    ) -> Result<Box<Client>, Error> {
+        Ok(Box::new(crate::connection::connect(
+            remote,
+            target_endpoint,
+        )?))
     }
 
     fn make_pbs_client(&self, remote: &Remote) -> Result<Box<PbsClient>, Error> {
@@ -535,8 +559,18 @@ pub fn make_pbs_client(remote: &Remote) -> Result<Box<PbsClient>, Error> {
 }
 
 pub fn make_raw_client(remote: &Remote) -> Result<Box<Client>, Error> {
+    make_raw_client_with_endpoint(remote, None)
+}
+
+/// Create a raw API client for a specific configured endpoint of `remote`.
+pub fn make_raw_client_with_endpoint(
+    remote: &Remote,
+    target_endpoint: Option<&str>,
+) -> Result<Box<Client>, Error> {
     ensure_remote_enabled(remote)?;
-    make_unchecked_raw_client(remote)
+    context::pdm_application()
+        .client_factory()
+        .make_raw_client_with_endpoint(remote, target_endpoint)
 }
 
 fn make_unchecked_raw_client(remote: &Remote) -> Result<Box<Client>, Error> {
@@ -545,13 +579,161 @@ fn make_unchecked_raw_client(remote: &Remote) -> Result<Box<Client>, Error> {
         .make_raw_client(remote)
 }
 
-/// The endpoint a client of [`make_raw_client`] connects to, to describe its failed requests with.
-pub fn raw_client_endpoint(remote: &Remote, client: &Client) -> Result<Endpoint, Error> {
+/// The endpoint a client of [`make_raw_client`] or [`make_raw_client_with_endpoint`] connects to,
+/// to describe its failed requests with.
+pub fn raw_client_endpoint(
+    remote: &Remote,
+    client: &Client,
+    target_endpoint: Option<&str>,
+) -> Result<Endpoint, Error> {
     Ok(endpoint(
         client,
-        find_node(remote, None)?,
+        find_node(remote, target_endpoint)?,
         Fingerprint::Stored,
     ))
+}
+
+/// Return the configured endpoint hostnames of `remote` in the order a single-endpoint call should
+/// try them: the reachable endpoint mapped to `preferred_node` first, then other reachable
+/// endpoints, and finally unreachable endpoints as a fallback.
+fn ordered_endpoints(remote: &Remote, preferred_node: Option<&str>) -> Result<Vec<String>, Error> {
+    if remote.nodes.is_empty() {
+        bail!("no nodes configured for remote");
+    }
+
+    let cache = crate::remote_cache::RemoteMappingCache::get();
+    let preferred_host = preferred_node
+        .and_then(|node| reachable_endpoint_of_node(&remote.id, node))
+        .filter(|host| remote.nodes.iter().any(|n| n.hostname == *host));
+
+    let mut reachable = Vec::with_capacity(remote.nodes.len());
+    let mut unreachable = Vec::new();
+
+    if let Some(host) = preferred_host {
+        reachable.push(host);
+    }
+
+    for node in &remote.nodes {
+        if reachable.iter().any(|h| h == &node.hostname)
+            || unreachable.iter().any(|h| h == &node.hostname)
+        {
+            continue;
+        }
+        if cache.host_is_reachable(&remote.id, &node.hostname) {
+            reachable.push(node.hostname.clone());
+        } else {
+            unreachable.push(node.hostname.clone());
+        }
+    }
+
+    reachable.extend(unreachable);
+    Ok(reachable)
+}
+
+async fn try_single_endpoint<C, T, FMake, FCall, Fut>(
+    remote: &Remote,
+    preferred_node: Option<&str>,
+    mut make_client: FMake,
+    mut call: FCall,
+) -> Result<(T, String), Error>
+where
+    FMake: FnMut(&str) -> Result<C, Error>,
+    FCall: FnMut(C) -> Fut,
+    Fut: Future<Output = Result<T, proxmox_client::Error>>,
+{
+    ensure_remote_enabled(remote)?;
+    let endpoints = ordered_endpoints(remote, preferred_node)?;
+
+    let mut last_err = None;
+    for hostname in endpoints {
+        let client = make_client(&hostname)?;
+        let was_reachable =
+            crate::remote_cache::RemoteMappingCache::get().host_is_reachable(&remote.id, &hostname);
+        match call(client).await {
+            Ok(res) => {
+                if !was_reachable {
+                    set_host_reachability(&remote.id, &hostname, ConnectionState::Reachable);
+                }
+                return Ok((res, hostname));
+            }
+            Err(err) => {
+                if remote_error::classify(&err).is_unreachable() {
+                    let reason = remote_error::describe(&err);
+                    set_host_reachability(
+                        &remote.id,
+                        &hostname,
+                        ConnectionState::Unreachable(reason),
+                    );
+                }
+                if matches!(err, proxmox_client::Error::Connect(_)) {
+                    log::warn!(
+                        "endpoint '{hostname}' of remote '{}' failed to connect, trying another \
+                         endpoint - {}",
+                        remote.id,
+                        remote_error::describe(&err),
+                    );
+                    last_err = Some(err);
+                    continue;
+                }
+                return Err(err.into());
+            }
+        }
+    }
+
+    Err(last_err
+        .map(Error::from)
+        .unwrap_or_else(|| format_err!("no nodes configured for remote")))
+}
+
+/// Run a PVE request pinned to a single endpoint and return both its result and the endpoint's
+/// configured hostname, so follow-up calls like a console websocket upgrade reach the same node.
+///
+/// Prefers `preferred_node` when reachable, then other reachable endpoints, failing over only on
+/// connection errors where the request never reached the server.
+pub(crate) async fn call_pve_single_endpoint<T, F, Fut>(
+    remote: &Remote,
+    preferred_node: Option<&str>,
+    call: F,
+) -> Result<(T, String), Error>
+where
+    F: FnMut(Arc<PveClient>) -> Fut,
+    Fut: Future<Output = Result<T, proxmox_client::Error>>,
+{
+    try_single_endpoint(
+        remote,
+        preferred_node,
+        |hostname| make_pve_client_with_endpoint(remote, Some(hostname)),
+        call,
+    )
+    .await
+}
+
+/// Run a PBS request pinned to a single endpoint and return both its result and the endpoint's
+/// configured hostname, failing over only on connection errors where the request never reached the
+/// server.
+pub(crate) async fn call_pbs_single_endpoint<T, F, Fut>(
+    remote: &Remote,
+    call: F,
+) -> Result<(T, String), Error>
+where
+    F: FnMut(PbsClient<RequestTimeoutClient<Client>>) -> Fut,
+    Fut: Future<Output = Result<T, proxmox_client::Error>>,
+{
+    try_single_endpoint(
+        remote,
+        None,
+        |hostname| {
+            let client = connect(remote, Some(hostname))?;
+            let endpoint = endpoint(
+                &client,
+                find_node(remote, Some(hostname))?,
+                Fingerprint::Stored,
+            );
+            Ok(PbsClient(RequestTimeoutClient { client, endpoint }))
+        },
+        call,
+    )
+    .await
 }
 
 /// Create a client for a PVE remote that is being onboarded.
@@ -634,7 +816,7 @@ fn with_body_idle_timeout(
 }
 
 /// Adds request and streamed-body idle timeouts to one client without failover or retries.
-struct RequestTimeoutClient<C> {
+pub(crate) struct RequestTimeoutClient<C> {
     client: C,
     endpoint: Endpoint,
 }
@@ -1320,8 +1502,9 @@ mod tests {
 
     use super::{
         ClientFactory, DefaultClientFactory, MultiClient, MultiClientEntry, ONBOARDING_TIMEOUT,
-        RequestTimeoutClient, make_raw_client, make_single_endpoint_pve_client,
-        probe_tls_connection, run_remote_operation,
+        RequestTimeoutClient, make_raw_client, make_single_endpoint_pve_client, ordered_endpoints,
+        prepare_connect_client, probe_tls_connection, raw_client_endpoint, run_remote_operation,
+        try_single_endpoint,
     };
     use crate::remote_error::{Endpoint, Fingerprint};
 
@@ -1530,6 +1713,7 @@ mod tests {
 
     #[tokio::test]
     async fn timed_out_requests_fail_over_only_if_idempotent() {
+        let _cache = REACHABILITY_CACHE.lock().await;
         for (method, fails_over) in [(Method::GET, true), (Method::POST, false)] {
             let (silent, _, silent_received) = endpoint(false).await;
             let (answering, answered, _) = endpoint(true).await;
@@ -1561,6 +1745,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_client_times_out_stalled_body_without_retrying() {
+        let _cache = REACHABILITY_CACHE.lock().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1968,6 +2153,170 @@ mod tests {
         assert_eq!(
             error.message,
             "'pbs.example.test:8007' did not answer within 60 seconds"
+        );
+    }
+
+    /// Tests keep the reachability cache in memory and without a real lock, so tests that change
+    /// or check it must not run at the same time.
+    static REACHABILITY_CACHE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn multi_node_remote(id: &str, hostnames: &[&str]) -> Remote {
+        Remote {
+            id: id.into(),
+            ty: RemoteType::Pve,
+            nodes: hostnames
+                .iter()
+                .map(|hostname| {
+                    proxmox_schema::property_string::PropertyString::new(
+                        pdm_api_types::remotes::NodeUrl {
+                            hostname: (*hostname).into(),
+                            fingerprint: None,
+                        },
+                    )
+                })
+                .collect(),
+            authid: "admin@test!token".parse().unwrap(),
+            token: "-".into(),
+            web_url: None,
+            disable: None,
+        }
+    }
+
+    #[test]
+    fn ordered_endpoints_prefers_reachable_node_then_other_reachable_then_unreachable() {
+        let _cache = REACHABILITY_CACHE.blocking_lock();
+        use crate::remote_cache::{ConnectionState, HostInfo, RemoteMapping, RemoteMappingCache};
+
+        let remote_id = "ordered-endpoints-test";
+        let remote = multi_node_remote(remote_id, &["10.0.0.1", "10.0.0.2", "10.0.0.3"]);
+
+        let mut cache = RemoteMappingCache::write().unwrap();
+        let mut mapping = RemoteMapping::new(RemoteType::Pve);
+        for host in ["10.0.0.1", "10.0.0.2", "10.0.0.3"] {
+            mapping
+                .hosts
+                .insert(host.into(), HostInfo::new(host.into()));
+        }
+        mapping.set_node_name("10.0.0.1", Some("pve1".into()));
+        mapping.set_node_name("10.0.0.2", Some("pve2".into()));
+        mapping.set_node_name("10.0.0.3", Some("pve3".into()));
+        cache.remotes.insert(remote_id.into(), mapping);
+        cache.mark_host_reachable(
+            remote_id,
+            "10.0.0.1",
+            ConnectionState::Unreachable("down".into()),
+        );
+        cache.save().unwrap();
+
+        assert_eq!(
+            ordered_endpoints(&remote, Some("pve3")).unwrap(),
+            vec!["10.0.0.3", "10.0.0.2", "10.0.0.1"]
+        );
+        assert_eq!(
+            ordered_endpoints(&remote, Some("pve1")).unwrap(),
+            vec!["10.0.0.2", "10.0.0.3", "10.0.0.1"]
+        );
+        assert_eq!(
+            ordered_endpoints(&remote, None).unwrap(),
+            vec!["10.0.0.2", "10.0.0.3", "10.0.0.1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn try_single_endpoint_fails_over_only_on_connect_error_and_returns_host() {
+        let _cache = REACHABILITY_CACHE.lock().await;
+        use crate::remote_cache::{HostInfo, RemoteMapping, RemoteMappingCache};
+
+        let remote_id = "single-endpoint-failover-test";
+        let remote = multi_node_remote(remote_id, &["10.0.1.1", "10.0.1.2"]);
+
+        let mut cache = RemoteMappingCache::write().unwrap();
+        let mut mapping = RemoteMapping::new(RemoteType::Pve);
+        for host in ["10.0.1.1", "10.0.1.2"] {
+            mapping
+                .hosts
+                .insert(host.into(), HostInfo::new(host.into()));
+        }
+        cache.remotes.insert(remote_id.into(), mapping);
+        cache.save().unwrap();
+
+        // Connect failure on the first endpoint falls over and reports the answering host.
+        let mut attempted = Vec::new();
+        let (ticket, host) = try_single_endpoint(
+            &remote,
+            None,
+            |host| Ok(host.to_string()),
+            |host| {
+                attempted.push(host.clone());
+                async move {
+                    if host == "10.0.1.1" {
+                        Err(ClientError::Connect(
+                            "tcp connect error: Connection refused (os error 111)".into(),
+                        ))
+                    } else {
+                        Ok("ticket-on-2")
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ticket, "ticket-on-2");
+        assert_eq!(host, "10.0.1.2");
+        assert_eq!(attempted, vec!["10.0.1.1", "10.0.1.2"]);
+        assert!(!RemoteMappingCache::get().host_is_reachable(remote_id, "10.0.1.1"));
+
+        // API error on the reachable endpoint does not retry another endpoint.
+        let mut attempted = Vec::new();
+        let err = try_single_endpoint(
+            &remote,
+            None,
+            |host| Ok(host.to_string()),
+            |host| {
+                attempted.push(host);
+                async {
+                    Err::<(), _>(ClientError::Api(
+                        http::StatusCode::FORBIDDEN,
+                        "Permission check failed".into(),
+                    ))
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("Permission check failed"));
+        assert_eq!(attempted, vec!["10.0.1.2"]);
+        assert!(RemoteMappingCache::get().host_is_reachable(remote_id, "10.0.1.2"));
+
+        // Post-connect error does not retry a non-idempotent proxy setup request.
+        let mut attempted = Vec::new();
+        let _ = try_single_endpoint(
+            &remote,
+            None,
+            |host| Ok(host.to_string()),
+            |host| {
+                attempted.push(host);
+                async { Err::<(), _>(ClientError::Client(Box::new(CompletedError))) }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(attempted, vec!["10.0.1.2"]);
+    }
+
+    #[test]
+    fn raw_client_targets_requested_endpoint() {
+        let remote = multi_node_remote("raw-endpoint-test", &["10.0.2.1", "10.0.2.2:8007"]);
+        let (client, _) = prepare_connect_client(&remote, Some("10.0.2.2:8007")).unwrap();
+        assert_eq!(client.api_url().to_string(), "https://10.0.2.2:8007/");
+        let endpoint = raw_client_endpoint(&remote, &client, Some("10.0.2.2:8007")).unwrap();
+        let err = endpoint.annotate(
+            ClientError::Connect("tcp connect error: Connection refused (os error 111)".into()),
+            None,
+        );
+        assert_eq!(
+            crate::remote_error::describe(&err),
+            "'10.0.2.2:8007' refused the connection"
         );
     }
 }

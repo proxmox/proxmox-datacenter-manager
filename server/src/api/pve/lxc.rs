@@ -20,7 +20,7 @@ use pdm_api_types::{
 
 use crate::api::nodes::vncwebsocket::required_integer_param;
 use crate::api::pve::get_remote;
-use crate::api::remotes::shell::TermTicketType;
+use crate::api::remotes::shell::{RemoteConsoleTarget, TermTicketType};
 use crate::api::resources::refresh_cached_resources;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
@@ -957,7 +957,7 @@ crate::api::remotes::shell::upgrade_to_websocket_impl! {
         remote: &Remote,
         vmid: &u32,
         kind: TermTicketType,
-    | -> Result<(String, i64, String, bool), Error> {
+    | -> Result<RemoteConsoleTarget<String>, Error> {
         if remote.ty != pdm_api_types::remotes::RemoteType::Pve {
             bail!("expected a PVE remote type for console ticket");
         }
@@ -967,8 +967,22 @@ crate::api::remotes::shell::upgrade_to_websocket_impl! {
         let vmid = *vmid;
         let pve = crate::connection::make_pve_client(remote)?;
         let node = find_node_for_vm(None, vmid, pve.as_ref()).await?;
-        let ticket = pve.lxc_termproxy(&node, vmid).await?;
-        Ok((ticket.ticket, ticket.port, node, true))
+        let (ticket, endpoint) = crate::connection::call_pve_single_endpoint(
+            remote,
+            Some(node.as_str()),
+            |pve| {
+                let node = node.clone();
+                async move { pve.lxc_termproxy(&node, vmid).await }
+            },
+        )
+        .await?;
+        Ok(RemoteConsoleTarget {
+            ticket: ticket.ticket,
+            port: ticket.port,
+            further_args: node,
+            use_preamble: true,
+            endpoint: Some(endpoint),
+        })
     },
     |vmid: u32, node: String, ticket: &str, port: i64| {
          proxmox_client::ApiPathBuilder::new(format!(

@@ -30,11 +30,27 @@ fn encode_term_ticket_path(remote: &str, node: &str) -> String {
     format!("/shell/{remote}/{node}")
 }
 
-#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) enum TermTicketType {
     Lxc,
     QemuTerm,
-    QemuVnc { ticket: String, port: i64 },
+    QemuVnc {
+        ticket: String,
+        port: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
+    },
+}
+
+/// Connection details returned by the remote's `termproxy` or `vncproxy` call.
+pub(crate) struct RemoteConsoleTarget<T> {
+    pub(crate) ticket: String,
+    pub(crate) port: i64,
+    pub(crate) further_args: T,
+    /// Whether the remote expects termproxy's `user:ticket` line before the session data.
+    pub(crate) use_preamble: bool,
+    /// Configured endpoint hostname that issued the ticket and hosts the proxy port.
+    pub(crate) endpoint: Option<String>,
 }
 
 impl fmt::Display for TermTicketType {
@@ -250,9 +266,10 @@ where
 /// All parameters (except for the name and `$ticket_type`, which must implement
 /// [`ConsoleTicket`]) are functions/closures.
 /// The output of `$get_params` flows into the rest.
-/// The output of `$get_ticket_and_port` should be a tuple `(ticket, port, P2, use_preamble)` where
-/// `P2` is extra data which flows into `$make_vncwebsocket_path`, and `use_preamble` tells whether
-/// the remote expects termproxy's `user:ticket` line before the session data.
+/// The output of `$get_ticket_and_port` is a [`RemoteConsoleTarget`] whose `further_args` flow
+/// into `$make_vncwebsocket_path`, `use_preamble` tells whether the remote expects termproxy's
+/// `user:ticket` line before the session data, and `endpoint` pins the websocket upgrade to the
+/// same remote endpoint that opened the proxy port.
 ///
 /// The signatures are as follows:
 /// ```ignore
@@ -262,7 +279,7 @@ where
 ///     remote: &Remote,
 ///     args1: &P1,
 ///     ticket_data: $ticket_type,
-/// ) -> Result<(String, i64, P2, bool), Error>;
+/// ) -> Result<RemoteConsoleTarget<P2>, Error>;
 /// $make_vncwebsocket_path: fn (args1: P1, args2: P2, ticket: &str, port: i64) -> String;
 /// ```
 macro_rules! upgrade_to_websocket_impl {
@@ -332,10 +349,18 @@ macro_rules! upgrade_to_websocket_impl {
                 let connect_remote = async {
                     let (remotes, _digest) = pdm_config::remotes::config()?;
                     let remote = get_remote(&remotes, &remote)?;
-                    let (ticket, port, further_args, use_preamble) =
-                        $get_ticket_and_port(&remote, &shell_params, ticket_data).await?;
+                    let crate::api::remotes::shell::RemoteConsoleTarget {
+                        ticket,
+                        port,
+                        further_args,
+                        use_preamble,
+                        endpoint: target_endpoint,
+                    } = $get_ticket_and_port(&remote, &shell_params, ticket_data).await?;
 
-                    let raw_client = crate::connection::make_raw_client(remote)?;
+                    let raw_client = crate::connection::make_raw_client_with_endpoint(
+                        remote,
+                        target_endpoint.as_deref(),
+                    )?;
 
                     let ws_key = proxmox_sys::linux::random_data(16)?;
                     let ws_key = proxmox_base64::encode(&ws_key);
@@ -366,7 +391,11 @@ macro_rules! upgrade_to_websocket_impl {
 
                     let req = auth.set_auth_headers(req).body(Body::empty())?;
 
-                    let endpoint = crate::connection::raw_client_endpoint(remote, &raw_client)?;
+                    let endpoint = crate::connection::raw_client_endpoint(
+                        remote,
+                        &raw_client,
+                        target_endpoint.as_deref(),
+                    )?;
                     let res = raw_client.http_client().request(req).await.map_err(|err| {
                         let err = crate::remote_error::http_client_error(err);
                         endpoint.annotate(err, None)
@@ -441,25 +470,48 @@ upgrade_to_websocket_impl! {
     },
     encode_term_ticket_path,
     Empty,
-    async |remote: &Remote, node: &String, _: Empty| -> Result<(String, i64, (), bool), Error> {
+    async |remote: &Remote, node: &String, _: Empty| -> Result<RemoteConsoleTarget<()>, Error> {
         Ok(match remote.ty {
             RemoteType::Pve => {
-                let pve = crate::connection::make_pve_client(remote)?;
-                let pve_term_ticket = pve
-                    .node_shell_termproxy(
-                        node,
-                        pve_api_types::NodeShellTermproxy {
-                            cmd: None,
-                            cmd_opts: None,
-                        },
-                    )
-                    .await?;
-                (pve_term_ticket.ticket, pve_term_ticket.port, (), true)
+                let (pve_term_ticket, endpoint) = crate::connection::call_pve_single_endpoint(
+                    remote,
+                    Some(node.as_str()),
+                    |pve| {
+                        let node = node.clone();
+                        async move {
+                            pve.node_shell_termproxy(
+                                &node,
+                                pve_api_types::NodeShellTermproxy {
+                                    cmd: None,
+                                    cmd_opts: None,
+                                },
+                            )
+                            .await
+                        }
+                    },
+                )
+                .await?;
+                RemoteConsoleTarget {
+                    ticket: pve_term_ticket.ticket,
+                    port: pve_term_ticket.port,
+                    further_args: (),
+                    use_preamble: true,
+                    endpoint: Some(endpoint),
+                }
             }
             RemoteType::Pbs => {
-                let pbs = crate::connection::make_pbs_client(remote)?;
-                let pbs_term_ticket = pbs.node_shell_termproxy().await?;
-                (pbs_term_ticket.ticket, pbs_term_ticket.port as i64, (), true)
+                let (pbs_term_ticket, endpoint) =
+                    crate::connection::call_pbs_single_endpoint(remote, |pbs| async move {
+                        pbs.node_shell_termproxy().await
+                    })
+                    .await?;
+                RemoteConsoleTarget {
+                    ticket: pbs_term_ticket.ticket,
+                    port: pbs_term_ticket.port as i64,
+                    further_args: (),
+                    use_preamble: true,
+                    endpoint: Some(endpoint),
+                }
             }
         })
     },
@@ -469,4 +521,32 @@ upgrade_to_websocket_impl! {
             .arg("port", port)
             .build()
     }),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TermTicketType;
+
+    #[test]
+    fn qemu_vnc_ticket_roundtrip_and_legacy_compat() {
+        let ticket = TermTicketType::QemuVnc {
+            ticket: "PVEVNC:abc".into(),
+            port: 5900,
+            endpoint: Some("10.0.0.2".into()),
+        };
+        let encoded = ticket.to_string();
+        assert_eq!(encoded.parse::<TermTicketType>().unwrap(), ticket);
+
+        let legacy: TermTicketType = r#"{"QemuVnc":{"ticket":"PVEVNC:abc","port":5900}}"#
+            .parse()
+            .unwrap();
+        assert_eq!(
+            legacy,
+            TermTicketType::QemuVnc {
+                ticket: "PVEVNC:abc".into(),
+                port: 5900,
+                endpoint: None,
+            }
+        );
+    }
 }

@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::api::nodes::vncwebsocket::required_integer_param;
 use crate::api::pve::get_remote;
-use crate::api::remotes::shell::TermTicketType;
+use crate::api::remotes::shell::{RemoteConsoleTarget, TermTicketType};
 use crate::api::resources::refresh_cached_resources;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
@@ -1127,7 +1127,7 @@ crate::api::remotes::shell::upgrade_to_websocket_impl! {
         remote: &Remote,
         vmid: &u32,
         kind: TermTicketType,
-    | -> Result<(String, i64, String, bool), Error> {
+    | -> Result<RemoteConsoleTarget<String>, Error> {
         if remote.ty != pdm_api_types::remotes::RemoteType::Pve {
             bail!("expected a PVE remote type for console ticket");
         }
@@ -1136,13 +1136,37 @@ crate::api::remotes::shell::upgrade_to_websocket_impl! {
         let node = find_node_for_vm(None, vmid, pve.as_ref()).await?;
         match kind {
             TermTicketType::QemuTerm => {
-                let param = pve_api_types::QemuTermProxy { serial: None };
-                let ticket = pve.qemu_termproxy(&node, vmid, param).await?;
-                Ok((ticket.ticket, ticket.port, node, true))
+                let (ticket, endpoint) = crate::connection::call_pve_single_endpoint(
+                    remote,
+                    Some(node.as_str()),
+                    |pve| {
+                        let node = node.clone();
+                        async move {
+                            let param = pve_api_types::QemuTermProxy { serial: None };
+                            pve.qemu_termproxy(&node, vmid, param).await
+                        }
+                    },
+                )
+                .await?;
+                Ok(RemoteConsoleTarget {
+                    ticket: ticket.ticket,
+                    port: ticket.port,
+                    further_args: node,
+                    use_preamble: true,
+                    endpoint: Some(endpoint),
+                })
             }
-            TermTicketType::QemuVnc { ticket, port } => {
-                Ok((ticket, port, node, false))
-            }
+            TermTicketType::QemuVnc {
+                ticket,
+                port,
+                endpoint,
+            } => Ok(RemoteConsoleTarget {
+                ticket,
+                port,
+                further_args: node,
+                use_preamble: false,
+                endpoint,
+            }),
             _ => bail!("expected qemu term/vnc ticket, got '{kind}'"),
         }
     },
@@ -1208,11 +1232,16 @@ async fn qemu_vnc_ticket(
 
     let node = find_node_for_vm(None, vmid, pve.as_ref()).await?;
 
-    let param = pve_api_types::QemuVncProxy {
-        generate_password: None,
-        websocket: websocket.then_some(true),
-    };
-    let ticket = pve.qemu_vncproxy(&node, vmid, param).await?;
+    let (ticket, endpoint) =
+        crate::connection::call_pve_single_endpoint(remote, Some(node.as_str()), |pve| {
+            let node = node.clone();
+            let param = pve_api_types::QemuVncProxy {
+                generate_password: None,
+                websocket: websocket.then_some(true),
+            };
+            async move { pve.qemu_vncproxy(&node, vmid, param).await }
+        })
+        .await?;
 
     let mut output = crate::api::remotes::shell::create_term_ticket(
         rpcenv,
@@ -1220,6 +1249,7 @@ async fn qemu_vnc_ticket(
         move || TermTicketType::QemuVnc {
             ticket: ticket.ticket,
             port: ticket.port,
+            endpoint: Some(endpoint),
         },
     )?;
 
