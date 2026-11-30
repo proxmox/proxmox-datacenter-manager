@@ -5,26 +5,27 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use anyhow::{Error, bail, format_err};
-use gloo_timers::callback::Interval;
+use gloo_timers::callback::{Interval, Timeout};
 use js_sys::Date;
 use proxmox_human_byte::HumanByte;
 use proxmox_yew_comp::Status;
 use proxmox_yew_comp::utils::render_epoch;
-use pwt::css::{FontColor, Opacity, TextTruncate};
+use pwt::css::{AlignItems, FontColor, Opacity, TextTruncate};
 use yew::virtual_dom::{Key, VComp, VNode};
-use yew::{Properties, html};
+use yew::{AttrValue, Properties, html};
 
 use pwt::prelude::Context as PwtContext;
 use pwt::prelude::{Component, Html, tr};
 use pwt::props::{
-    ContainerBuilder, CssBorderBuilder, CssPaddingBuilder, ExtractPrimaryKey, WidgetBuilder,
-    WidgetStyleBuilder,
+    ContainerBuilder, CssBorderBuilder, CssPaddingBuilder, ExtractPrimaryKey, FieldBuilder,
+    WidgetBuilder, WidgetStyleBuilder,
 };
-use pwt::state::{KeyedSlabTreeNodeRef, Selection, TreeStore};
+use pwt::state::{KeyedSlabTreeNodeMut, KeyedSlabTreeNodeRef, Selection, TreeStore};
 use pwt::widget::data_table::{
     DataTable, DataTableCellRenderArgs, DataTableColumn, DataTableHeader,
 };
-use pwt::widget::{Column, Container, Fa, Progress, Toolbar, Tooltip, error_message};
+use pwt::widget::form::Field;
+use pwt::widget::{Column, Container, Fa, Progress, Row, Toolbar, Tooltip, Trigger, error_message};
 use pwt::{AsyncPool, css};
 
 use pbs_api_types::percent_encoding::percent_encode_component;
@@ -37,6 +38,11 @@ use proxmox_yew_comp::http_stream::Stream;
 
 use crate::locale_compare;
 use crate::renderer::{lines, render_tree_column};
+
+/// How long the filter waits for more input before it applies.
+const FILTER_DELAY_MS: u32 = 300;
+/// As in Proxmox Backup Server, a single character would match almost everything.
+const FILTER_MIN_LENGTH: usize = 2;
 
 #[derive(Clone, PartialEq, Properties)]
 pub struct SnapshotList {
@@ -279,6 +285,20 @@ impl SnapshotTreeEntry {
     }
 
     /// The sum of a group or of a namespace with snapshots of its own.
+    /// Whether the name, owner or comment contains `text`, which is in lower case.
+    fn matches(&self, text: &str) -> bool {
+        let name = match self {
+            SnapshotTreeEntry::Namespace(entry) => entry.ns.to_string(),
+            SnapshotTreeEntry::Group(entry) => entry.group.to_string(),
+            SnapshotTreeEntry::Snapshot(_, snapshot) => snapshot.backup.to_string(),
+            SnapshotTreeEntry::File(entry) => entry.file.filename.clone(),
+        };
+        [Some(name), self.owner(), self.comment().map(String::from)]
+            .into_iter()
+            .flatten()
+            .any(|value| value.to_lowercase().contains(text))
+    }
+
     fn verify_count(&self) -> Option<&SnapshotVerifyCount> {
         let count = match self {
             SnapshotTreeEntry::Namespace(entry) => &entry.verify,
@@ -338,6 +358,8 @@ enum Msg {
     StoreChanged,
     ConsumeBuffer,
     UpdateBuffer(usize, Rc<BackupNamespace>, SnapshotListItem),
+    Filter(String),
+    ApplyFilter,
     NamespacesLoaded(usize, Result<Vec<NamespaceListItem>, Error>),
     Reload,
     LoadFinished(usize, Rc<BackupNamespace>, Result<(), Error>),
@@ -360,6 +382,11 @@ struct SnapshotListComp {
     interval: Option<Interval>,
     /// Counts the reloads, so that answers to the loads of an earlier one are ignored.
     generation: usize,
+    filter: String,
+    _filter_timeout: Option<Timeout>,
+    /// The nodes that the filter expanded, as they were above a match, collapsed again when the
+    /// filter is cleared.
+    filter_expanded: HashSet<Key>,
 }
 
 impl SnapshotListComp {
@@ -469,6 +496,61 @@ impl SnapshotListComp {
             });
 
         self.load_expanded(ctx);
+        self.refilter();
+    }
+
+    /// The filter in lower case, if it is long enough to apply.
+    fn filter_text(&self) -> Option<String> {
+        (self.filter.chars().count() >= FILTER_MIN_LENGTH).then(|| self.filter.to_lowercase())
+    }
+
+    fn apply_filter(&mut self) {
+        let Some(text) = self.filter_text() else {
+            self.store.set_filter(None);
+            // what the user expanded meanwhile stays expanded
+            let mut store = self.store.write();
+            for key in self.filter_expanded.drain() {
+                if let Some(mut node) = store.lookup_node_mut(&key) {
+                    node.set_expanded(false);
+                }
+            }
+            return;
+        };
+        let mut shown = HashSet::new();
+        if let Some(mut root) = self.store.write().root_mut() {
+            show_matches(
+                &mut root,
+                &text,
+                false,
+                &mut shown,
+                &mut self.filter_expanded,
+            );
+        }
+        self.store
+            .set_filter(move |entry: &SnapshotTreeEntry| shown.contains(&entry.extract_key()));
+    }
+
+    /// Applies the filter to what changed in the tree.
+    fn refilter(&mut self) {
+        if self.filter_text().is_some() {
+            self.apply_filter();
+        }
+    }
+
+    /// Whether a namespace was not expanded yet, so that the filter cannot search it.
+    fn has_unopened_namespace(&self) -> bool {
+        let store = self.store.read();
+        self.namespaces.iter().any(|ns| {
+            store.lookup_node(&namespace_key(ns)).is_some_and(|node| {
+                matches!(
+                    node.record(),
+                    SnapshotTreeEntry::Namespace(NamespaceEntry {
+                        state: LoadState::NotLoaded,
+                        ..
+                    })
+                )
+            })
+        })
     }
 
     /// Starts to load the snapshots of the namespaces that are not loaded yet and shown expanded,
@@ -708,6 +790,9 @@ impl Component for SnapshotListComp {
             snapshot_loads: 0,
             interval: None,
             generation: 0,
+            filter: String::new(),
+            _filter_timeout: None,
+            filter_expanded: HashSet::new(),
         };
         this.reload(ctx);
         this
@@ -718,6 +803,7 @@ impl Component for SnapshotListComp {
             // the expanded nodes of another datastore do not apply
             self.store.clear();
             self.expanded = HashSet::from([namespace_key(&BackupNamespace::root())]);
+            self.filter_expanded.clear();
             self.reload(ctx);
         }
         true
@@ -728,7 +814,13 @@ impl Component for SnapshotListComp {
             Msg::SelectionChange => true,
             // a namespace may have been expanded
             Msg::StoreChanged => self.load_expanded(ctx),
-            Msg::ConsumeBuffer => self.consume_buffer(),
+            Msg::ConsumeBuffer => {
+                let changed = self.consume_buffer();
+                if changed {
+                    self.refilter();
+                }
+                changed
+            }
             Msg::UpdateBuffer(generation, ..)
             | Msg::NamespacesLoaded(generation, _)
             | Msg::LoadFinished(generation, ..)
@@ -740,10 +832,31 @@ impl Component for SnapshotListComp {
                 self.buffer.push((ns, item));
                 false
             }
+            Msg::Filter(filter) => {
+                self.filter = filter;
+                if self.filter.is_empty() {
+                    self._filter_timeout = None;
+                    self.apply_filter();
+                } else {
+                    let link = ctx.link().clone();
+                    self._filter_timeout = Some(Timeout::new(FILTER_DELAY_MS, move || {
+                        link.send_message(Msg::ApplyFilter)
+                    }));
+                }
+                true
+            }
+            Msg::ApplyFilter => {
+                self._filter_timeout = None;
+                self.apply_filter();
+                true
+            }
             Msg::NamespacesLoaded(_, res) => {
                 self.namespaces_loading = false;
                 match res {
-                    Ok(list) => self.add_namespaces(list),
+                    Ok(list) => {
+                        self.add_namespaces(list);
+                        self.refilter();
+                    }
                     Err(err) => {
                         self.namespace_error = Some(tr!(
                             "Could not load the namespaces: {0}",
@@ -760,6 +873,7 @@ impl Component for SnapshotListComp {
             }
             Msg::LoadFinished(_, ns, res) => {
                 self.finish_load(&ns, res);
+                self.refilter();
                 true
             }
         }
@@ -768,6 +882,32 @@ impl Component for SnapshotListComp {
     fn view(&self, ctx: &PwtContext<Self>) -> Html {
         let link = ctx.link();
         let loading = self.loading();
+        let mut filter = Field::new()
+            .value(self.filter.clone())
+            .aria_label(tr!("Filter content"))
+            .placeholder(tr!("Filter"))
+            .on_input(link.callback(Msg::Filter));
+        if !self.filter.is_empty() {
+            filter.add_trigger(
+                Trigger::new("fa fa-times")
+                    .tip(tr!("Clear filter"))
+                    .attribute("aria-label", AttrValue::from(tr!("Clear filter")))
+                    .on_activate(link.callback(|_| Msg::Filter(String::new()))),
+                true,
+            );
+        }
+        // says why namespaces that were not expanded show without a match
+        let unsearched =
+            (self.filter_text().is_some() && self.has_unopened_namespace()).then(|| {
+                Row::new()
+                    .padding(2)
+                    .gap(2)
+                    .class(AlignItems::Center)
+                    .with_child(Fa::new("info-circle"))
+                    .with_child(tr!(
+                        "The filter searches only namespaces that were expanded. Expand a namespace to search it as well."
+                    ))
+            });
 
         Column::new()
             .class(css::FlexFit)
@@ -784,12 +924,14 @@ impl Component for SnapshotListComp {
             .with_child(
                 Toolbar::new()
                     .border_bottom(true)
+                    .with_child(filter)
                     .with_flex_spacer()
                     .with_child(
                         pwt::widget::Button::refresh(loading)
                             .on_activate(link.callback(|_| Msg::Reload)),
                     ),
             )
+            .with_optional_child(unsearched)
             .with_child(
                 DataTable::new(self.columns.clone(), self.store.clone())
                     .class(css::FlexFit)
@@ -982,6 +1124,43 @@ fn compare_verification(a: &SnapshotTreeEntry, b: &SnapshotTreeEntry) -> Orderin
         sort_key(item, (state.is_none(), state))
     };
     key(a).cmp(&key(b))
+}
+
+/// Collects the keys of the nodes to show for the filter `text`, in lower case: those that match,
+/// those below a match, namespaces that it cannot search as they failed to load or were not
+/// expanded yet, and those above any of them. It expands those above unless they are namespaces
+/// not expanded yet, as the filter does not load anything, and adds those it expanded to
+/// `expanded`. Returns whether `node` is shown.
+fn show_matches(
+    node: &mut KeyedSlabTreeNodeMut<SnapshotTreeEntry>,
+    text: &str,
+    below_match: bool,
+    shown: &mut HashSet<Key>,
+    expanded: &mut HashSet<Key>,
+) -> bool {
+    let matches = below_match || node.record().matches(text);
+    let opened = match node.record() {
+        SnapshotTreeEntry::Namespace(entry) => {
+            matches!(entry.state, LoadState::Loading | LoadState::Loaded)
+        }
+        _ => true,
+    };
+    let unsearched = matches!(node.record(), SnapshotTreeEntry::Namespace(_)) && !opened;
+    let mut above_match = false;
+    for pos in 0..node.children_count() {
+        if let Some(mut child) = node.child_mut(pos) {
+            above_match |= show_matches(&mut child, text, matches, shown, expanded);
+        }
+    }
+    if above_match && !matches && opened && !node.expanded() {
+        node.set_expanded(true);
+        expanded.insert(node.key());
+    }
+    let show = matches || above_match || unsearched;
+    if show {
+        shown.insert(node.key());
+    }
+    show
 }
 
 /// Whether a verification started at `starttime` is over 30 days old at `now`, both in seconds.
