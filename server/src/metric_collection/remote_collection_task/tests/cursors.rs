@@ -9,6 +9,7 @@ struct Export {
     nodes: Option<&'static str>,
     start: i64,
     points: Result<&'static [Point], proxmox_client::Error>,
+    ty: pve_api_types::ClusterMetricsDataType,
 }
 
 fn cluster(start: i64, points: &'static [Point]) -> Export {
@@ -16,6 +17,7 @@ fn cluster(start: i64, points: &'static [Point]) -> Export {
         nodes: None,
         start,
         points: Ok(points),
+        ty: pve_api_types::ClusterMetricsDataType::Gauge,
     }
 }
 
@@ -84,7 +86,7 @@ impl pve_api_types::client::PveClient for Exports {
                 id: id.into(),
                 metric: "cpu".into(),
                 timestamp,
-                ty: pve_api_types::ClusterMetricsDataType::Gauge,
+                ty: export.ty,
                 value: 0.5,
             })
             .collect();
@@ -124,6 +126,14 @@ impl Scrape {
 }
 
 async fn scrape(status: RemoteStatus, exports: impl IntoIterator<Item = Export>) -> Scrape {
+    scrape_with_store(status, exports, store_result).await
+}
+
+async fn scrape_with_store(
+    status: RemoteStatus,
+    exports: impl IntoIterator<Item = Export>,
+    store: impl FnOnce(&str, &ClusterMetrics, i64) -> RrdStoreResult,
+) -> Scrape {
     let client = Arc::new(Exports::new(exports));
     let app = client.make_pdm_application().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
@@ -134,13 +144,15 @@ async fn scrape(status: RemoteStatus, exports: impl IntoIterator<Item = Export>)
         let Some(RrdStoreRequest::Pve {
             metrics,
             response_time,
+            remote,
+            request_at,
             channel,
             ..
         }) = rx.recv().await
         else {
             panic!("expected a PVE store request");
         };
-        assert!(channel.send(store_result(&metrics)).is_ok());
+        assert!(channel.send(store(&remote, &metrics, request_at)).is_ok());
         (metrics, response_time)
     };
     let ((_, status), (writes, response_ms)) = tokio::join!(fetch, record);
@@ -254,6 +266,108 @@ async fn partial_backfill_leaves_only_the_missing_node_for_retry() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn unsupported_backfill_does_not_release_a_newer_node_sample() {
+    let tick = scrape(
+        cursors(&[("a", 1000), ("b", 900)]),
+        [
+            cluster(1000, &[("node/b", 1010)]),
+            Export {
+                ty: "other".parse().unwrap(),
+                ..backfill("b", 900, &[("node/b", 910)])
+            },
+        ],
+    )
+    .await;
+    assert!(tick.timestamps("node/b").is_empty());
+    assert_eq!(tick.status.node_most_recent_datapoint["b"], 900);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsupported_cluster_samples_do_not_trigger_a_backfill() {
+    let tick = scrape(
+        cursors(&[("a", 1000)]),
+        [Export {
+            ty: "other".parse().unwrap(),
+            ..cluster(1000, &[("node/b", 1010)])
+        }],
+    )
+    .await;
+    assert_eq!(tick.status.most_recent_datapoint, 1000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_path_skips_newer_samples_without_blocking_healthy_series() {
+    let points = &[
+        ("storage/a/local", 1010),
+        ("node/a", 1020),
+        ("storage/a/local", 1020),
+        ("node/b", 1030),
+    ];
+    let mut attempted = Vec::new();
+    let tick = scrape_with_store(
+        cursors(&[("a", 1000), ("b", 1000)]),
+        [cluster(1000, points)],
+        |remote, metrics, at| {
+            store_pve_datapoints(remote, metrics, at, |path, _, ts, _| {
+                attempted.push((path.to_owned(), ts));
+                anyhow::ensure!(!path.contains("/storage/"), "write failed");
+                Ok(())
+            })
+        },
+    )
+    .await;
+    assert_eq!(
+        attempted,
+        [
+            ("pve/pve/storage/a/local/cpu".into(), 1010),
+            ("pve/pve/node/a/cpu".into(), 1020),
+            ("pve/pve/node/b/cpu".into(), 1030)
+        ]
+    );
+    assert_eq!(tick.status.node_most_recent_datapoint["a"], 1000);
+    assert_eq!(tick.status.node_most_recent_datapoint["b"], 1030);
+    assert_eq!(tick.status.most_recent_datapoint, 1030);
+    let recovered = scrape(tick.status, [cluster(1000, points)]).await;
+    assert!(recovered.status.write_retries.is_empty());
+    assert_eq!(recovered.status.node_most_recent_datapoint["a"], 1020);
+}
+
+#[tokio::test(start_paused = true)]
+async fn permanent_guest_write_failure_releases_the_global_cursor() {
+    let points = &[("qemu/42", 1010), ("node/a", 1020)];
+    let fail_guest = |remote: &str, metrics: &ClusterMetrics, at| {
+        store_pve_datapoints(remote, metrics, at, |path, _, _, _| {
+            anyhow::ensure!(!path.contains("/qemu/"), "write failed");
+            Ok(())
+        })
+    };
+    let mut status =
+        scrape_with_store(cursors(&[("a", 1000)]), [cluster(1000, points)], fail_guest)
+            .await
+            .status;
+    assert_eq!(status.node_most_recent_datapoint["a"], 1020);
+    assert_eq!(status.most_recent_datapoint, 1000);
+    status
+        .write_retries
+        .get_mut("pve/pve/qemu/42/cpu")
+        .unwrap()
+        .since -= MAX_NODE_BACKFILL_AGE;
+    let tick = scrape_with_store(status, [cluster(1000, points)], fail_guest).await;
+    assert_eq!(tick.status.most_recent_datapoint, 1020);
+    assert!(
+        tick.status.write_retries["pve/pve/qemu/42/cpu"]
+            .retry_from
+            .is_none()
+    );
+    scrape_with_store(
+        tick.status,
+        [cluster(1020, &[("qemu/42", 1030)])],
+        fail_guest,
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn overlap_is_written_once() {
     let tick = scrape(
         cursors(&[("a", 1000), ("b", 900)]),
@@ -301,7 +415,7 @@ async fn long_outages_and_new_nodes_backfill_at_most_thirty_five_minutes() {
 fn prunes_only_cursors_over_a_day_behind() {
     let day = 24 * 60 * 60;
     let mut status = cursors(&[("leader", 2 * day), ("boundary", day), ("older", day - 1)]);
-    prune_stale_node_cursors(&mut status);
+    prune_stale_node_cursors(&mut status, &BTreeSet::new());
     assert_eq!(
         status.node_most_recent_datapoint,
         cursors(&[("leader", 2 * day), ("boundary", day)]).node_most_recent_datapoint

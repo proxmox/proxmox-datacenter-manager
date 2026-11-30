@@ -15,6 +15,14 @@ struct State {
     remote_status: HashMap<String, RemoteStatus>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "kebab-case")]
+pub(super) struct WriteRetry {
+    pub since: i64,
+    /// Remote time. None once the path no longer holds a cursor back.
+    pub retry_from: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 #[serde(rename_all = "kebab-case")]
 /// A remote's metric collection state.
@@ -28,6 +36,9 @@ pub struct RemoteStatus {
     /// its uncollected history.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_most_recent_datapoint: BTreeMap<String, i64>,
+    /// First observed write failure (PDM time) and retry start for each unwritable RRD.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) write_retries: BTreeMap<String, WriteRetry>,
     /// Last successful metric collection - timestamp based on PDM's time
     pub last_collection: Option<i64>,
     #[serde(skip)]

@@ -6,8 +6,8 @@ use tokio::sync::{mpsc::Receiver, oneshot};
 
 use proxmox_rrd::rrd::DataSourceType;
 
-use pbs_api_types::{MetricDataPoint, MetricDataType, Metrics};
-use pve_api_types::{ClusterMetrics, ClusterMetricsData, ClusterMetricsDataType};
+use pbs_api_types::{MetricDataType, Metrics};
+use pve_api_types::{ClusterMetrics, ClusterMetricsDataType};
 
 use super::local_collection_task::PdmHostMetrics;
 use super::rrd_cache::RrdCache;
@@ -59,11 +59,19 @@ pub(super) enum RrdStoreRequest {
     },
 }
 
-/// Result for a [`RrdStoreRequest`].
+pub(super) struct WriteFailure {
+    pub node: Option<String>,
+    pub timestamp: i64,
+    pub error: Error,
+}
+
+/// Candidate cursors; a failed write can hold its owner's cursor back.
+#[derive(Default)]
 pub(super) struct RrdStoreResult {
-    /// Most recent observed timestamp of any accepted metric datapoint (UNIX epoch).
+    pub(super) failures: BTreeMap<String, WriteFailure>,
+    /// Most recent supported metric datapoint (UNIX epoch).
     pub(super) most_recent_timestamp: i64,
-    /// Most recent observed accepted datapoint timestamp per PVE node (keyed by node name).
+    /// Most recent supported datapoint timestamp per PVE node (keyed by node name).
     pub(super) node_most_recent_timestamps: BTreeMap<String, i64>,
 }
 
@@ -90,44 +98,57 @@ pub(super) struct CollectionStats {
 /// would otherwise poison the RRD and silently drop later real samples.
 pub(super) const FUTURE_DATAPOINT_TOLERANCE: i64 = 60;
 
-/// Store a remote's metric datapoints and return the overall and per-node most recent timestamps.
-///
-/// Datapoints dated too far into the future (see [`FUTURE_DATAPOINT_TOLERANCE`]) are dropped.
-fn store_datapoints<T>(
-    cache: &RrdCache,
-    remote: &str,
-    data: Vec<T>,
+struct Sample<'a> {
+    id: &'a str,
+    metric: &'a str,
+    node: Option<&'a str>,
+    timestamp: i64,
+    value: f64,
+    ty: DataSourceType,
+}
+
+fn store_datapoints<'a>(
+    prefix: &str,
+    data: impl Iterator<Item = Sample<'a>>,
     request_at: i64,
-    timestamp_of: impl Fn(&T) -> i64,
-    node_of: impl Fn(&T) -> Option<&str>,
-    store: impl Fn(&RrdCache, &str, &T),
-) -> (i64, BTreeMap<String, i64>) {
+    mut store: impl FnMut(&str, f64, i64, DataSourceType) -> Result<(), Error>,
+) -> RrdStoreResult {
     let future_cutoff = request_at + FUTURE_DATAPOINT_TOLERANCE;
-    let mut most_recent_timestamp = 0;
-    let mut node_most_recent_timestamps = BTreeMap::<String, i64>::new();
+    let mut result = RrdStoreResult::default();
     let mut skipped_future = 0u64;
-    for data_point in data {
-        let timestamp = timestamp_of(&data_point);
+    for dp in data {
+        let timestamp = dp.timestamp;
         if timestamp > future_cutoff {
             skipped_future += 1;
             continue;
         }
-        most_recent_timestamp = most_recent_timestamp.max(timestamp);
-        if let Some(node) = node_of(&data_point) {
-            node_most_recent_timestamps
+        let path = format!("{prefix}/{}/{}", dp.id, dp.metric);
+        // Once a newer point reaches this RRD, retrying an older one has no effect.
+        if let std::collections::btree_map::Entry::Vacant(entry) = result.failures.entry(path) {
+            if let Err(error) = store(entry.key(), dp.value, timestamp, dp.ty) {
+                entry.insert(WriteFailure {
+                    node: dp.node.map(str::to_owned),
+                    timestamp,
+                    error,
+                });
+            }
+        }
+        result.most_recent_timestamp = result.most_recent_timestamp.max(timestamp);
+        if let Some(node) = dp.node {
+            result
+                .node_most_recent_timestamps
                 .entry(node.to_owned())
                 .and_modify(|ts| *ts = (*ts).max(timestamp))
                 .or_insert(timestamp);
         }
-        store(cache, remote, &data_point);
     }
     if skipped_future > 0 {
         log::warn!(
             "ignored {skipped_future} future-dated metric datapoint(s) \
-             from {remote:?} (clock skew?)"
+             from {prefix:?} (clock skew?)"
         );
     }
-    (most_recent_timestamp, node_most_recent_timestamps)
+    result
 }
 
 /// Task which stores received metrics in the RRD. Metric data is fed into
@@ -148,25 +169,16 @@ pub(super) async fn store_in_rrd_task(
                     response_time,
                     request_at,
                 } => {
-                    let (most_recent_timestamp, node_most_recent_timestamps) = store_datapoints(
-                        &cache_clone,
+                    let result = store_pve_datapoints(
                         &remote,
-                        metrics.data,
+                        &metrics,
                         request_at,
-                        |data_point| data_point.timestamp,
-                        |data_point| pve_node_name(&data_point.id),
-                        store_metric_pve,
+                        |path, value, ts, ty| cache_clone.try_update_value(path, value, ts, ty),
                     );
                     store_response_time(&cache_clone, &remote, response_time, request_at);
 
-                    if channel
-                        .send(RrdStoreResult {
-                            most_recent_timestamp,
-                            node_most_recent_timestamps,
-                        })
-                        .is_err()
-                    {
-                        log::error!("could not send RrdStoreStoreResult to metric collection task");
+                    if channel.send(result).is_err() {
+                        log::error!("could not send RrdStoreResult to metric collection task");
                     }
                 }
                 RrdStoreRequest::Pbs {
@@ -176,25 +188,35 @@ pub(super) async fn store_in_rrd_task(
                     response_time,
                     request_at,
                 } => {
-                    let (most_recent_timestamp, node_most_recent_timestamps) = store_datapoints(
-                        &cache_clone,
-                        &remote,
-                        metrics.data,
+                    let samples = metrics.data.iter().filter_map(|dp| {
+                        let ty = match dp.ty {
+                            MetricDataType::Gauge => DataSourceType::Gauge,
+                            MetricDataType::Counter => DataSourceType::Counter,
+                            MetricDataType::Derive => DataSourceType::Derive,
+                            MetricDataType::UnknownEnumValue(s) => {
+                                log::warn!("unknown metric data type: {s}");
+                                return None;
+                            }
+                        };
+                        Some(Sample {
+                            id: &dp.id,
+                            metric: &dp.metric,
+                            node: None,
+                            timestamp: dp.timestamp,
+                            value: dp.value,
+                            ty,
+                        })
+                    });
+                    let result = store_datapoints(
+                        &format!("pbs/{remote}"),
+                        samples,
                         request_at,
-                        |data_point| data_point.timestamp,
-                        |_| None,
-                        store_metric_pbs,
+                        |path, value, ts, ty| cache_clone.try_update_value(path, value, ts, ty),
                     );
                     store_response_time(&cache_clone, &remote, response_time, request_at);
 
-                    if channel
-                        .send(RrdStoreResult {
-                            most_recent_timestamp,
-                            node_most_recent_timestamps,
-                        })
-                        .is_err()
-                    {
-                        log::error!("could not send RrdStoreStoreResult to metric collection task");
+                    if channel.send(result).is_err() {
+                        log::error!("could not send RrdStoreResult to metric collection task");
                     }
                 }
                 RrdStoreRequest::CollectionStats { timestamp, stats } => {
@@ -215,54 +237,36 @@ pub(super) async fn store_in_rrd_task(
     Ok(())
 }
 
-fn store_metric_pve(cache: &RrdCache, remote_name: &str, data_point: &ClusterMetricsData) {
-    let name = format!(
-        "pve/{remote_name}/{id}/{metric}",
-        id = data_point.id,
-        metric = data_point.metric,
-    );
-
-    let data_source_type = match data_point.ty {
-        ClusterMetricsDataType::Gauge => DataSourceType::Gauge,
-        ClusterMetricsDataType::Counter => DataSourceType::Counter,
-        ClusterMetricsDataType::Derive => DataSourceType::Derive,
-        ClusterMetricsDataType::UnknownEnumValue(value) => {
-            log::warn!("encountered unknown metric type: {value}");
-            return;
-        }
-    };
-
-    cache.update_value(
-        &name,
-        data_point.value,
-        data_point.timestamp,
-        data_source_type,
-    );
+pub(super) fn pve_data_source_type(ty: ClusterMetricsDataType) -> Option<DataSourceType> {
+    match ty {
+        ClusterMetricsDataType::Gauge => Some(DataSourceType::Gauge),
+        ClusterMetricsDataType::Counter => Some(DataSourceType::Counter),
+        ClusterMetricsDataType::Derive => Some(DataSourceType::Derive),
+        ClusterMetricsDataType::UnknownEnumValue(_) => None,
+    }
 }
 
-fn store_metric_pbs(cache: &RrdCache, remote_name: &str, data_point: &MetricDataPoint) {
-    let name = format!(
-        "pbs/{remote_name}/{id}/{metric}",
-        id = data_point.id,
-        metric = data_point.metric,
-    );
-
-    let data_source_type = match data_point.ty {
-        MetricDataType::Gauge => DataSourceType::Gauge,
-        MetricDataType::Counter => DataSourceType::Counter,
-        MetricDataType::Derive => DataSourceType::Derive,
-        MetricDataType::UnknownEnumValue(s) => {
-            log::warn!("unknown metric data type: {s}");
-            return;
-        }
-    };
-
-    cache.update_value(
-        &name,
-        data_point.value,
-        data_point.timestamp,
-        data_source_type,
-    );
+pub(super) fn store_pve_datapoints(
+    remote: &str,
+    metrics: &ClusterMetrics,
+    request_at: i64,
+    store: impl FnMut(&str, f64, i64, DataSourceType) -> Result<(), Error>,
+) -> RrdStoreResult {
+    let samples = metrics.data.iter().filter_map(|dp| {
+        let Some(ty) = pve_data_source_type(dp.ty) else {
+            log::warn!("encountered unknown metric type: {}", dp.ty);
+            return None;
+        };
+        Some(Sample {
+            id: &dp.id,
+            metric: &dp.metric,
+            node: pve_node_name(&dp.id),
+            timestamp: dp.timestamp,
+            value: dp.value,
+            ty,
+        })
+    });
+    store_datapoints(&format!("pve/{remote}"), samples, request_at, store)
 }
 
 fn store_response_time(cache: &RrdCache, remote_name: &str, response_time: f64, timestamp: i64) {
@@ -503,6 +507,13 @@ mod tests {
                     ty: ClusterMetricsDataType::Gauge,
                     value: 0.2,
                 },
+                ClusterMetricsData {
+                    id: "node/some-node".into(),
+                    metric: "unsupported".into(),
+                    timestamp: now + 1,
+                    ty: "other".parse()?,
+                    value: 0.3,
+                },
             ],
         };
         let (tx_back, rx_back) = tokio::sync::oneshot::channel();
@@ -555,32 +566,32 @@ mod tests {
 
     #[test]
     fn store_datapoints_drops_future_dated() -> Result<(), Error> {
-        let dir = tempfile::tempdir()?;
-
-        let options = get_create_options().perm(nix::sys::stat::Mode::from_bits_truncate(0o700));
-        let cache = RrdCache::new(dir.path(), options, options)?;
-
         let request_at = 1_700_000_000;
-        let stored = std::cell::RefCell::new(Vec::<i64>::new());
+        let mut stored = Vec::new();
 
         let cutoff = request_at + FUTURE_DATAPOINT_TOLERANCE;
-        let (most_recent, node_most_recent) = store_datapoints(
-            &cache,
+        let result = store_datapoints(
             "test-remote",
-            vec![
-                ("node/pve1", request_at - 30),
-                ("node/pve1", cutoff),
-                ("node/pve1", cutoff + 1),
-            ],
+            [request_at - 30, cutoff, cutoff + 1]
+                .into_iter()
+                .map(|timestamp| Sample {
+                    id: "node/pve1",
+                    metric: "cpu",
+                    node: Some("pve1"),
+                    value: 0.1,
+                    timestamp,
+                    ty: DataSourceType::Gauge,
+                }),
             request_at,
-            |(_, timestamp)| *timestamp,
-            |(id, _)| pve_node_name(id),
-            |_cache, _remote, (_, timestamp)| stored.borrow_mut().push(*timestamp),
+            |_, _, timestamp, _| {
+                stored.push(timestamp);
+                Ok(())
+            },
         );
 
-        assert_eq!(*stored.borrow(), [request_at - 30, cutoff]);
-        assert_eq!(most_recent, cutoff);
-        assert_eq!(node_most_recent["pve1"], cutoff);
+        assert_eq!(stored, [request_at - 30, cutoff]);
+        assert_eq!(result.most_recent_timestamp, cutoff);
+        assert_eq!(result.node_most_recent_timestamps["pve1"], cutoff);
         Ok(())
     }
 

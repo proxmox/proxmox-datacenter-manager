@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Error, format_err};
+use anyhow::{Context, Error, format_err};
 use once_cell::sync::OnceCell;
 
 use proxmox_rrd::Cache;
@@ -135,11 +135,20 @@ impl RrdCache {
         timestamp: i64,
         datasource_type: DataSourceType,
     ) {
-        if let Err(err) =
-            self.cache
-                .update_value_ignore_old(name, timestamp as f64, value, datasource_type)
-        {
-            log::error!("rrd::update_value '{name}' failed - {err}");
+        if let Err(err) = self.try_update_value(name, value, timestamp, datasource_type) {
+            log::error!("{err:#}");
         }
+    }
+
+    pub(super) fn try_update_value(
+        &self,
+        name: &str,
+        value: f64,
+        timestamp: i64,
+        datasource_type: DataSourceType,
+    ) -> Result<(), Error> {
+        self.cache
+            .update_value_ignore_old(name, timestamp as f64, value, datasource_type)
+            .with_context(|| format!("rrd::update_value '{name}' failed"))
     }
 }
