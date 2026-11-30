@@ -52,6 +52,16 @@ impl PanelConfig {
     }
 }
 
+fn allocated_cores_text(cores: f64) -> String {
+    if cores.fract() == 0.0 {
+        tr!("{n} core allocated" | "{n} cores allocated" % cores as u64)
+    } else if cores < 0.1 {
+        tr!("<0.1 cores allocated")
+    } else {
+        tr!("{0} cores allocated", format!("{cores:.1}"))
+    }
+}
+
 /// Creates a new gauge chart panel. Setting `resource_type` to `None` means we
 /// create one gauge chart for each type in one panel.
 ///
@@ -102,7 +112,7 @@ pub fn create_gauge_panel(
                 ),
             };
 
-            let chart = |percentage: Option<f64>, icon: Fa, title: String, value: String| {
+            let chart = |percentage: Option<f64>, icon: Fa, title: String, value: Html| {
                 let graphic: Html = match percentage {
                     Some(pct) => PieChart::gauge(title.clone(), pct)
                         .class(css::Overflow::Auto)
@@ -134,13 +144,13 @@ pub fn create_gauge_panel(
 
             let byte_chart = |(used, total): (u64, u64), icon, title| {
                 if total == 0 {
-                    chart(None, icon, title, tr!("Unavailable"))
+                    chart(None, icon, title, tr!("Unavailable").into())
                 } else {
                     chart(
                         Some(used as f64 / total as f64),
                         icon,
                         title,
-                        tr!("{0} of {1}", HumanByte::from(used), HumanByte::from(total)),
+                        tr!("{0} of {1}", HumanByte::from(used), HumanByte::from(total)).into(),
                     )
                 }
             };
@@ -151,7 +161,19 @@ pub fn create_gauge_panel(
                 .padding_y(4)
                 .padding_x(2)
                 .with_optional_child(cpu.map(|(used, total)| {
-                    let pct = if total == 0.0 { 0.0 } else { used / total };
+                    if total == 0.0 {
+                        let text = match data.pve_cpu_stats.allocated {
+                            Some(cores) if remote_type != Some(RemoteType::Pbs) && cores > 0.0 => {
+                                html! {
+                                    <span title={tr!("CPU cores allocated to running guests")}>
+                                        {allocated_cores_text(cores)}
+                                    </span>
+                                }
+                            }
+                            _ => tr!("Unavailable").into(),
+                        };
+                        return chart(None, Fa::new("cpu"), tr!("CPU"), text);
+                    }
                     let extra_text = match remote_type {
                         Some(RemoteType::Pve) => {
                             tr!(
@@ -169,7 +191,12 @@ pub fn create_gauge_panel(
                             )
                         }
                     };
-                    chart(Some(pct), Fa::new("cpu"), tr!("CPU"), extra_text)
+                    chart(
+                        Some(used / total),
+                        Fa::new("cpu"),
+                        tr!("CPU"),
+                        extra_text.into(),
+                    )
                 }))
                 .with_optional_child(
                     mem.map(|usage| byte_chart(usage, Fa::new("memory"), tr!("Memory"))),
@@ -185,4 +212,18 @@ pub fn create_gauge_panel(
                 .as_ref()
                 .map(|err| error_message(&crate::error_text(err))),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allocated_cores_text;
+
+    #[test]
+    fn allocated_core_labels() {
+        assert_eq!(allocated_cores_text(1.0), "1 core allocated");
+        assert_eq!(allocated_cores_text(2.0), "2 cores allocated");
+        assert_eq!(allocated_cores_text(1.25), "1.2 cores allocated");
+        assert_eq!(allocated_cores_text(0.2), "0.2 cores allocated");
+        assert_eq!(allocated_cores_text(0.01), "<0.1 cores allocated");
+    }
 }

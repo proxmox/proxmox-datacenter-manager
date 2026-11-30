@@ -37,6 +37,8 @@
 .pdm-gauge-grid {
     display: grid;
     grid-auto-flow: column;
+    // Leave room for the CPU allocation count in narrow three-gauge panels.
+    grid-template-columns: minmax(min(9em, 40%), 1fr);
     grid-auto-columns: minmax(0, 1fr);
     // Share the graphic, title and value rows even when a value wraps.
     grid-template-rows: minmax(0, 1fr) auto auto;
