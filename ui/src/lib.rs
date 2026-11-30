@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use gloo_utils::format::JsValueSerdeExt;
 use gloo_utils::window;
 use js_sys::{Array, JsString, Object};
@@ -388,14 +390,19 @@ pub fn extract_package_version(
 #[derive(Deserialize)]
 struct ProxmoxServerConfig {
     #[serde(alias = "NodeName")]
-    pub node_name: String,
+    node_name: String,
+    #[serde(rename = "UIVersion")]
+    ui_version: Option<String>,
 }
+
+static SERVER_CONFIG: LazyLock<Option<ProxmoxServerConfig>> = LazyLock::new(|| {
+    let value = js_sys::Reflect::get(&window(), &JsValue::from_str("Proxmox")).ok()?;
+    JsValueSerdeExt::into_serde(&value).ok()
+});
 
 /// Returns the nodename from the index if set
 pub fn get_nodename() -> Option<String> {
-    let value = js_sys::Reflect::get(&window(), &JsValue::from_str("Proxmox")).ok()?;
-    let config: ProxmoxServerConfig = JsValueSerdeExt::into_serde(&value).ok()?;
-    Some(config.node_name)
+    Some(SERVER_CONFIG.as_ref()?.node_name.clone())
 }
 
 #[cfg(test)]

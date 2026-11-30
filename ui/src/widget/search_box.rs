@@ -141,8 +141,8 @@ impl Component for PdmSearchBox {
             .onfocusin(self.focus_tracker.get_focus_callback(true))
             .onfocusout(self.focus_tracker.get_focus_callback(false))
             .flex(2.0)
-            .style("flex-basis", "230px") // to avoid changing size with trigger
-            .min_width(230) // placeholder text
+            .style("flex-basis", "240px") // to avoid changing size with trigger
+            .min_width(240) // placeholder text
             .with_child(
                 Container::new()
                     .style("display", "contents")

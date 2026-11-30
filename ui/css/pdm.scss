@@ -46,6 +46,15 @@
     max-height: 250px;
 }
 
+.pdm-top-nav-logo {
+    min-width: 6rem;
+
+    img {
+        max-width: 100%;
+        object-fit: contain;
+    }
+}
+
 .pdm-type-icon {
     position: relative;
 

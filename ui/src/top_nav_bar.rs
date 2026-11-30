@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use anyhow::Error;
+use gloo_timers::callback::Interval;
 use pwt::css::ColorScheme;
 use serde::Deserialize;
 
@@ -11,7 +12,7 @@ use yew::html::{IntoEventCallback, IntoPropValue};
 use yew::virtual_dom::{VComp, VNode};
 
 use pwt::state::{Loader, Theme, ThemeObserver};
-use pwt::widget::{Button, Container, Row, ThemeModeSelector, Tooltip};
+use pwt::widget::{Button, Container, Fa, Row, ThemeModeSelector, Tooltip};
 
 use proxmox_yew_comp::RunningTasksButton;
 use proxmox_yew_comp::utils::set_location_href;
@@ -31,11 +32,35 @@ mod change_password;
 pub struct VersionInfo {
     version: String,
     release: String,
-    // repoid: String,
+    #[serde(rename = "ui-version")]
+    ui_version: Option<String>,
 }
 
 async fn load_version() -> Result<VersionInfo, Error> {
     http_get("/version", None).await
+}
+
+fn ui_version_changed(loaded: Option<&str>, installed: Option<&str>) -> bool {
+    match (loaded, installed) {
+        (None | Some(""), _) | (_, None | Some("")) => false,
+        (Some(loaded), Some(installed)) => loaded != installed,
+    }
+}
+
+fn reload_notice() -> Tooltip {
+    Tooltip::new(
+        Row::new()
+            .class("pwt-align-items-center")
+            .gap(1)
+            .with_child(Fa::new("info-circle").class("pwt-color-primary"))
+            .with_child(tr!("New version"))
+            .with_child(Button::new(tr!("Reload UI")).on_activate(|_| {
+                let _ = gloo_utils::window().location().reload();
+            })),
+    )
+    .tip(tr!(
+        "A new version of the web interface was installed. Reload the page to use it."
+    ))
 }
 
 #[derive(Clone, PartialEq, Properties)]
@@ -75,9 +100,22 @@ pub enum Msg {
 pub struct PdmTopNavBar {
     _theme_observer: ThemeObserver,
     dark_mode: bool,
-    version_info: Option<VersionInfo>,
+    version: Option<String>,
+    show_reload_notice: bool,
+    version_poll: Option<Interval>,
     view_state: Option<ViewState>,
     abort_guard: Option<AsyncAbortGuard>,
+}
+
+impl PdmTopNavBar {
+    fn poll_version(ctx: &Context<Self>) -> Option<Interval> {
+        ctx.props().username.as_ref()?;
+        let link = ctx.link().clone();
+        link.send_message(Msg::Load);
+        Some(Interval::new(2 * 60 * 1000, move || {
+            link.send_message(Msg::Load)
+        }))
+    }
 }
 
 impl Component for PdmTopNavBar {
@@ -85,19 +123,15 @@ impl Component for PdmTopNavBar {
     type Properties = TopNavBar;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let props = ctx.props();
-
         let _theme_observer = ThemeObserver::new(ctx.link().callback(Msg::ThemeChanged));
         let dark_mode = _theme_observer.dark_mode();
-
-        if props.username.is_some() {
-            ctx.link().send_message(Msg::Load);
-        }
 
         Self {
             _theme_observer,
             dark_mode,
-            version_info: None,
+            version: None,
+            show_reload_notice: false,
+            version_poll: Self::poll_version(ctx),
             view_state: None,
             abort_guard: None,
         }
@@ -106,11 +140,10 @@ impl Component for PdmTopNavBar {
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         let props = ctx.props();
         if props.username != old_props.username {
-            if props.username.is_some() {
-                ctx.link().send_message(Msg::Load);
-            } else {
-                self.version_info = None;
-            }
+            self.abort_guard = None;
+            self.version = None;
+            self.show_reload_notice = false;
+            self.version_poll = Self::poll_version(ctx);
         }
         true
     }
@@ -125,23 +158,29 @@ impl Component for PdmTopNavBar {
                 self.dark_mode = dark_mode;
                 true
             }
-            Msg::Load => {
+            Msg::Load if ctx.props().username.is_some() => {
                 let link = ctx.link().clone();
                 self.abort_guard.replace(AsyncAbortGuard::spawn(async move {
                     link.send_message(Msg::LoadResult(load_version().await))
                 }));
-                true
+                false
             }
-            Msg::LoadResult(result) => {
-                self.version_info = match result {
-                    Ok(version_info) => Some(version_info),
-                    Err(err) => {
-                        log::error!("load version info failed: {}", err);
-                        None
-                    }
-                };
-                true
+            Msg::LoadResult(Ok(info)) if ctx.props().username.is_some() => {
+                let loaded = crate::SERVER_CONFIG
+                    .as_ref()
+                    .and_then(|cfg| cfg.ui_version.as_deref());
+                let show_notice = ui_version_changed(loaded, info.ui_version.as_deref());
+                let changed = self.version.is_none() || self.show_reload_notice != show_notice;
+                self.version
+                    .get_or_insert_with(|| format!("{}.{}", info.version, info.release));
+                self.show_reload_notice = show_notice;
+                changed
             }
+            Msg::LoadResult(Err(err)) if ctx.props().username.is_some() => {
+                log::warn!("load version info failed: {err}");
+                false
+            }
+            Msg::Load | Msg::LoadResult(_) => false,
         }
     }
 
@@ -281,21 +320,32 @@ impl Component for PdmTopNavBar {
             .class("pwt-justify-content-space-between pwt-align-items-center")
             .class("pwt-border-bottom")
             .padding(2)
+            .gap(1)
             .with_child(html! {
-                <a href="https://www.proxmox.com" target="_blank">
+                <a class="pdm-top-nav-logo" href="https://www.proxmox.com" target="_blank">
                     <img {src} height="30" alt="Proxmox logo"/>
                 </a>
             })
             .with_child({
-                let text = if let Some(info) = &self.version_info {
-                    format!("Datacenter Manager {}.{}", info.version, info.release)
+                let text = if let Some(version) = &self.version {
+                    format!("Datacenter Manager {version}")
                 } else {
                     "Datacenter Manager".into()
                 };
-                Container::from_tag("span")
-                    .class("pwt-font-title-medium")
-                    .padding_x(4)
-                    .with_child(text)
+                Row::new()
+                    .class("pwt-align-items-center pwt-white-space-nowrap")
+                    .gap(if self.show_reload_notice { 2 } else { 0 })
+                    .padding_x(2)
+                    .with_child(
+                        Container::from_tag("span")
+                            .class("pwt-font-title-medium")
+                            .with_child(text),
+                    )
+                    .with_child(
+                        Container::new()
+                            .attribute("role", "status")
+                            .with_optional_child(self.show_reload_notice.then(reload_notice)),
+                    )
             })
             .with_flex_spacer()
             .with_optional_child(props.username.is_some().then(SearchBox::new))
@@ -310,5 +360,22 @@ impl From<TopNavBar> for VNode {
     fn from(val: TopNavBar) -> Self {
         let comp = VComp::new::<PdmTopNavBar>(Rc::new(val), None);
         VNode::from(comp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ui_version_changed;
+
+    #[test]
+    fn reload_only_for_different_known_versions() {
+        let loaded = Some("1.1.9-1");
+        assert!(!ui_version_changed(loaded, loaded));
+        assert!(ui_version_changed(loaded, Some("1.1.9-2")));
+        for unknown in [None, Some("")] {
+            assert!(!ui_version_changed(loaded, unknown));
+            assert!(!ui_version_changed(unknown, loaded));
+            assert!(!ui_version_changed(unknown, unknown));
+        }
     }
 }
