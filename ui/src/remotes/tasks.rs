@@ -21,7 +21,7 @@ use pwt::{
     props::{ContainerBuilder, FieldBuilder, WidgetBuilder},
     tr,
     widget::{
-        ActionIcon, Column, Fa, Row, Tooltip,
+        ActionIcon, Column, Fa, Row, Tooltip, VisibilityObserver,
         data_table::{DataTableCellRenderArgs, DataTableColumn, DataTableHeader},
     },
 };
@@ -51,6 +51,7 @@ impl RemoteTaskList {
 }
 
 pub enum Msg {
+    Visible(bool),
     ShowTask(Option<(String, Option<i64>)>),
     UpdateAcl(AclContext),
     /// The remote list changed, which decides with the privileges whether the list of all remotes
@@ -61,6 +62,8 @@ pub enum Msg {
 pub struct PbsRemoteTaskList {
     columns: Rc<Vec<DataTableHeader<TaskListItem>>>,
     upid: Option<(String, Option<i64>)>,
+    visible: bool,
+    reload_generation: u64,
     acl: AclContext,
     _acl_handle: ContextHandle<AclContext>,
     _remote_list_handle: Option<ContextHandle<RemoteList>>,
@@ -185,6 +188,9 @@ impl Component for PbsRemoteTaskList {
         Self {
             columns: columns(ctx.props(), link.callback(|task| Msg::ShowTask(Some(task)))),
             upid: None,
+            // Tasks already loads on mount.
+            visible: true,
+            reload_generation: 0,
             acl,
             _acl_handle,
             _remote_list_handle,
@@ -193,7 +199,20 @@ impl Component for PbsRemoteTaskList {
 
     fn update(&mut self, _ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            Msg::ShowTask(upid) => self.upid = upid,
+            Msg::Visible(visible) => {
+                let shown_again = visible && !self.visible;
+                self.visible = visible;
+                if !shown_again {
+                    return false;
+                }
+                self.reload_generation += 1;
+            }
+            Msg::ShowTask(upid) => {
+                if upid.is_none() && self.upid.is_some() {
+                    self.reload_generation += 1;
+                }
+                self.upid = upid;
+            }
             Msg::UpdateAcl(acl) => self.acl = acl,
             Msg::RemotesChanged => (),
         }
@@ -248,6 +267,7 @@ impl Component for PbsRemoteTaskList {
 
         let mut task_list = Tasks::new()
             .base_url("/remotes/tasks/list")
+            .reload_generation(self.reload_generation)
             .refresh_task_url(refresh_task_url)
             .on_show_task({
                 let link = ctx.link().clone();
@@ -265,11 +285,14 @@ impl Component for PbsRemoteTaskList {
             );
         }
 
-        Column::new()
-            .class(FlexFit)
-            .with_child(task_list)
-            .with_optional_child(task)
-            .into()
+        VisibilityObserver::new(
+            Column::new()
+                .class(FlexFit)
+                .with_child(task_list)
+                .with_optional_child(task),
+            ctx.link().callback(Msg::Visible),
+        )
+        .into()
     }
 
     fn changed(&mut self, ctx: &yew::Context<Self>, old_props: &Self::Properties) -> bool {
