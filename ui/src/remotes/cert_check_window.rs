@@ -505,6 +505,7 @@ impl Component for PdmRemoteCertCheck {
         // probes have completed and the issuers agree across at least two nodes.
         let mut total = 0usize;
         let mut outstanding = 0usize;
+        let mut failed = 0usize;
         let mut loading = false;
         let mut issuers: Vec<String> = Vec::new();
         if let Some(root) = self.store.read().root() {
@@ -516,6 +517,7 @@ impl Component for PdmRemoteCertCheck {
                     }
                     match status {
                         NodeStatus::Changed(info) => issuers.push(info.issuer.clone()),
+                        NodeStatus::Failed(_) => failed += 1,
                         NodeStatus::Loading => loading = true,
                         _ => {}
                     }
@@ -535,10 +537,10 @@ impl Component for PdmRemoteCertCheck {
         let link = ctx.link().clone();
         let summary = Toolbar::new()
             .border_bottom(true)
-            .with_child(Container::new().padding_start(2).with_child(tr!(
-                "{0} of {1} nodes need review",
+            .with_child(Container::new().padding_start(2).with_child(summary_text(
                 outstanding,
-                total
+                failed,
+                total,
             )))
             .with_flex_spacer()
             .with_child(
@@ -839,9 +841,42 @@ fn normalize_fp(fp: &str) -> String {
         .collect()
 }
 
+/// The summary above the nodes. Failed checks are named on their own, as they cannot be reviewed
+/// and a plain "0 of 1 nodes need review" would hide them behind a reassuring zero.
+fn summary_text(outstanding: usize, failed: usize, total: usize) -> String {
+    if failed == 0 {
+        tr!("{0} of {1} nodes need review", outstanding, total)
+    } else if outstanding == 0 {
+        tr!(
+            "{0} of {n} node could not be checked"
+                | "{0} of {n} nodes could not be checked" % total,
+            failed
+        )
+    } else {
+        tr!(
+            "{0} of {1} nodes need review, {2} could not be checked",
+            outstanding,
+            total,
+            failed
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_names_failed_checks() {
+        assert_eq!(summary_text(0, 0, 1), "0 of 1 nodes need review");
+        assert_eq!(summary_text(1, 0, 2), "1 of 2 nodes need review");
+        assert_eq!(summary_text(0, 1, 1), "1 of 1 node could not be checked");
+        assert_eq!(summary_text(0, 2, 3), "2 of 3 nodes could not be checked");
+        assert_eq!(
+            summary_text(1, 1, 2),
+            "1 of 2 nodes need review, 1 could not be checked"
+        );
+    }
 
     #[test]
     fn only_staged_nodes_change_their_pin() {
