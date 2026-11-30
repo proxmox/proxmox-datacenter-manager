@@ -489,9 +489,7 @@ impl Component for RemoteTreeComponent {
                 .class(css::FlexFit),
         );
 
-        if let Some(msg) = &self.error_msg {
-            table_column.add_child(error_message(msg.as_ref()));
-        }
+        table_column.add_optional_child(self.error_msg.as_deref().map(error_message));
 
         table_column.into()
     }

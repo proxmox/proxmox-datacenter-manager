@@ -1228,30 +1228,27 @@ impl Component for ViewComp {
                 .map(|err| error_message(&crate::error_text(err))),
         );
 
-        match self.template.data.as_ref().map(|template| &template.layout) {
-            Some(ViewLayout::Rows { rows }) => {
-                view.add_child(
-                    RowView::new(rows.clone(), {
-                        let link = ctx.link().clone();
-                        let args = self.render_args.clone();
-                        let refresh_config = self.refresh_config.clone();
-                        move |widget: &RowWidget| {
-                            render_widget(
-                                link.clone(),
-                                widget,
-                                args.clone(),
-                                refresh_config.clone(),
-                                may_add_remotes,
-                                may_audit_remotes,
-                            )
-                        }
-                    })
-                    .editing_state(may_edit_layout.then(|| self.editing_state.clone()))
-                    .on_update_layout(ctx.link().callback(Msg::LayoutUpdate)),
-                );
+        view.add_optional_child(self.template.data.as_ref().map(|template| {
+            match &template.layout {
+                ViewLayout::Rows { rows } => RowView::new(rows.clone(), {
+                    let link = ctx.link().clone();
+                    let args = self.render_args.clone();
+                    let refresh_config = self.refresh_config.clone();
+                    move |widget: &RowWidget| {
+                        render_widget(
+                            link.clone(),
+                            widget,
+                            args.clone(),
+                            refresh_config.clone(),
+                            may_add_remotes,
+                            may_audit_remotes,
+                        )
+                    }
+                })
+                .editing_state(may_edit_layout.then(|| self.editing_state.clone()))
+                .on_update_layout(ctx.link().callback(Msg::LayoutUpdate)),
             }
-            None => {}
-        }
+        }));
         // fill remaining space
         view.add_child(
             Container::new()

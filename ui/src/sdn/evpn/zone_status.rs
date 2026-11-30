@@ -248,9 +248,7 @@ impl LoadableComponent for ZoneStatusComponent {
             .with_child(toolbar)
             .with_child(table);
 
-        if let Some(msg) = &self.error_msg {
-            column.add_child(error_message(msg));
-        }
+        column.add_optional_child(self.error_msg.as_deref().map(error_message));
 
         column.into()
     }

@@ -213,38 +213,34 @@ impl Component for PdmTopNavBar {
                 .tip(tr!("Open the documentation in a new tab.")),
             );
 
-        if let Some(username) = &props.username {
-            button_group.add_child(
-                RunningTasksButton::new(props.running_tasks.clone())
-                    .on_show_task(
-                        ctx.link()
-                            .callback(|info| Msg::ChangeView(Some(ViewState::OpenTask(info)))),
-                    )
-                    .buttons(vec![
-                        Button::new(tr!("Show Local Tasks"))
-                            .class(ColorScheme::Primary)
-                            .on_activate(move |_| {
-                                set_location_href("#/administration/tasks");
-                            }),
-                        Button::new(tr!("Show Remote Tasks"))
-                            .class(ColorScheme::Primary)
-                            .on_activate(move |_| {
-                                set_location_href("#/remotes/tasks");
-                            }),
-                    ])
-                    .render(|item: &TaskListItem| {
-                        format_optional_remote_upid(&item.upid, true).into()
-                    }),
-            );
+        button_group.add_optional_child(props.username.is_some().then(|| {
+            RunningTasksButton::new(props.running_tasks.clone())
+                .on_show_task(
+                    ctx.link()
+                        .callback(|info| Msg::ChangeView(Some(ViewState::OpenTask(info)))),
+                )
+                .buttons(vec![
+                    Button::new(tr!("Show Local Tasks"))
+                        .class(ColorScheme::Primary)
+                        .on_activate(move |_| {
+                            set_location_href("#/administration/tasks");
+                        }),
+                    Button::new(tr!("Show Remote Tasks"))
+                        .class(ColorScheme::Primary)
+                        .on_activate(move |_| {
+                            set_location_href("#/remotes/tasks");
+                        }),
+                ])
+                .render(|item: &TaskListItem| format_optional_remote_upid(&item.upid, true).into())
+        }));
 
-            button_group.add_child(
-                MenuButton::new(username.clone())
-                    .icon_class("fa fa-user")
-                    .show_arrow(true)
-                    .class(ColorScheme::Tertiary)
-                    .menu(menu),
-            );
-        }
+        button_group.add_optional_child(props.username.as_ref().map(|username| {
+            MenuButton::new(username.clone())
+                .icon_class("fa fa-user")
+                .show_arrow(true)
+                .class(ColorScheme::Tertiary)
+                .menu(menu)
+        }));
 
         let dialog: Option<Html> = self.view_state.as_ref().map(|view_state| match view_state {
             ViewState::LanguageDialog => LanguageDialog::new()

@@ -548,14 +548,12 @@ impl Component for PdmRemoteCertCheck {
 
         let mut body = Column::new().class(FlexFit);
         body.add_child(summary);
-        if let Some(iss) = fleet_issuer {
+        body.add_optional_child(fleet_issuer.map(|iss| {
             // <p> so a long issuer DN wraps with the dialog instead of widening it.
-            body.add_child(
-                Container::from_tag("p")
-                    .padding(2)
-                    .with_child(tr!("All certificates are issued by \"{0}\".", iss)),
-            );
-        }
+            Container::from_tag("p")
+                .padding(2)
+                .with_child(tr!("All certificates are issued by \"{0}\".", iss))
+        }));
         if total == 0 {
             body.add_child(
                 Container::new()
@@ -573,12 +571,9 @@ impl Component for PdmRemoteCertCheck {
                 DataTable::new(Rc::clone(&self.columns), self.store.clone()).class(FlexFit),
             );
         }
-        if let Some(err) = &self.apply_error {
-            body.add_child(pwt::widget::error_message(&tr!(
-                "Could not apply changes: {0}",
-                err.clone()
-            )));
-        }
+        body.add_optional_child(self.apply_error.as_ref().map(|err| {
+            pwt::widget::error_message(&tr!("Could not apply changes: {0}", err.clone()))
+        }));
 
         // Apply commits every staged change in one server call; disabled when idle or in flight.
         let link_apply = ctx.link().clone();

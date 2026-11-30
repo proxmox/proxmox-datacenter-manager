@@ -290,9 +290,7 @@ impl ManagedField for ControllerTableComponent {
         let mut container =
             Container::new().with_child(GridPicker::new(table).selection(self.selection.clone()));
 
-        if let Some(error_msg) = &self.error_msg {
-            container.add_child(error_message(error_msg));
-        }
+        container.add_optional_child(self.error_msg.as_deref().map(error_message));
 
         container.into()
     }
