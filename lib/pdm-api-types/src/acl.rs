@@ -204,6 +204,7 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
             [
                 ("Administrator", (ROLE_ADMINISTRATOR, "Administrators can inspect and modify the system.")),
                 ("Auditor", (ROLE_AUDITOR, "An Auditor can inspect many aspects of the system, but not change them.")),
+                (ROLE_NAME_NO_ACCESS, (ROLE_NO_ACCESS, "Removes access to the assigned path.")),
                 //("SystemAdministrator", pdm_api_types::ROLE_SYS_ADMINISTRATOR),
                 //("SystemAuditor", pdm_api_types::ROLE_SYS_AUDITOR),
                 //("ResourceAdministrator", pdm_api_types::ROLE_RESOURCE_ADMINISTRATOR),
@@ -223,6 +224,10 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
 
     fn role_admin(&self) -> Option<&str> {
         Some("Administrator")
+    }
+
+    fn role_no_access(&self) -> Option<&str> {
+        Some(ROLE_NAME_NO_ACCESS)
     }
 
     fn init_user_config(&self, config: &mut SectionConfigData) -> Result<(), Error> {
@@ -346,5 +351,32 @@ impl proxmox_access_control::init::AccessControlConfig for AccessControlConfig {
         }
 
         Err(format_err!("invalid acl path '{}'.", path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proxmox_access_control::acl::AclTree;
+
+    #[test]
+    fn no_access_excludes_a_remote_from_an_inherited_grant() {
+        let _ = proxmox_access_control::init::init_access_config(&AccessControlConfig);
+        let acl = AclTree::from_raw(
+            "acl:1:/resource:user@pdm:Administrator\n\
+             acl:1:/resource/one:user@pdm:Auditor\n\
+             acl:1:/resource/one:user@pdm:NoAccess",
+        )
+        .unwrap();
+        let user = "user@pdm".parse().unwrap();
+        let privs = |path: &[&str]| acl.lookup_privs(&user, path);
+
+        assert_eq!(privs(&["resource", "one"]), 0);
+        assert_eq!(privs(&["resource", "one", "guest", "100"]), 0);
+        assert_eq!(privs(&["resource"]), ROLE_ADMINISTRATOR);
+        assert_eq!(
+            privs(&["resource", "two", "guest", "100"]),
+            ROLE_ADMINISTRATOR
+        );
     }
 }
