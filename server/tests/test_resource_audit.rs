@@ -14,7 +14,7 @@ pub mod common;
 common::test_pve_client!(InventoryClient {
     async fn cluster_resources(&self, _: Option<ClusterResourceKind>) -> Result<Vec<ClusterResource>, proxmox_client::Error> {
         Ok((100..=110).map(|vmid| serde_json::from_value(json!({
-            "id": format!("qemu/{vmid}"), "type": "qemu", "vmid": vmid, "status": "running",
+            "id": format!("qemu/{vmid}"), "type": "qemu", "vmid": vmid, "node": "r-node-0", "status": "running",
         })).unwrap()).collect())
     }
 });
@@ -23,7 +23,8 @@ common::test_pve_client!(InventoryClient {
 async fn inventory_search_counts_and_rankings_use_the_guest_acl() {
     common::test_setup();
     let acl = proxmox_access_control::acl::AclTree::from_raw(
-        "acl:1:/resource/r:all@pdm,limited@pdm:Auditor\n\
+        "acl:1:/resource/r:all@pdm,limited@pdm,nonode@pdm:Auditor\n\
+         acl:1:/resource/r/node/r-node-0:nonode@pdm:NoAccess\n\
          acl:1:/resource/r/guest/110:limited@pdm:NoAccess\n\
          acl:0:/resource/r/guest/102:one@pdm:Auditor",
     )
@@ -100,4 +101,35 @@ async fn inventory_search_counts_and_rankings_use_the_guest_acl() {
             "{user}"
         );
     }
+
+    let mut registry = proxmox_router::SharedStateRegistry::default();
+    registry.register(app).unwrap();
+    let mut env = CliEnvironment::new();
+    env.set_shared_state_registry(registry);
+    let router = &server::api::pve::ROUTER;
+    let get = |path: &[&str]| {
+        router
+            .find_method(path, http::Method::GET, &mut Default::default())
+            .unwrap()
+    };
+    let method = get(&["firewall", "status"]);
+    let ApiHandler::Async(handler) = method.handler else {
+        panic!("expected async firewall status")
+    };
+    env.set_auth_id(Some("limited@pdm".into()));
+    let status = handler(json!({}), method, &mut env).await.unwrap();
+    let guests = status[0]["nodes"][0]["guests"].as_array().unwrap();
+    assert_eq!(guests.len(), 10);
+    assert!(guests.iter().all(|g| g["vmid"] != 110));
+    env.set_auth_id(Some("nonode@pdm".into()));
+    let status = handler(json!({}), method, &mut env).await.unwrap();
+    assert_eq!(status[0]["nodes"], json!([]));
+    let method = get(&["remotes", "r", "nodes", "r-node-0", "firewall", "status"]);
+    let ApiHandler::Async(handler) = method.handler else {
+        panic!("expected async node firewall status")
+    };
+    common::assert_http_error!(
+        handler(json!({"remote":"r","node":"r-node-0"}), method, &mut env).await,
+        http::StatusCode::FORBIDDEN
+    );
 }

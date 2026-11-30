@@ -27,9 +27,8 @@ use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
     LXC_UPDATE_DELETABLE, LXC_UPDATE_PROPERTIES, TagAccess, check_guest_delete_perms,
-    check_guest_list_permissions, check_guest_permissions, check_tag_change_privs,
-    check_tag_update, connect_to_remote, connect_to_remote_by_id, new_migration_upid,
-    new_remote_upid, query_all_nodes, validate_guest_config_update,
+    check_tag_change_privs, check_tag_update, connect_to_remote, connect_to_remote_by_id,
+    new_migration_upid, new_remote_upid, query_all_nodes, validate_guest_config_update,
 };
 
 use super::find_node_for_vm;
@@ -120,13 +119,11 @@ pub async fn list_lxc(
     node: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::LxcEntry>, Error> {
-    // FIXME: top_level_allowed is always true because of schema check above, replace with Anybody
-    // and fine-grained checks once those are implemented for all API calls..
-    let (auth_id, user_info, top_level_allowed) = check_guest_list_permissions(&remote, rpcenv)?;
+    let audit = crate::acl::ResourceAudit::new(rpcenv)?;
 
     let pve = connect_to_remote_by_id(&remote)?;
 
-    let list = if let Some(node) = node {
+    let mut list = if let Some(node) = node {
         pve.list_lxc(&node).await?
     } else {
         query_all_nodes(&remote, &pve, |pve, node| async move {
@@ -135,22 +132,8 @@ pub async fn list_lxc(
         .await?
     };
 
-    if top_level_allowed {
-        return Ok(list);
-    }
-
-    Ok(list
-        .into_iter()
-        .filter(|entry| {
-            check_guest_permissions(
-                &auth_id,
-                &user_info,
-                &remote,
-                PRIV_RESOURCE_AUDIT,
-                entry.vmid,
-            )
-        })
-        .collect())
+    list.retain(|entry| audit.allows(&["resource", &remote, "guest", &entry.vmid.to_string()]));
+    Ok(list)
 }
 
 #[api(
@@ -243,7 +226,12 @@ pub async fn lxc_update_config(
     if check_tags {
         check_tag_update(
             &remote.id,
-            TagAccess::read(pve.as_ref(), &remote.id, &auth_id, &user_info).await,
+            TagAccess::read(
+                pve.as_ref(),
+                &remote.id,
+                &crate::acl::ResourceAudit::new(rpcenv)?,
+            )
+            .await,
             update.tags.as_deref(),
             update.revert.as_deref(),
             &mut update.digest,

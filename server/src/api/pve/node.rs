@@ -1,13 +1,12 @@
-use anyhow::{Context, Error};
+use anyhow::Error;
 
-use proxmox_access_control::CachedUserInfo;
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::pve::PVE_CONFIG_DIGEST_SCHEMA;
 use pdm_api_types::{
-    Authid, NODE_SCHEMA, NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY,
+    NODE_SCHEMA, NodePowerCommand, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY,
     PRIV_SYS_POWER_MANAGEMENT, remotes::REMOTE_ID_SCHEMA,
 };
 use pve_api_types::{NodeConfig, NodePower, StorageContent, UpdateNodeConfig};
@@ -211,23 +210,16 @@ async fn get_storages(
     target: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::StorageInfo>, Error> {
+    let audit = crate::acl::ResourceAudit::new(rpcenv)?;
     if let Some(target) = &target {
-        let auth_id: Authid = rpcenv
-            .get_auth_id()
-            .context("no authid available")?
-            .parse()?;
-        CachedUserInfo::new()?.check_privs(
-            &auth_id,
-            &["resource", &remote, "node", target],
-            PRIV_RESOURCE_AUDIT,
-            false,
-        )?;
+        audit.require(&["resource", &remote, "node", target])?;
     }
 
     let client = super::connect_to_remote_by_id(&remote)?;
-    let list = client
+    let mut list = client
         .list_storages(&node, content, enabled, format, storage, target)
         .await?;
+    list.retain(|s| audit.allows(&["resource", &remote, "storage", &s.storage]));
     Ok(list)
 }
 

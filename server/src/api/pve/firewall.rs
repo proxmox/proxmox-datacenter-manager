@@ -1,10 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyhow::{Context, Error};
+use anyhow::Error;
 
-use proxmox_access_control::CachedUserInfo;
-use proxmox_auth_api::types::Authid;
+use crate::acl::ResourceAudit;
 use proxmox_router::{Permission, Router, RpcEnvironment, SubdirMap, list_subdirs_api_method};
 use proxmox_schema::api;
 use proxmox_sortable_macro::sortable;
@@ -105,6 +104,7 @@ const NODE_STATUS_ROUTER: Router = Router::new().get(&API_METHOD_NODE_FIREWALL_S
 
 #[derive(Clone)]
 struct FirewallFetchContext {
+    audit: ResourceAudit,
     guests: Arc<Vec<ClusterResource>>,
 }
 
@@ -156,6 +156,8 @@ async fn load_guests_firewall_status(
     pve: Arc<PveClient>,
     node: String,
     guests: &[ClusterResource],
+    remote: &str,
+    audit: &ResourceAudit,
 ) -> Vec<GuestFirewallStatus> {
     let mut result = vec![];
 
@@ -164,6 +166,9 @@ async fn load_guests_firewall_status(
         .filter(|g| g.node.as_ref() == Some(&node))
         .filter_map(|g| {
             let vmid = g.vmid?;
+            if !audit.allows(&["resource", remote, "guest", &vmid.to_string()]) {
+                return None;
+            }
             let name = g.name.clone().unwrap_or_default();
             match g.ty {
                 ClusterResourceType::Lxc => Some((vmid, name, GuestKind::Lxc)),
@@ -229,7 +234,11 @@ async fn load_node_firewall_status(pve: &PveClient, node: &str) -> Option<Firewa
 
 async fn fetch_node_firewall_status(
     args: ParallelFetcherArgs<FirewallFetchContext>,
-) -> Result<NodeFirewallStatus, Error> {
+) -> Result<Option<NodeFirewallStatus>, Error> {
+    let audit = &args.context().audit;
+    if !audit.allows(&["resource", &args.remote().id, "node", args.node()]) {
+        return Ok(None);
+    }
     let pve = args
         .pdm_application()
         .client_factory()
@@ -237,14 +246,20 @@ async fn fetch_node_firewall_status(
 
     let status = load_node_firewall_status(pve.as_ref(), args.node()).await;
 
-    let guests_status =
-        load_guests_firewall_status(pve, args.node().to_string(), &args.context().guests).await;
+    let guests_status = load_guests_firewall_status(
+        pve,
+        args.node().to_string(),
+        &args.context().guests,
+        &args.remote().id,
+        audit,
+    )
+    .await;
 
-    Ok(NodeFirewallStatus {
+    Ok(Some(NodeFirewallStatus {
         node: args.node().to_string(),
         status,
         guests: guests_status,
-    })
+    }))
 }
 
 #[api(
@@ -263,18 +278,12 @@ pub async fn pve_firewall_status(
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<Vec<RemoteFirewallStatus>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
+    let audit = ResourceAudit::new(rpcenv)?;
 
     let pve_remotes: Vec<Remote> = RemoteIterator::new(app.remote_config())?
         .remote_type(pdm_api_types::remotes::RemoteType::Pve)
         .into_remotes()
-        .filter(|remote| {
-            user_info.lookup_privs(&auth_id, &["resource", &remote.id]) & PRIV_RESOURCE_AUDIT != 0
-        })
+        .filter(|remote| audit.allows(&["resource", &remote.id]))
         .collect();
 
     if pve_remotes.is_empty() {
@@ -297,6 +306,7 @@ pub async fn pve_firewall_status(
     }
 
     let context = FirewallFetchContext {
+        audit,
         guests: Arc::new(vec![]),
     };
 
@@ -322,7 +332,7 @@ pub async fn pve_firewall_status(
 
         let nodes = node_fetch_result
             .and_then(|r| r.nodes().ok())
-            .map(|r| r.iter().filter_map(|n| n.data().ok().cloned()).collect())
+            .map(|r| r.iter().filter_map(|n| n.data().ok()?.clone()).collect())
             .unwrap_or_default();
 
         if node_fetch_result.and_then(|r| r.nodes().err()).is_some() {
@@ -376,7 +386,7 @@ pub async fn cluster_firewall_options(
 /// Get firewall status of a specific remote.
 pub async fn cluster_firewall_status(
     remote: String,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<RemoteFirewallStatus, Error> {
     let (remote_config, _) = app.remote_config().read()?;
@@ -409,6 +419,7 @@ pub async fn cluster_firewall_status(
 
     // 2: fetch node-level data
     let context = FirewallFetchContext {
+        audit: ResourceAudit::new(rpcenv)?,
         guests: Arc::new(guests),
     };
 
@@ -422,7 +433,7 @@ pub async fn cluster_firewall_status(
 
     let nodes = node_fetch_result
         .and_then(|r| r.nodes().ok())
-        .map(|r| r.iter().filter_map(|n| n.data().ok().cloned()).collect())
+        .map(|r| r.iter().filter_map(|n| n.data().ok()?.clone()).collect())
         .unwrap_or_default();
 
     let final_status = if node_fetch_result.and_then(|r| r.nodes().err()).is_some() {
@@ -481,15 +492,20 @@ pub async fn node_firewall_options(
 pub async fn node_firewall_status(
     remote: String,
     node: String,
-    _rpcenv: &mut dyn RpcEnvironment,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<NodeFirewallStatus, Error> {
+    let audit = ResourceAudit::new(rpcenv)?;
+    if !audit.allows(&["resource", &remote, "node", &node]) {
+        proxmox_router::http_bail!(FORBIDDEN, "permission check failed");
+    }
     let pve = connect_to_remote_by_id(&remote)?;
 
     let guests = pve.cluster_resources(Some(ClusterResourceKind::Vm)).await?;
 
     let status = load_node_firewall_status(pve.as_ref(), &node).await;
 
-    let guests_status = load_guests_firewall_status(pve, node.clone(), &guests).await;
+    let guests_status =
+        load_guests_firewall_status(pve, node.clone(), &guests, &remote, &audit).await;
 
     Ok(NodeFirewallStatus {
         node,

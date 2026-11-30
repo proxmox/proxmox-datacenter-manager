@@ -35,6 +35,7 @@ use pve_api_types::{ClusterResourceKind, ClusterResourceType};
 
 use super::resources::{map_pve_lxc, map_pve_node, map_pve_qemu, map_pve_storage};
 
+use crate::acl::ResourceAudit;
 use crate::api::remotes::RemoteIterator;
 use crate::connection::PveClient;
 use crate::connection::{self, probe_tls_connection};
@@ -213,8 +214,12 @@ fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>,
 /// List the nodes of a remote.
 pub async fn list_nodes(
     remote: String,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::ClusterNodeIndexResponse>, Error> {
-    Ok(connect_to_remote_by_id(&remote)?.list_nodes().await?)
+    let audit = ResourceAudit::new(rpcenv)?;
+    let mut nodes = connect_to_remote_by_id(&remote)?.list_nodes().await?;
+    nodes.retain(|n| audit.allows(&["resource", &remote, "node", &n.node]));
+    Ok(nodes)
 }
 
 #[api(
@@ -237,28 +242,18 @@ pub async fn list_nodes(
     },
 )]
 /// Query the cluster's resources.
-///
-// FIXME: Use more fine grained permissions and filter on:
-//   - `/resource/{remote-id}/{resource-type=guest,storage}/{resource-id}`
 pub async fn cluster_resources(
     remote: String,
     kind: Option<ClusterResourceKind>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<PveResource>, Error> {
-    let user_info = CachedUserInfo::new()?;
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    if !user_info.any_privs_below(&auth_id, &["resource", &remote], PRIV_RESOURCE_AUDIT)? {
-        http_bail!(FORBIDDEN, "user has no access to resource list");
-    }
-
+    let audit = ResourceAudit::new(rpcenv)?;
     let cluster_resources = connect_to_remote_by_id(&remote)?
         .cluster_resources(kind)
         .await?
         .into_iter()
-        .filter_map(|r| map_pve_resource(&remote, r));
+        .filter_map(|r| map_pve_resource(&remote, r))
+        .filter(|r| audit.resource(&remote, r));
 
     Ok(cluster_resources.collect())
 }
@@ -284,12 +279,12 @@ pub async fn cluster_resources(
     },
 )]
 /// Query the cluster nodes status.
-// FIXME: Use more fine grained permissions and filter on:
-//   - `/resource/{remote-id}/{resource-type=node}/{resource-id}`
 pub async fn cluster_status(
     remote: String,
     target_endpoint: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<ClusterNodeStatus>, Error> {
+    let audit = ResourceAudit::new(rpcenv)?;
     let (remotes, _) = pdm_config::remotes::config()?;
     let remote = get_remote(&remotes, &remote)?;
     // without a target endpoint, any endpoint of the remote can answer, so a lost node does not
@@ -298,7 +293,11 @@ pub async fn cluster_status(
         Some(endpoint) => connection::make_pve_client_with_endpoint(remote, Some(endpoint))?,
         None => connection::make_pve_client(remote)?,
     };
-    let status = client.cluster_status().await?;
+    let mut status = client.cluster_status().await?;
+    status.retain(|row| {
+        row.ty != ClusterNodeStatusType::Node
+            || audit.allows(&["resource", &remote.id, "node", &row.name])
+    });
     Ok(status)
 }
 
@@ -401,43 +400,6 @@ fn build_migration_endpoint(remote: &Remote, node: &NodeUrl) -> Result<String, E
         endpoint.push_str(fp);
     }
     Ok(endpoint)
-}
-
-/// Common permission checks between listing qemu & lxc guests.
-///
-/// Returns the data commonly reused afterwards: (auth_id, CachedUserInfo, top_level_allowed).
-fn check_guest_list_permissions(
-    remote: &str,
-    rpcenv: &mut dyn RpcEnvironment,
-) -> Result<(Authid, Arc<CachedUserInfo>, bool), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-
-    let user_info = CachedUserInfo::new()?;
-
-    if !user_info.any_privs_below(&auth_id, &["resource", remote], PRIV_RESOURCE_AUDIT)? {
-        http_bail!(FORBIDDEN, "user has no access to resource list");
-    }
-
-    let top_level_allowed =
-        0 != PRIV_RESOURCE_AUDIT & user_info.lookup_privs(&auth_id, &["resource", remote]);
-
-    Ok((auth_id, user_info, top_level_allowed))
-}
-
-/// Shared permission check for a specific guest.
-fn check_guest_permissions(
-    auth_id: &Authid,
-    user_info: &CachedUserInfo,
-    remote: &str,
-    privilege: u64,
-    vmid: u32,
-) -> bool {
-    let auth_privs =
-        user_info.lookup_privs(auth_id, &["resource", remote, "guest", &vmid.to_string()]);
-    auth_privs & privilege != 0
 }
 
 async fn find_node_for_vm(
@@ -759,12 +721,7 @@ struct TagAccess {
 }
 
 impl TagAccess {
-    async fn read(
-        pve: &PveClient,
-        remote: &str,
-        auth_id: &Authid,
-        user_info: &CachedUserInfo,
-    ) -> Option<Self> {
+    async fn read(pve: &PveClient, remote: &str, audit: &ResourceAudit) -> Option<Self> {
         let options = pve.cluster_options().await.ok()?;
         // Without Sys.Audit, PVE omits both options even if they are set.
         if options.registered_tags.is_none() && options.user_tag_access.is_none() {
@@ -778,7 +735,7 @@ impl TagAccess {
                 .await
                 .ok()?;
             policy.add_guest_tags(guests, |vmid| {
-                check_guest_permissions(auth_id, user_info, remote, PRIV_RESOURCE_AUDIT, vmid)
+                audit.allows(&["resource", remote, "guest", &vmid.to_string()])
             });
         }
         Some(policy)
