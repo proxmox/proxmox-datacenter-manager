@@ -1,9 +1,9 @@
 mod overview;
 use overview::LxcOverviewPanel;
-use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::configuration::pve::{
     LxcDnsPanel, LxcNetworkPanel, LxcOptionsPanel, LxcResourcesPanel,
 };
+use proxmox_yew_comp::{AclContext, ConsoleType};
 
 use std::rc::Rc;
 
@@ -20,7 +20,7 @@ use pdm_api_types::resource::{PveLxcResource, PveResource};
 
 use crate::pve::guest_tags::GuestTags;
 use crate::pve::notes::GuestNotes;
-use crate::pve::utils::{render_console, render_lxc_name};
+use crate::pve::utils::{InlineConsole, render_console, render_lxc_name};
 use crate::pve::{
     GuestInfo, GuestTools, GuestType, config_change_blocked, editable_properties,
     render_config_readonly_hint,
@@ -316,13 +316,12 @@ impl yew::Component for LxcPanelComp {
                     let vmid = props.info.vmid;
                     move |_| {
                         render_console(may_open, version.as_ref(), &node, || {
-                            let mut xtermjs = proxmox_yew_comp::XTermJs::new();
-                            xtermjs.set_node_name(node.clone());
-                            xtermjs.set_console_type(proxmox_yew_comp::ConsoleType::RemotePveLXC(
-                                remote.clone(),
-                                vmid as u64,
-                            ));
-                            xtermjs.into()
+                            html! {
+                                <InlineConsole
+                                    console_type={ConsoleType::RemotePveLXC(remote.clone(), vmid as u64)}
+                                    node={node.clone()}
+                                />
+                            }
                         })
                     }
                 },

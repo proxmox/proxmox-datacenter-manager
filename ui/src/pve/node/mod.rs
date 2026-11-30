@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gloo_utils::window;
 use proxmox_deb_version::Version;
-use proxmox_yew_comp::{AclContext, AptHistory, AptPackageManager, ConsoleType, XTermJs};
+use proxmox_yew_comp::{AclContext, AptHistory, AptPackageManager, ConsoleType};
 use yew::context::ContextHandle;
 use yew::virtual_dom::{Key, VComp, VNode};
 
@@ -22,7 +22,7 @@ mod overview;
 use overview::PveNodeOverviewPanel;
 
 use crate::pve::notes::NodeNotes;
-use crate::pve::utils::render_console;
+use crate::pve::utils::{InlineConsole, render_console};
 use crate::{
     get_deep_url,
     remotes::{RemoteNodePowerTools, RemoteTaskList, render_update_list},
@@ -215,11 +215,12 @@ impl yew::Component for PveNodePanelComp {
                     );
                     move |_| {
                         render_console(may_open, version.as_ref(), &node, || {
-                            let mut xtermjs = XTermJs::new();
-                            xtermjs.set_node_name(node.clone());
-                            xtermjs
-                                .set_console_type(ConsoleType::RemotePveLoginShell(remote.clone()));
-                            xtermjs.into()
+                            html! {
+                                <InlineConsole
+                                    console_type={ConsoleType::RemotePveLoginShell(remote.clone())}
+                                    node={node.clone()}
+                                />
+                            }
                         })
                     }
                 },

@@ -388,6 +388,95 @@ fn resolve_qemu_console_type(
 }
 
 #[derive(Clone, PartialEq, Properties)]
+pub(crate) struct InlineConsoleProps {
+    pub console_type: ConsoleType,
+    pub node: String,
+    #[prop_or_default]
+    pub vnc: bool,
+}
+
+fn console_iframe_key(prefix: &str, generation: u64) -> Key {
+    Key::from(format!("{prefix}-{generation}"))
+}
+
+fn console_toolbar_actions(
+    disabled: bool,
+    on_reconnect: Callback<()>,
+    on_pop_out: Callback<()>,
+) -> (Button, Button) {
+    let reconnect = Button::new(tr!("Reconnect"))
+        .icon_class("fa fa-refresh")
+        .disabled(disabled)
+        .on_activate(move |_| on_reconnect.emit(()));
+    let pop_out = Button::new(tr!("Open in New Window"))
+        .icon_class("fa fa-external-link")
+        .disabled(disabled)
+        .on_activate(move |_| on_pop_out.emit(()));
+    (reconnect, pop_out)
+}
+
+fn popped_out_placeholder(on_reconnect: Callback<()>) -> Html {
+    Column::new()
+        .class(FlexFit)
+        .class(JustifyContent::Center)
+        .class(AlignItems::Center)
+        .gap(2)
+        .with_child(tr!("Console opened in a new window."))
+        .with_child(
+            Button::new(tr!("Reconnect"))
+                .icon_class("fa fa-refresh")
+                .on_activate(move |_| on_reconnect.emit(())),
+        )
+        .into()
+}
+
+/// Inline terminal or VNC console with reconnect and pop-out toolbar actions.
+#[function_component(InlineConsole)]
+pub(crate) fn inline_console(props: &InlineConsoleProps) -> Html {
+    let generation = use_state(|| 0u64);
+    use_effect_with(
+        (props.console_type.clone(), props.node.clone(), props.vnc),
+        {
+            let generation = generation.clone();
+            move |_| {
+                generation.set(0);
+                || ()
+            }
+        },
+    );
+
+    let on_reconnect = {
+        let generation = generation.clone();
+        Callback::from(move |()| generation.set(*generation + 1))
+    };
+    let on_pop_out = {
+        let console_type = props.console_type.clone();
+        let node = props.node.clone();
+        let vnc = props.vnc;
+        Callback::from(move |()| XTermJs::open_xterm_js_viewer(console_type.clone(), &node, vnc))
+    };
+    let (reconnect, pop_out) = console_toolbar_actions(false, on_reconnect, on_pop_out);
+
+    let mut console = XTermJs::new();
+    console.set_vnc(props.vnc);
+    console.set_node_name(props.node.clone());
+    console.set_console_type(props.console_type.clone());
+    console.key = Some(console_iframe_key("console", *generation));
+
+    Column::new()
+        .class(FlexFit)
+        .with_child(
+            Toolbar::new()
+                .border_bottom(true)
+                .with_flex_spacer()
+                .with_child(reconnect)
+                .with_child(pop_out),
+        )
+        .with_child(console)
+        .into()
+}
+
+#[derive(Clone, PartialEq, Properties)]
 pub(crate) struct QemuConsoleProps {
     pub remote: String,
     pub node: String,
@@ -400,11 +489,17 @@ pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
     const STORAGE_KEY: &str = "PveQemuConsoleType";
     let selected = use_state(|| *PersistentState::<QemuConsoleType>::new(STORAGE_KEY));
     let serial = use_state(|| SerialSupport::Loading);
+    let generation = use_state(|| 0u64);
+    let popped_out = use_state(|| false);
 
     use_effect_with((props.remote.clone(), props.node.clone(), props.vmid), {
         let serial = serial.clone();
+        let generation = generation.clone();
+        let popped_out = popped_out.clone();
         move |(remote, _node, vmid)| {
             serial.set(SerialSupport::Loading);
+            generation.set(0);
+            popped_out.set(false);
             let remote = remote.clone();
             let vmid = *vmid;
             let serial = serial.clone();
@@ -432,6 +527,7 @@ pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
         let pressed = active == Some(ty);
         let is_disabled = disabled_reason.is_some();
         let selected = selected.clone();
+        let popped_out = popped_out.clone();
         let mut button = Button::new(label)
             .icon_class(icon)
             .class(pressed.then_some(ColorScheme::Primary))
@@ -440,6 +536,7 @@ pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
             .attribute("aria-pressed", if pressed { "true" } else { "false" })
             .on_activate(move |_| {
                 if !is_disabled {
+                    popped_out.set(false);
                     PersistentState::<QemuConsoleType>::new(STORAGE_KEY).update(ty);
                     selected.set(ty);
                 }
@@ -465,7 +562,41 @@ pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
             xterm_disabled_reason,
         ));
 
+    let on_reconnect = {
+        let generation = generation.clone();
+        let popped_out = popped_out.clone();
+        Callback::from(move |()| {
+            popped_out.set(false);
+            generation.set(*generation + 1);
+        })
+    };
+    let on_pop_out = {
+        let remote = props.remote.clone();
+        let node = props.node.clone();
+        let vmid = props.vmid;
+        let popped_out = popped_out.clone();
+        Callback::from(move |()| {
+            let Some(active_type) = active else {
+                return;
+            };
+            let novnc = active_type == QemuConsoleType::NoVnc;
+            XTermJs::open_xterm_js_viewer(
+                ConsoleType::RemotePveKVM(remote.clone(), vmid as u64),
+                &node,
+                novnc,
+            );
+            // QEMU only allows one serial terminal client at a time, so unmount the inline
+            // xterm.js session immediately when popping it out into its own window.
+            if !novnc {
+                popped_out.set(true);
+            }
+        })
+    };
+    let (reconnect, pop_out) =
+        console_toolbar_actions(active.is_none(), on_reconnect.clone(), on_pop_out);
+
     let body: Html = match active {
+        Some(_) if *popped_out => popped_out_placeholder(on_reconnect),
         Some(active_type) => {
             let novnc = active_type == QemuConsoleType::NoVnc;
             let mut console = XTermJs::new();
@@ -477,7 +608,10 @@ pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
             ));
             // Remount the iframe cleanly when switching backends so iframe navigation does not
             // pollute browser history.
-            console.key = Some(Key::from(if novnc { "novnc" } else { "xtermjs" }));
+            console.key = Some(console_iframe_key(
+                if novnc { "novnc" } else { "xtermjs" },
+                *generation,
+            ));
             console.into()
         }
         None => Row::new()
@@ -490,7 +624,14 @@ pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
 
     Column::new()
         .class(FlexFit)
-        .with_child(Toolbar::new().border_bottom(true).with_child(switcher))
+        .with_child(
+            Toolbar::new()
+                .border_bottom(true)
+                .with_child(switcher)
+                .with_flex_spacer()
+                .with_child(reconnect)
+                .with_child(pop_out),
+        )
         .with_child(body)
         .into()
 }
@@ -661,9 +802,25 @@ mod tests {
     use pdm_search::SearchTerm;
 
     use super::{
-        QemuConsoleType, SerialSupport, limit_tags, resolve_qemu_console_type,
+        QemuConsoleType, SerialSupport, console_iframe_key, limit_tags, resolve_qemu_console_type,
         resource_matches_filter,
     };
+
+    #[test]
+    fn console_iframe_keys_change_with_mode_and_generation() {
+        assert_ne!(
+            console_iframe_key("novnc", 0),
+            console_iframe_key("xtermjs", 0),
+        );
+        assert_ne!(
+            console_iframe_key("xtermjs", 0),
+            console_iframe_key("xtermjs", 1),
+        );
+        assert_eq!(
+            console_iframe_key("console", 2),
+            console_iframe_key("console", 2),
+        );
+    }
 
     #[test]
     fn qemu_console_serial_fallback() {
