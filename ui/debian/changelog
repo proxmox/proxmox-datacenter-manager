@@ -1,3 +1,81 @@
+proxmox-datacenter-manager-ui (1.1.9) trixie; urgency=medium
+
+  * Proxmox Backup Server remotes: the content tab of a datastore shows its
+    backups much like Proxmox Backup Server does:
+    - all namespaces in one tree, each with its groups and the namespaces below
+      it, instead of a selector for a single namespace. A namespace loads its
+      snapshots when it is expanded for the first time.
+    - the time, size, encryption, owner and comment of backups, the files of
+      each snapshot, and whether a snapshot is protected.
+    - verification states in the colors of Proxmox Backup Server, summed up
+      per group and per namespace. The sum of a namespace covers only the
+      snapshots directly in it.
+    - a filter for the names of namespaces, groups, snapshots and files, the
+      owner and the comment.
+
+  * views: new widgets:
+    - a task list with up to ten failed or running tasks, or the running guest
+      migrations, each with a link to its task log.
+    - nodes needing attention: nodes that are offline, in HA maintenance or
+      to be fenced, nodes with a newer kernel installed than running, and
+      Proxmox VE nodes with an older product version than another node of the
+      same remote.
+    - the leaderboard can rank guests by network input and output and by disk
+      read and write rates.
+
+  * consoles:
+    - the inline consoles of guests and nodes have Reconnect and "Open in New
+      Window" buttons, for example to reconnect after stopping a terminal
+      task.
+    - xterm.js is only offered for virtual machines with a serial port. For
+      other virtual machines, the console uses noVNC without changing the
+      saved choice.
+
+  * Proxmox VE remotes: node rows of the resource tree have an "Open Shell"
+    action, which opens a shell on the node in its own window. It needs
+    Sys.Console on the node.
+
+  * tasks: the task lists of guests and nodes reload when they are shown
+    again and when the task viewer closes, so that a finished task no longer
+    shows as running.
+
+  * bulk actions:
+    - the include and exclude tag filters apply while typing, can be cleared
+      with a button, and offer the tags of the listed guests in a menu.
+    - the parallel jobs field of the bulk migration reports its maximum for
+      every value above it, instead of "number too large" from 256 on.
+
+  * views: a map added in the layout editor shows its locations right away,
+    without saving the layout first.
+
+  * remote updates: the update list of a node no longer reloads itself while
+    it is open, which closed the changelog view right after opening it.
+
+  * guests:
+    - the guest list and the bulk action dialog show up to two tags of a guest
+      before collapsing the rest.
+    - "Open Guest" uses its own icon instead of the one of the noVNC console.
+    - in long hardware and options lists, the rows scroll below the toolbar,
+      so that its buttons stay visible.
+
+  * configuration: the edit dialogs of the options no longer show a scrollbar
+    next to a field with a two-line label, and no longer get wide for a long
+    hint.
+
+  * containers: the network tab marks a disconnected network device in its
+    name column, as the column for that state is hidden by default.
+
+  * remotes: the certificate summary names nodes whose check failed, for
+    example "1 of 1 node could not be checked", instead of "0 of 1 nodes need
+    review".
+
+  * keep the state of tables and toolbars, like the sort order, when an error
+    message above or below them appears or goes away, for example in the EVPN
+    status views and dashboards. The EVPN zone and vnet status tables also keep
+    the chosen sort order when their status reloads.
+
+ -- Proxmox Support Team <support@proxmox.com>  Mon, 30 Nov 2026 20:23:00 +0100
+
 proxmox-datacenter-manager-ui (1.1.8) trixie; urgency=medium
 
   * guests: the guest list and the resource tree of a remote offer the same
