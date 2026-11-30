@@ -76,6 +76,10 @@ install: $(COMPILED_OUTPUT) index.hbs
 	install -m0644 dist/pdm-ui_bundle.js $(DESTDIR)$(UIDIR)/js
 	install -m0644 dist/pdm-ui_bg.wasm.gz $(DESTDIR)$(UIDIR)/js
 	install -m0644 index.hbs $(DESTDIR)$(UIDIR)
+ifeq ($(BUILD_MODE), release)
+	printf '%s\n' '$(DEB_VERSION)' > dist/ui-version
+	install -m0644 dist/ui-version $(DESTDIR)$(UIDIR)
+endif
 	install -m0644 dist/crisp-yew-style.css $(DESTDIR)$(UIDIR)
 	install -m0644 dist/material-yew-style.css $(DESTDIR)$(UIDIR)
 	install -m0644 dist/desktop-yew-style.css $(DESTDIR)$(UIDIR)
