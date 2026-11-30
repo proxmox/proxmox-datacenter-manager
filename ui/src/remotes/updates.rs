@@ -100,7 +100,7 @@ pub(super) struct ProductVersionSummary {
     pub counts: Vec<(String, u32)>,
 }
 
-pub(super) fn highest_product_version<'a>(
+pub(crate) fn highest_product_version<'a>(
     versions: impl IntoIterator<Item = &'a str>,
 ) -> Option<&'a str> {
     versions

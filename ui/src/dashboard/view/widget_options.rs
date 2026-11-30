@@ -18,6 +18,7 @@ use super::leaderboard_label;
 /// Returns the name of the kind of widget, independent of its options.
 pub fn widget_type_name(widget_type: &WidgetType) -> String {
     match widget_type {
+        WidgetType::NodeAttention => tr!("Nodes Needing Attention"),
         WidgetType::Nodes { .. } => tr!("Node Panel"),
         WidgetType::Guests { .. } => tr!("Guest Panel"),
         WidgetType::PbsDatastores => tr!("PBS Datastores"),
@@ -249,7 +250,8 @@ impl Component for WidgetOptionsComp {
                     ),
                 );
             }
-            WidgetType::PbsDatastores
+            WidgetType::NodeAttention
+            | WidgetType::PbsDatastores
             | WidgetType::Subscription
             | WidgetType::Updates
             | WidgetType::Sdn

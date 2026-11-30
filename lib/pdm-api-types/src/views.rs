@@ -323,6 +323,7 @@ pub enum WidgetType {
         #[serde(skip_serializing_if = "Option::is_none")]
         guest_type: Option<GuestType>,
     },
+    NodeAttention,
     PbsDatastores,
     #[serde(rename_all = "kebab-case")]
     Remotes {
@@ -549,6 +550,7 @@ mod test {
         let widgets = [
             serde_json::json!({ "widget-type": "updates", "title": "Updates" }),
             serde_json::json!({ "widget-type": "ceph" }),
+            serde_json::json!({ "widget-type": "node-attention" }),
             serde_json::json!({ "widget-type": "task-list", "mode": "failed" }),
             serde_json::json!({ "widget-type": "task-list", "mode": "running" }),
             serde_json::json!({ "widget-type": "task-list", "mode": "migrations" }),

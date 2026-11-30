@@ -710,6 +710,7 @@ fn create_menu(ctx: &yew::Context<RowViewComp>, new_coords: Position) -> Menu {
     let widget_types = [
         WidgetType::Remotes { show_wizard: true },
         WidgetType::Nodes { remote_type: None },
+        WidgetType::NodeAttention,
         WidgetType::Guests { guest_type: None },
         WidgetType::Subscription,
         WidgetType::Updates,

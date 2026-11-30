@@ -36,7 +36,7 @@ use package_versions::PackageVersions;
 
 pub(crate) mod updates;
 pub use updates::UpdateTree;
-pub(crate) use updates::render_update_list;
+pub(crate) use updates::{highest_product_version, render_update_list};
 
 mod remove_remote;
 

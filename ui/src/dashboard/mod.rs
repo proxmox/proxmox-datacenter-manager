@@ -26,6 +26,7 @@ pub use guest_panel::create_guest_panel;
 mod map;
 pub use map::create_map_panel;
 
+mod node_attention;
 mod task_list;
 
 mod node_status_panel;

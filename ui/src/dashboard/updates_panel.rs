@@ -143,12 +143,12 @@ impl Component for PdmUpdatesPanel {
 ///
 /// With `drill_down`, the panel links to the update overview of the remotes.
 pub fn create_updates_panel(
-    summary: SharedState<LoadResult<UpdateSummary, Error>>,
+    summary: SharedState<LoadResult<(bool, UpdateSummary), Error>>,
     drill_down: bool,
 ) -> Panel {
     let summary = summary.read();
     Panel::new()
-        .with_optional_child(summary.data.as_ref().map(|summary| UpdatesPanel {
+        .with_optional_child(summary.data.as_ref().map(|(_, summary)| UpdatesPanel {
             counts: summary.into(),
             drill_down,
         }))

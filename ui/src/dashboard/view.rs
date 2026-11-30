@@ -35,7 +35,7 @@ use crate::dashboard::{
     create_subscription_panel, create_task_summary_panel, create_title_with_icon,
     create_top_entities_panel, create_updates_panel,
 };
-use crate::dashboard::{task_list, tasks::get_task_options};
+use crate::dashboard::{node_attention, task_list, tasks::get_task_options};
 use crate::guests::GuestEntry;
 use crate::pve::blocked_reason;
 use crate::remotes::AddWizard;
@@ -46,7 +46,9 @@ use crate::{LoadResult, RemoteList, pdm_client};
 use pdm_api_types::ceph::CephClusterListEntry;
 use pdm_api_types::remote_updates::UpdateSummary;
 use pdm_api_types::remotes::RemoteType;
-use pdm_api_types::resource::{GuestType, RemoteResources, Resource, ResourcesStatus};
+use pdm_api_types::resource::{
+    GuestType, RemoteResources, Resource, ResourceType, ResourcesStatus,
+};
 use pdm_api_types::subscription::RemoteSubscriptions;
 use pdm_api_types::views::{
     LeaderboardType, NodeResourceType, RowWidget, TaskListMode, TaskSummaryGrouping, ViewConfig,
@@ -140,9 +142,10 @@ pub enum LoadingResult {
     SubscriptionInfo(Result<Vec<RemoteSubscriptions>, Error>),
     Locations(Result<HashMap<String, CachedLocationInfo>, Error>),
     Migrations(Result<Vec<RunningMigration>, Error>),
-    Updates(Result<UpdateSummary, Error>),
+    Updates(Result<(bool, UpdateSummary), Error>),
     CephClusters(Result<Vec<CephClusterListEntry>, Error>),
     ViewGuests(Result<Rc<Vec<GuestEntry>>, Error>),
+    Nodes(Result<Vec<RemoteResources>, Error>),
     All,
 }
 
@@ -222,7 +225,8 @@ struct WidgetRenderArgs {
     task_lists: SharedState<HashMap<TaskListMode, LoadResult<Vec<TaskListItem>, Error>>>,
     locations: SharedState<LoadResult<HashMap<String, CachedLocationInfo>, Error>>,
     migrations: SharedState<LoadResult<Vec<RunningMigration>, Error>>,
-    updates: SharedState<LoadResult<UpdateSummary, Error>>,
+    updates: SharedState<LoadResult<(bool, UpdateSummary), Error>>,
+    nodes: SharedState<LoadResult<Vec<RemoteResources>, Error>>,
     ceph_clusters: SharedState<LoadResult<Vec<CephClusterListEntry>, Error>>,
     redraw_controller: RedrawController,
 }
@@ -243,6 +247,7 @@ fn render_widget(
         locations,
         migrations,
         updates,
+        nodes,
         ceph_clusters,
         redraw_controller,
     } = render_args;
@@ -251,6 +256,14 @@ fn render_widget(
 
     let may_audit_remotes = acl.any_privs_below(&["resource"], PRIV_RESOURCE_AUDIT);
     let mut widget = match &item.r#type {
+        WidgetType::NodeAttention => node_attention::panel(
+            &nodes.read(),
+            &updates.read(),
+            acl,
+            Callback::from(move |(remote, node): (String, Resource)| {
+                crate::navigate_to(&link, &remote, Some(&node))
+            }),
+        ),
         WidgetType::Nodes { remote_type } => create_node_panel(*remote_type, status),
         WidgetType::Guests { guest_type } => {
             create_guest_panel(guest_type.map(|g| g.into()), status)
@@ -333,6 +346,7 @@ fn default_widget_title(
     task_hours: u32,
 ) -> (Option<&'static str>, Option<String>) {
     let (icon, title) = match widget_type {
+        WidgetType::NodeAttention => ("wrench", tr!("Nodes Needing Attention")),
         WidgetType::Nodes { remote_type } => match remote_type {
             Some(RemoteType::Pve) => ("building", tr!("Virtual Environment Nodes")),
             Some(RemoteType::Pbs) => ("building-o", tr!("Backup Server Nodes")),
@@ -629,8 +643,12 @@ impl ViewComp {
                 let updates_future = async {
                     if required.updates {
                         let res = pdm_client()
-                            .remote_update_summary(view.as_deref())
+                            .remote_update_summary_with_kernel(
+                                view.as_deref(),
+                                required.node_attention,
+                            )
                             .await
+                            .map(|summary| (required.node_attention, summary))
                             .map_err(Error::from);
                         link.send_message(Msg::LoadingResult(LoadingResult::Updates(res)));
                     }
@@ -646,14 +664,25 @@ impl ViewComp {
                     }
                 };
 
-                let guests_future = async {
+                let inventory_future = async {
                     if let Some(view) = view.as_deref() {
-                        let res = pdm_client()
-                            .resources(Some(max_age), Some(view))
+                        let mut res = pdm_client().resources(Some(max_age), Some(view)).await;
+                        if required.node_attention {
+                            let nodes = res
+                                .as_mut()
+                                .map(|remotes| extract_nodes(remotes))
+                                .map_err(|err| Error::msg(crate::error_text(err)));
+                            link.send_message(Msg::LoadingResult(LoadingResult::Nodes(nodes)));
+                        }
+                        link.send_message(Msg::LoadingResult(LoadingResult::ViewGuests(
+                            res.map(extract_view_guests).map_err(Error::from),
+                        )));
+                    } else if required.node_attention {
+                        let nodes = pdm_client()
+                            .resources_by_type(Some(max_age), ResourceType::Node, None, None)
                             .await
-                            .map(extract_view_guests)
                             .map_err(Error::from);
-                        link.send_message(Msg::LoadingResult(LoadingResult::ViewGuests(res)));
+                        link.send_message(Msg::LoadingResult(LoadingResult::Nodes(nodes)));
                     }
                 };
 
@@ -666,7 +695,7 @@ impl ViewComp {
                     location_future,
                     updates_future,
                     ceph_future,
-                    guests_future
+                    inventory_future
                 );
                 link.send_message(Msg::LoadingResult(LoadingResult::All));
             }));
@@ -688,6 +717,7 @@ struct RequiredApiCalls {
     locations: bool,
     migrations: bool,
     updates: bool,
+    node_attention: bool,
     ceph_clusters: bool,
 }
 
@@ -749,6 +779,10 @@ fn required_api_calls(layout: &ViewLayout) -> RequiredApiCalls {
                             api_calls.status = true;
                             api_calls.locations = true;
                             api_calls.migrations = true;
+                        }
+                        WidgetType::NodeAttention => {
+                            api_calls.node_attention = true;
+                            api_calls.updates = true;
                         }
                         WidgetType::Updates => api_calls.updates = true,
                         WidgetType::Ceph => api_calls.ceph_clusters = true,
@@ -882,6 +916,7 @@ impl Component for ViewComp {
                 locations: SharedState::new(LoadResult::new()),
                 migrations: SharedState::new(LoadResult::new()),
                 updates: SharedState::new(LoadResult::new()),
+                nodes: SharedState::new(LoadResult::new()),
                 ceph_clusters: SharedState::new(LoadResult::new()),
                 redraw_controller: RedrawController::new(),
             },
@@ -960,6 +995,7 @@ impl Component for ViewComp {
                 LoadingResult::CephClusters(clusters) => {
                     self.render_args.ceph_clusters.write().update(clusters);
                 }
+                LoadingResult::Nodes(nodes) => self.render_args.nodes.write().update(nodes),
                 LoadingResult::ViewGuests(guests) => {
                     self.view_guests.update(guests);
                 }
@@ -1165,6 +1201,8 @@ impl Component for ViewComp {
         self.render_args.subscriptions.write().clear();
         self.render_args.top_entities.write().clear();
         self.render_args.task_lists.write().clear();
+        self.render_args.nodes.write().clear();
+        self.render_args.updates.write().clear();
         // the old pool took a pending request with it
         self.migrations_loading = false;
         // they belong to the old view
@@ -1555,6 +1593,20 @@ fn create_unknown_widget_panel(widget_type: &str) -> Panel {
     )
 }
 
+fn extract_nodes(remotes: &mut [RemoteResources]) -> Vec<RemoteResources> {
+    remotes
+        .iter_mut()
+        .map(|remote| RemoteResources {
+            remote: remote.remote.clone(),
+            error: remote.error.clone(),
+            resources: remote
+                .resources
+                .extract_if(.., |res| res.resource_type() == ResourceType::Node)
+                .collect(),
+        })
+        .collect()
+}
+
 fn extract_view_guests(remotes: Vec<RemoteResources>) -> Rc<Vec<GuestEntry>> {
     let guests = remotes
         .into_iter()
@@ -1714,7 +1766,7 @@ mod tests {
 
     #[test]
     fn view_bulk_availability() {
-        let remotes = vec![
+        let mut remotes = vec![
             RemoteResources {
                 remote: "r1".into(),
                 resources: vec![
@@ -1777,6 +1829,10 @@ mod tests {
                 error: None,
             },
         ];
+        let nodes = super::extract_nodes(&mut remotes);
+        assert_eq!(nodes[0].resources.len(), 1);
+        assert_eq!(nodes[0].resources[0].name(), "n1");
+        assert!(nodes[1].resources.is_empty());
         let guests = extract_view_guests(remotes);
         assert_eq!(guests.len(), 2);
         assert_eq!(guests[0].remote, "r1");
