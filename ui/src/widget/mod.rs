@@ -4,6 +4,9 @@ pub use bulk_action_window::{BulkActionWindow, bulk_action_disabled_reason};
 mod migrate_window;
 pub use migrate_window::MigrateWindow;
 
+mod status_column;
+pub(crate) use status_column::status_column;
+
 mod snapshot_window;
 pub use snapshot_window::SnapshotWindow;
 

@@ -2,6 +2,8 @@ use pwt::css;
 use pwt::prelude::*;
 use pwt::widget::{Column, Fa, Row};
 
+use crate::widget::status_column;
+
 mod top_entities;
 pub use top_entities::create_top_entities_panel;
 

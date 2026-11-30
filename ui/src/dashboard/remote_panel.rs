@@ -6,12 +6,11 @@ use yew::virtual_dom::{VComp, VNode};
 
 use pdm_search::{Search, SearchTerm};
 use proxmox_yew_comp::Status;
-use pwt::css;
 use pwt::prelude::*;
 use pwt::props::{ContainerBuilder, WidgetBuilder};
 use pwt::state::SharedState;
 use pwt::widget::menu::{Menu, MenuButton, MenuEvent, MenuItem};
-use pwt::widget::{Column, Container, Fa, Panel, error_message};
+use pwt::widget::{Fa, Panel, error_message};
 
 use pdm_api_types::resource::ResourcesStatus;
 
@@ -60,16 +59,9 @@ impl Component for PdmRemotePanel {
 
     fn view(&self, ctx: &yew::Context<Self>) -> yew::Html {
         let props = ctx.props();
-        if props.status.is_none() {
-            return Column::new()
-                .padding(4)
-                .class(css::FlexFit)
-                .class(css::AlignItems::Center)
-                .class(css::JustifyContent::Center)
-                .with_child(Fa::new("").class("pwt-loading-icon"))
-                .into();
-        }
-        let status = props.status.clone().unwrap();
+        let Some(status) = &props.status else {
+            return super::loading_column().into();
+        };
 
         let (remote_icon, remote_text, failure) = match (status.failed_remotes, status.remotes) {
             (0, 0) => (
@@ -106,7 +98,7 @@ impl Component for PdmRemotePanel {
                 true,
             ),
         };
-        Column::new()
+        super::status_column(remote_icon, remote_text)
             .tabindex(if failure { 0 } else { -1 })
             .onclick(ctx.link().callback(move |_| create_search_term(failure)))
             .onkeydown(ctx.link().batch_callback(move |event: KeyboardEvent| {
@@ -116,18 +108,7 @@ impl Component for PdmRemotePanel {
                     create_search_term(failure)
                 })
             }))
-            .padding(4)
-            .class(css::FlexFit)
-            .class(css::AlignItems::Center)
-            .class(css::JustifyContent::Center)
             .style("cursor", failure.then_some("pointer"))
-            .gap(2)
-            .with_child(remote_icon.large_4x())
-            .with_child(
-                Container::new()
-                    .class(css::TextAlign::Center)
-                    .with_child(remote_text),
-            )
             .into()
     }
 }
