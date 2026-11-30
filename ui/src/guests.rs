@@ -61,12 +61,12 @@ use crate::{
 const RELOAD_INTERVAL_MS: u32 = 10_000;
 
 /// The number of tags a row shows, the others are counted.
-const LIST_TAGS: usize = 1;
+const LIST_TAGS: usize = 2;
 /// The width at which the tag of a row is cut, about eight characters.
 const LIST_TAG_MAX_WIDTH: &str = "calc(8ch + 2 * var(--pwt-spacer-2))";
 
-/// The width of the tags column, at least the room for a tag at its maximum width, the count of
-/// the others (up to three characters), the gap between them and the padding of the cell.
+/// The width of the tags column, keeping at least room for one tag at its maximum width, the
+/// count of the others (up to three characters), the gap between them and the padding of the cell.
 fn tags_column_width() -> String {
     format!(
         "minmax(calc({LIST_TAG_MAX_WIDTH} + 3ch + var(--pwt-spacer-1) + 2 * var(--pwt-spacer-2)), 1fr)"

@@ -29,7 +29,7 @@ use crate::pve::utils::{TagCount, render_guest_lock, render_guest_tags_limited};
 use crate::pve::{blocked_reason, check_guest_privs};
 use crate::renderer::{render_status_icon, render_tree_column};
 
-const DIALOG_TAG_LIMIT: usize = 1;
+const DIALOG_TAG_LIMIT: usize = 2;
 const DIALOG_TAG_MAX_WIDTH: &str = "calc(8ch + 2 * var(--pwt-spacer-2))";
 
 fn eligible_guest_vmid(entry: &GuestEntry, action: BulkGuestAction) -> Option<u32> {
