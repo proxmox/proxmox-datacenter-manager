@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use anyhow::{Context, Error, format_err};
 
 use pdm_api_types::{
-    Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, REMOTE_TASK_VMID_SCHEMA,
-    RemoteUpid, RunningMigration, TaskCount, TaskFilters, TaskListItem, TaskStateType,
-    TaskStatistics, UPID, VIEW_ID_SCHEMA, remotes::REMOTE_ID_SCHEMA,
+    Authid, NODE_SCHEMA, PRIV_RESOURCE_MODIFY, REMOTE_TASK_VMID_SCHEMA, RemoteUpid,
+    RunningMigration, TaskCount, TaskFilters, TaskListItem, TaskStateType, TaskStatistics, UPID,
+    VIEW_ID_SCHEMA, remotes::REMOTE_ID_SCHEMA,
 };
 use proxmox_access_control::CachedUserInfo;
 use proxmox_rest_server::WorkerTask;
@@ -15,7 +15,7 @@ use proxmox_router::{
 use proxmox_schema::{api, param_bail};
 use proxmox_sortable_macro::sortable;
 
-use crate::api::pve::tasks::may_read_task;
+use crate::acl::ResourceAudit;
 use crate::connection::ensure_remote_enabled;
 use crate::remote_tasks::{self, TaskScope};
 
@@ -45,10 +45,8 @@ const SUBDIRS: SubdirMap = &sorted!([
 #[api(
     access: {
         permission: &Permission::Anybody,
-        description: "Resource.Audit privileges on /resource/{remote} are needed to list tasks \
-            from a given remote. With a remote and a guest ID, Resource.Audit on \
-            /resource/{remote}/guest/{vmid} suffices to list the power, migration, configuration \
-            and snapshot tasks of the guest."
+        description: "Requires Resource.Audit on the guest for its power, migration, configuration \
+            and snapshot tasks, or on the node for other tasks. A selected view grants access separately."
     },
     input: {
         properties: {
@@ -103,44 +101,24 @@ async fn list_tasks(
         );
     }
 
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    if let Some(view) = &view {
-        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
-    }
-
-    let guest_list = vmid.is_some();
-    let check_privs = move |upid: &RemoteUpid| {
-        may_list_task(upid, guest_list, |path| {
-            user_info.lookup_privs(&auth_id, path)
-        })
-    };
-
+    let audit = task_audit(rpcenv, view.as_deref())?;
     let scope = TaskScope { node, vmid };
-    let tasks = remote_tasks::get_tasks(filters, remote, scope, check_privs, view).await?;
-
-    Ok(tasks)
+    remote_tasks::get_tasks(filters, remote, scope, audit, view).await
 }
 
-/// Auditors of a remote see all of its tasks. In the task list of a guest, the auditors of the
-/// guest also see its tasks that they may read, so that they can find the tasks they started.
-fn may_list_task(upid: &RemoteUpid, guest_list: bool, privs: impl Fn(&[&str]) -> u64) -> bool {
-    if guest_list {
-        may_read_task(upid.remote(), upid.upid(), privs)
-    } else {
-        privs(&["resource", upid.remote()]) & PRIV_RESOURCE_AUDIT != 0
+fn task_audit(rpcenv: &dyn RpcEnvironment, view: Option<&str>) -> Result<ResourceAudit, Error> {
+    let audit = ResourceAudit::new(rpcenv)?;
+    if let Some(view) = view {
+        audit.require(&["view", view])?;
     }
+    Ok(audit)
 }
 
 #[api(
     access: {
         permission: &Permission::Anybody,
-        description: "Resource.Audit privileges on /resource/{remote} are needed to list the \
-            migrations from a given remote, and on the target remote to include the target. With a \
+        description: "Resource.Audit on the guest is needed to list its migration, and on the \
+            target remote and node (when known) to include the destination. With a \
             view, Resource.Audit on /view/{view} is needed, and the view must include the source \
             node to list a migration and also the target node to include its destination."
     },
@@ -165,34 +143,14 @@ async fn list_running_migrations(
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<RunningMigration>, Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    if let Some(view) = &view {
-        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
-    }
-
-    let check_privs = move |remote_name: &str| {
-        user_info
-            .check_privs(
-                &auth_id,
-                &["resource", remote_name],
-                PRIV_RESOURCE_AUDIT,
-                false,
-            )
-            .is_ok()
-    };
-
-    remote_tasks::migrations::running_migrations(view, check_privs).await
+    let audit = task_audit(rpcenv, view.as_deref())?;
+    remote_tasks::migrations::running_migrations(view, audit).await
 }
 
 #[api(
     access: {
         permission: &Permission::Anybody,
-        description: "Resource.Audit privileges on /resource/{remote} are needed to list tasks from a given remote."
+        description: "Counts only tasks visible to the caller or included by the selected view."
     },
     input: {
         properties: {
@@ -219,29 +177,8 @@ async fn task_statistics(
     view: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<TaskStatistics, Error> {
-    let auth_id = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    if let Some(view) = &view {
-        user_info.check_privs(&auth_id, &["view", view], PRIV_RESOURCE_AUDIT, false)?;
-    }
-
-    let check_privs = move |upid: &RemoteUpid| {
-        user_info
-            .check_privs(
-                &auth_id,
-                &["resource", upid.remote()],
-                PRIV_RESOURCE_AUDIT,
-                false,
-            )
-            .is_ok()
-    };
-
-    let tasks =
-        remote_tasks::get_tasks(filters, remote, TaskScope::default(), check_privs, view).await?;
+    let audit = task_audit(rpcenv, view.as_deref())?;
+    let tasks = remote_tasks::get_tasks(filters, remote, TaskScope::default(), audit, view).await?;
 
     let mut by_type: HashMap<String, TaskCount> = HashMap::new();
     let mut by_remote: HashMap<String, TaskCount> = HashMap::new();
@@ -345,58 +282,4 @@ pub fn refresh_remote_tasks(
     )?;
 
     upid_str.parse()
-}
-
-#[cfg(test)]
-mod tests {
-    use pdm_api_types::{PRIV_RESOURCE_AUDIT, RemoteUpid};
-
-    use super::may_list_task;
-
-    fn task(worker_type: &str, worker_id: &str) -> RemoteUpid {
-        let upid =
-            format!("UPID:pve1:0012ABCD:0A1B2C3D:6AFA9280:{worker_type}:{worker_id}:root@pam!pdm:");
-        RemoteUpid::try_from(("remote", upid.as_str())).unwrap()
-    }
-
-    #[test]
-    fn guest_auditors_list_only_the_guest_tasks_of_their_guest() {
-        let guest_auditor = |path: &[&str]| match path {
-            ["resource", "remote", "guest", "100"] => PRIV_RESOURCE_AUDIT,
-            _ => 0,
-        };
-        assert!(may_list_task(&task("qmstart", "100"), true, guest_auditor));
-        assert!(may_list_task(
-            &task("vzsnapshot", "100"),
-            true,
-            guest_auditor
-        ));
-        // a backup of the guest is no guest task, and another guest is not theirs
-        assert!(!may_list_task(&task("vzdump", "100"), true, guest_auditor));
-        assert!(!may_list_task(&task("qmstart", "101"), true, guest_auditor));
-        // the task list of the remote stays empty for them
-        assert!(!may_list_task(
-            &task("qmstart", "100"),
-            false,
-            guest_auditor
-        ));
-
-        let remote_auditor = |path: &[&str]| match path {
-            ["resource", "remote", ..] => PRIV_RESOURCE_AUDIT,
-            _ => 0,
-        };
-        for guest_list in [true, false] {
-            assert!(may_list_task(
-                &task("vzdump", "100"),
-                guest_list,
-                remote_auditor
-            ));
-            assert!(may_list_task(
-                &task("qmstart", "101"),
-                guest_list,
-                remote_auditor
-            ));
-        }
-        assert!(may_list_task(&task("aptupdate", ""), false, remote_auditor));
-    }
 }

@@ -12,8 +12,10 @@ use pdm_api_types::remotes::{Remote, RemoteType};
 use pdm_api_types::{NativeUpid, RemoteUpid, RunningMigration, TaskFilters};
 use pve_api_types::{PveUpid, TaskLogLine};
 
+use crate::acl::ResourceAudit;
+use crate::api::pve::tasks::guest_task_vmid;
 use crate::remote_cache::RemoteMappingCache;
-use crate::views::{self, View};
+use crate::views;
 
 use super::task_cache::MigrationTarget;
 use super::{TaskScope, select_tasks};
@@ -100,9 +102,9 @@ impl Lookups {
 static LOOKUPS: LazyLock<Mutex<Lookups>> = LazyLock::new(Default::default);
 
 /// Return running guest migrations, with the destination only if it is visible too.
-pub async fn running_migrations(
+pub(crate) async fn running_migrations(
     view: Option<String>,
-    check_privs: impl Fn(&str) -> bool + Clone + Send + 'static,
+    audit: ResourceAudit,
 ) -> Result<Vec<RunningMigration>, Error> {
     let view = views::get_optional_view(view.as_deref())?;
     let filters = TaskFilters {
@@ -116,21 +118,26 @@ pub async fn running_migrations(
         typefilter: None,
         statusfilter: None,
     };
-    let source_privs = check_privs.clone();
+    let in_view = view.is_some();
     let tasks = select_tasks(
         filters,
         None,
         TaskScope::default(),
-        move |upid: &RemoteUpid| source_privs(upid.remote()),
+        audit.clone(),
         view.clone(),
-        |task, upid| {
+        move |task, upid| {
             let NativeUpid::PveUpid(upid) = upid else {
                 return None;
             };
             let (_, guest_type) = MIGRATION_WORKERS
                 .into_iter()
                 .find(|(worker, _)| *worker == upid.worker_type)?;
-            let vmid = upid.worker_id.as_deref().and_then(parse_vmid)?;
+            // Outside a view, only expose the guest ID if it was the object checked for this task.
+            let vmid = if in_view {
+                upid.worker_id.as_deref().and_then(parse_vmid)?
+            } else {
+                guest_task_vmid(&upid)?
+            };
             Some((
                 task.upid,
                 upid.node,
@@ -174,18 +181,22 @@ pub async fn running_migrations(
                         mapping,
                         upid.remote(),
                         &logged,
-                        // without a view, the caller has audit on the source, and the target
-                        // is checked for audit below
+                        // Outside a view the caller may read the task log itself.
                         view.is_none(),
                     )
                 })
                 .filter(|target| {
-                    target_visible(
-                        view.as_ref(),
-                        &check_privs,
-                        &target.remote,
-                        target.node.as_deref(),
-                    )
+                    if let Some(view) = &view {
+                        target
+                            .node
+                            .as_deref()
+                            .is_some_and(|node| view.is_node_included(&target.remote, node))
+                    } else {
+                        audit.allows(&["resource", &target.remote])
+                            && target.node.as_deref().is_none_or(|node| {
+                                audit.allows(&["resource", &target.remote, "node", node])
+                            })
+                    }
                 });
             RunningMigration {
                 remote: upid.remote().to_string(),
@@ -556,19 +567,5 @@ mod tests {
             lookups.0.get(&tasks[2].0),
             Some((_, Lookup::Pending))
         ));
-    }
-}
-
-/// Whether the target of a migration is visible: through a view that includes the target node, or
-/// else with the privileges on the target remote.
-fn target_visible(
-    view: Option<&View>,
-    check_privs: impl Fn(&str) -> bool,
-    remote: &str,
-    node: Option<&str>,
-) -> bool {
-    match view {
-        Some(view) => node.is_some_and(|node| view.is_node_included(remote, node)),
-        None => check_privs(remote),
     }
 }

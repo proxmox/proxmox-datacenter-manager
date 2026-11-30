@@ -11,6 +11,8 @@ pub mod task_cache;
 
 use task_cache::{GetTasks, MigrationTarget, TaskCache, TaskCacheItem};
 
+use crate::acl::ResourceAudit;
+use crate::api::pve::tasks::may_read_task;
 use crate::views::{self, View};
 
 /// Base directory for the remote task cache.
@@ -57,55 +59,48 @@ fn inventory_node(upid: &NativeUpid) -> &str {
 }
 
 /// Get visible tasks for all remotes.
-pub async fn get_tasks(
+pub(crate) async fn get_tasks(
     filters: TaskFilters,
     remote_filter: Option<String>,
     scope: TaskScope,
-    check_privs: impl Fn(&RemoteUpid) -> bool + Send + 'static,
+    audit: ResourceAudit,
     view: Option<String>,
 ) -> Result<Vec<TaskListItem>, Error> {
     let view = views::get_optional_view(view.as_deref())?;
-    select_tasks(
-        filters,
-        remote_filter,
-        scope,
-        check_privs,
-        view,
-        |task, upid| {
-            let (node, pid, pstart, starttime, worker_type, worker_id, user) = match upid {
-                NativeUpid::PveUpid(upid) => (
-                    upid.node,
-                    upid.pid as i64,
-                    upid.pstart,
-                    upid.starttime,
-                    upid.worker_type,
-                    upid.worker_id,
-                    upid.auth_id,
-                ),
-                NativeUpid::PbsUpid(upid) => (
-                    upid.node,
-                    upid.pid as i64,
-                    upid.pstart,
-                    upid.starttime,
-                    upid.worker_type,
-                    upid.worker_id,
-                    upid.auth_id,
-                ),
-            };
-            Some(TaskListItem {
-                upid: task.upid.to_string(),
-                node,
-                pid,
-                pstart,
-                starttime,
-                worker_type,
-                worker_id,
-                user,
-                endtime: task.endtime,
-                status: task.status,
-            })
-        },
-    )
+    select_tasks(filters, remote_filter, scope, audit, view, |task, upid| {
+        let (node, pid, pstart, starttime, worker_type, worker_id, user) = match upid {
+            NativeUpid::PveUpid(upid) => (
+                upid.node,
+                upid.pid as i64,
+                upid.pstart,
+                upid.starttime,
+                upid.worker_type,
+                upid.worker_id,
+                upid.auth_id,
+            ),
+            NativeUpid::PbsUpid(upid) => (
+                upid.node,
+                upid.pid as i64,
+                upid.pstart,
+                upid.starttime,
+                upid.worker_type,
+                upid.worker_id,
+                upid.auth_id,
+            ),
+        };
+        Some(TaskListItem {
+            upid: task.upid.to_string(),
+            node,
+            pid,
+            pstart,
+            starttime,
+            worker_type,
+            worker_id,
+            user,
+            endtime: task.endtime,
+            status: task.status,
+        })
+    })
     .await
 }
 
@@ -113,7 +108,7 @@ async fn select_tasks<T: Send + 'static>(
     filters: TaskFilters,
     remote_filter: Option<String>,
     scope: TaskScope,
-    check_privs: impl Fn(&RemoteUpid) -> bool + Send + 'static,
+    audit: ResourceAudit,
     view: Option<View>,
     mut select: impl FnMut(TaskCacheItem, NativeUpid) -> Option<T> + Send + 'static,
 ) -> Result<Vec<T>, Error> {
@@ -152,7 +147,19 @@ async fn select_tasks<T: Send + 'static>(
                     .ok()?;
                 let visible = match &view {
                     Some(view) => view.is_node_included(task.upid.remote(), inventory_node(&upid)),
-                    None => check_privs(&task.upid),
+                    None => match &upid {
+                        NativeUpid::PveUpid(parsed) => {
+                            may_read_task(task.upid.remote(), task.upid.upid(), parsed, |path| {
+                                audit.allows(path)
+                            })
+                        }
+                        NativeUpid::PbsUpid(_) => audit.allows(&[
+                            "resource",
+                            task.upid.remote(),
+                            "node",
+                            inventory_node(&upid),
+                        ]),
+                    },
                 };
                 if !visible || !scope.includes(&upid) || !matches_filters(&filters, &task, &upid) {
                     return None;

@@ -1,8 +1,6 @@
 //! Access to PVE tasks.
 
-use anyhow::{Context, Error};
-
-use proxmox_access_control::CachedUserInfo;
+use anyhow::Error;
 use proxmox_router::{
     Permission, Router, RpcEnvironment, SubdirMap, http_bail, list_subdirs_api_method,
 };
@@ -11,12 +9,14 @@ use proxmox_sortable_macro::sortable;
 
 use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, RemoteType};
 use pdm_api_types::{
-    Authid, NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, RemoteUpid,
+    NODE_SCHEMA, PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, RemoteUpid,
     TASKLOG_DOWNLOAD_PARAM_SCHEMA, TASKLOG_LIMIT_PARAM_SCHEMA,
 };
 use pve_api_types::PveUpid;
 
 use super::{connect_to_remote_by_id, query_all_nodes};
+use crate::acl::ResourceAudit;
+use crate::connection::PveClient;
 
 pub const ROUTER: Router = Router::new()
     .get(&API_METHOD_LIST_TASKS)
@@ -44,7 +44,6 @@ const UPID_API_SUBDIRS: SubdirMap = &sorted!([
         },
     },
     access: {
-        // FIXME: fine-grained task filtering?
         permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
     },
     returns: {
@@ -60,16 +59,57 @@ const UPID_API_SUBDIRS: SubdirMap = &sorted!([
 async fn list_tasks(
     remote: String,
     node: Option<String>,
+    rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<Vec<pve_api_types::ListTasksResponse>, Error> {
+    let audit = ResourceAudit::new(rpcenv)?;
     let pve = connect_to_remote_by_id(&remote)?;
-
     if let Some(node) = node {
-        Ok(pve.get_task_list(&node, Default::default()).await?)
+        Ok(visible_node_tasks(pve.as_ref(), &remote, &node, &audit).await?)
     } else {
-        query_all_nodes(&remote, &pve, |pve, node| async move {
-            pve.get_task_list(&node, Default::default()).await
+        let remote = remote.as_str();
+        let audit = &audit;
+        query_all_nodes(remote, &pve, |pve, node| async move {
+            visible_node_tasks(pve.as_ref(), remote, &node, audit).await
         })
         .await
+    }
+}
+
+async fn visible_node_tasks(
+    pve: &PveClient,
+    remote: &str,
+    node: &str,
+    audit: &ResourceAudit,
+) -> Result<Vec<pve_api_types::ListTasksResponse>, proxmox_client::Error> {
+    // Preserve PVE's default page size, counting only tasks the caller can read.
+    const LIMIT: usize = 50;
+    let mut visible = Vec::new();
+    let mut start = 0;
+    loop {
+        let page = pve
+            .get_task_list(
+                node,
+                pve_api_types::ListTasks {
+                    start: Some(start),
+                    limit: Some(LIMIT as u64),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let count = page.len();
+        visible.extend(
+            page.into_iter()
+                .filter(|row| {
+                    row.upid.parse().is_ok_and(|task| {
+                        may_read_task(remote, &row.upid, &task, |path| audit.allows(path))
+                    })
+                })
+                .take(LIMIT - visible.len()),
+        );
+        if count < LIMIT || visible.len() == LIMIT {
+            return Ok(visible);
+        }
+        start += count as u64;
     }
 }
 
@@ -110,9 +150,8 @@ async fn stop_task(remote: String, upid: RemoteUpid) -> Result<(), Error> {
     },
     access: {
         permission: &Permission::Anybody,
-        description: "Requires Resource.Audit on /resource/{remote}, or on \
-            /resource/{remote}/guest/{vmid} for the power, migration, configuration and snapshot \
-            tasks of that guest.",
+        description: "Requires Resource.Audit on the guest for its power, migration, configuration \
+            and snapshot tasks, or on the node for other tasks.",
     },
     returns: { type: pve_api_types::TaskStatus },
 )]
@@ -177,9 +216,8 @@ pub async fn get_task_status(
     },
     access: {
         permission: &Permission::Anybody,
-        description: "Requires Resource.Audit on /resource/{remote}, or on \
-            /resource/{remote}/guest/{vmid} for the power, migration, configuration and snapshot \
-            tasks of that guest.",
+        description: "Requires Resource.Audit on the guest for its power, migration, configuration \
+            and snapshot tasks, or on the node for other tasks.",
     },
     returns: {
         type: Array,
@@ -245,27 +283,29 @@ const GUEST_TASK_TYPES: &[&str] = &[
 ];
 
 /// Get the VMID of the guest a task acted on, if it is one of the guest tasks listed above.
-fn guest_task_vmid(upid: &str) -> Option<u32> {
-    let task: PveUpid = upid.parse().ok()?;
-    // Accept only the form Proxmox VE writes, so the type and ID checked here are the ones it uses
-    // to look up the task.
-    if task.to_string() != upid || !GUEST_TASK_TYPES.contains(&task.worker_type.as_str()) {
+pub(crate) fn guest_task_vmid(task: &PveUpid) -> Option<u32> {
+    if !GUEST_TASK_TYPES.contains(&task.worker_type.as_str()) {
         return None;
     }
-    let id = task.worker_id?;
+    let id = task.worker_id.as_deref()?;
     let vmid: u32 = id.parse().ok()?;
     (vmid.to_string() == id).then_some(vmid)
 }
 
-/// Auditors of a remote may read all of its tasks, auditors of a guest the guest tasks of that
-/// guest, so that they can follow the actions they start.
-pub(crate) fn may_read_task(remote: &str, upid: &str, privs: impl Fn(&[&str]) -> u64) -> bool {
-    if privs(&["resource", remote]) & PRIV_RESOURCE_AUDIT != 0 {
-        return true;
+pub(crate) fn may_read_task(
+    remote: &str,
+    raw: &str,
+    task: &PveUpid,
+    allows: impl Fn(&[&str]) -> bool,
+) -> bool {
+    // Only authorize the spelling used by PVE to look up the task.
+    if task.to_string() != raw {
+        return false;
     }
-    guest_task_vmid(upid).is_some_and(|vmid| {
-        privs(&["resource", remote, "guest", &vmid.to_string()]) & PRIV_RESOURCE_AUDIT != 0
-    })
+    match guest_task_vmid(task) {
+        Some(vmid) => allows(&["resource", remote, "guest", &vmid.to_string()]),
+        None => allows(&["resource", remote, "node", &task.node]),
+    }
 }
 
 fn check_task_read_privs(
@@ -273,14 +313,10 @@ fn check_task_read_privs(
     upid: &RemoteUpid,
     rpcenv: &dyn RpcEnvironment,
 ) -> Result<(), Error> {
-    let auth_id: Authid = rpcenv
-        .get_auth_id()
-        .context("no authid available")?
-        .parse()?;
-    let user_info = CachedUserInfo::new()?;
-
-    if !may_read_task(remote, upid.upid(), |path| {
-        user_info.lookup_privs(&auth_id, path)
+    let audit = ResourceAudit::new(rpcenv)?;
+    crate::api::verify_upid(remote, RemoteType::Pve, upid)?;
+    if !may_read_task(remote, upid.upid(), &upid.pve_upid()?, |path| {
+        audit.allows(path)
     }) {
         http_bail!(FORBIDDEN, "permission check failed");
     }
@@ -291,7 +327,17 @@ fn check_task_read_privs(
 mod tests {
     use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
 
-    use super::{guest_task_vmid, may_read_task};
+    fn guest_task_vmid(raw: &str) -> Option<u32> {
+        super::guest_task_vmid(&raw.parse().unwrap())
+    }
+
+    fn may_read_task(remote: &str, raw: &str, privs: impl Fn(&[&str]) -> u64) -> bool {
+        raw.parse().is_ok_and(|task| {
+            super::may_read_task(remote, raw, &task, |path| {
+                privs(path) & PRIV_RESOURCE_AUDIT != 0
+            })
+        })
+    }
 
     fn upid(worker_type: &str, worker_id: &str) -> String {
         format!("UPID:pve1:0012ABCD:0A1B2C3D:6AFA9280:{worker_type}:{worker_id}:root@pam!pdm:")
@@ -314,17 +360,13 @@ mod tests {
         assert_eq!(guest_task_vmid(&upid("qmstart", "vm100")), None);
         assert_eq!(guest_task_vmid(&upid("qmstart", r"1\x300")), None);
 
-        // forms Proxmox VE does not write
-        assert_eq!(
-            guest_task_vmid("UPID:pve1:0012abcd:0A1B2C3D:6AFA9280:qmstart:100:root@pam:"),
-            None
-        );
-        assert_eq!(guest_task_vmid("UPID:pve1:qmstart:100:"), None);
-        // a PID no Proxmox VE node writes must be refused, not panic the parser
-        assert_eq!(
-            guest_task_vmid("UPID:pve1:FFFFFFFF:0A1B2C3D:6AFA9280:qmstart:100:root@pam:"),
-            None
-        );
+        for raw in [
+            "UPID:pve1:0012abcd:0A1B2C3D:6AFA9280:qmstart:100:root@pam:",
+            "UPID:pve1:qmstart:100:",
+            "UPID:pve1:FFFFFFFF:0A1B2C3D:6AFA9280:qmstart:100:root@pam:",
+        ] {
+            assert!(!may_read_task("remote", raw, |_| PRIV_RESOURCE_AUDIT));
+        }
     }
 
     #[test]
@@ -364,6 +406,18 @@ mod tests {
             &upid("qmstart", "101"),
             remote_auditor
         ));
+
+        let restricted = |path: &[&str]| match path {
+            ["resource", "remote", "guest", "100"] | ["resource", "remote", "node", "pve1"] => 0,
+            _ => PRIV_RESOURCE_AUDIT,
+        };
+        assert!(!may_read_task(
+            "remote",
+            &upid("qmstart", "100"),
+            restricted
+        ));
+        assert!(may_read_task("remote", &upid("qmstart", "101"), restricted));
+        assert!(!may_read_task("remote", &upid("aptupdate", ""), restricted));
 
         let no_audit = |_: &[&str]| PRIV_RESOURCE_MODIFY;
         assert!(!may_read_task("remote", &upid("qmstart", "100"), no_audit));

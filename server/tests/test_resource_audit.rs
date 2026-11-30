@@ -17,6 +17,20 @@ common::test_pve_client!(InventoryClient {
             "id": format!("qemu/{vmid}"), "type": "qemu", "vmid": vmid, "node": "r-node-0", "status": "running",
         })).unwrap()).collect())
     }
+
+    async fn get_task_list(
+        &self, node: &str, params: pve_api_types::ListTasks,
+    ) -> Result<Vec<pve_api_types::ListTasksResponse>, proxmox_client::Error> {
+        Ok((0..51).skip(params.start.unwrap_or(0) as usize)
+            .take(params.limit.unwrap_or(50) as usize).map(|i| {
+                let vmid = if i == 0 { 110 } else { 102 };
+                serde_json::from_value(json!({
+                    "upid": format!("UPID:{node}:0012ABCD:0A1B2C3D:{:08X}:qmstart:{vmid}:root@pam:", 1000 + i),
+                    "node": node, "type": "qmstart", "id": vmid.to_string(), "pid": 0x12abcd,
+                    "pstart": 0x0a1b2c3d, "starttime": 1000 + i, "user": "root@pam",
+                })).unwrap()
+            }).collect())
+    }
 });
 
 #[tokio::test]
@@ -121,6 +135,20 @@ async fn inventory_search_counts_and_rankings_use_the_guest_acl() {
     let guests = status[0]["nodes"][0]["guests"].as_array().unwrap();
     assert_eq!(guests.len(), 10);
     assert!(guests.iter().all(|g| g["vmid"] != 110));
+    let tasks_method = get(&["remotes", "r", "tasks"]);
+    let ApiHandler::Async(list_tasks) = tasks_method.handler else {
+        panic!("expected async task list")
+    };
+    for params in [
+        json!({"remote": "r"}),
+        json!({"remote": "r", "node": "r-node-0"}),
+    ] {
+        let tasks = list_tasks(params, tasks_method, &mut env).await.unwrap();
+        let tasks = tasks.as_array().unwrap();
+        assert_eq!(tasks.len(), 50);
+        assert!(tasks.iter().all(|task| task["id"] == "102"));
+        assert_eq!(tasks[49]["starttime"], 1050);
+    }
     env.set_auth_id(Some("nonode@pdm".into()));
     let status = handler(json!({}), method, &mut env).await.unwrap();
     assert_eq!(status[0]["nodes"], json!([]));

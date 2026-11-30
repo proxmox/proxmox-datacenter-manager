@@ -36,8 +36,7 @@ const UPID_API_SUBDIRS: SubdirMap = &sorted!([
         },
     },
     access: {
-        // FIXME: fine-grained task filtering?
-        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "node", "localhost"], PRIV_RESOURCE_AUDIT, false),
     },
     returns: {
         type: Array,
@@ -87,8 +86,7 @@ async fn stop_task(remote: String, upid: RemoteUpid) -> Result<(), Error> {
         },
     },
     access: {
-        // FIXME: fine-grained task filtering?
-        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "node", "localhost"], PRIV_RESOURCE_AUDIT, false),
     },
     returns: { type: pdm_api_types::pbs::TaskStatus },
 )]
@@ -145,8 +143,7 @@ pub async fn get_task_status(
         },
     },
     access: {
-        // FIXME: fine-grained task filtering?
-        permission: &Permission::Privilege(&["resource", "{remote}"], PRIV_RESOURCE_AUDIT, false),
+        permission: &Permission::Privilege(&["resource", "{remote}", "node", "localhost"], PRIV_RESOURCE_AUDIT, false),
     },
     returns: {
         type: Array,
