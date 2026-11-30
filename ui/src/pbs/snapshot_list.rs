@@ -1,15 +1,16 @@
 //! Streaming snapshot listing.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use anyhow::{Error, bail, format_err};
 use gloo_timers::callback::Interval;
 use js_sys::Date;
+use proxmox_human_byte::HumanByte;
 use proxmox_yew_comp::Status;
 use proxmox_yew_comp::utils::render_epoch;
-use pwt::css::{FontColor, Opacity};
+use pwt::css::{FontColor, Opacity, TextTruncate};
 use yew::virtual_dom::{Key, VComp, VNode};
 use yew::{Properties, html};
 
@@ -20,14 +21,16 @@ use pwt::props::{
     WidgetStyleBuilder,
 };
 use pwt::state::{KeyedSlabTreeNodeRef, Selection, TreeStore};
-use pwt::widget::data_table::{DataTable, DataTableColumn, DataTableHeader};
+use pwt::widget::data_table::{
+    DataTable, DataTableCellRenderArgs, DataTableColumn, DataTableHeader,
+};
 use pwt::widget::{Column, Container, Fa, Progress, Toolbar, Tooltip, error_message};
 use pwt::{AsyncPool, css};
 
 use pbs_api_types::percent_encoding::percent_encode_component;
 use pbs_api_types::{
-    BackupGroup, BackupNamespace, BackupType, NamespaceListItem, SnapshotListItem,
-    SnapshotVerifyState, VerifyState,
+    BackupContent, BackupGroup, BackupNamespace, BackupType, CryptMode, NamespaceListItem,
+    SnapshotListItem, SnapshotVerifyState, VerifyState,
 };
 
 use proxmox_yew_comp::http_stream::Stream;
@@ -109,11 +112,98 @@ struct NamespaceEntry {
     verify: SnapshotVerifyCount,
 }
 
+/// The encryption of a snapshot or a group, summed up from its files or snapshots.
+#[derive(PartialEq, Clone, Copy, Debug)]
+enum Encryption {
+    None,
+    Mixed,
+    Signed,
+    Encrypted,
+}
+
+#[derive(PartialEq, Clone, Default)]
+struct EncryptionCount {
+    total: u32,
+    none: u32,
+    mixed: u32,
+    signed: u32,
+    encrypted: u32,
+}
+
+impl EncryptionCount {
+    fn add(&mut self, encryption: Encryption) {
+        self.total += 1;
+        match encryption {
+            Encryption::None => self.none += 1,
+            Encryption::Mixed => self.mixed += 1,
+            Encryption::Signed => self.signed += 1,
+            Encryption::Encrypted => self.encrypted += 1,
+        }
+    }
+
+    /// The sum as Proxmox Backup Server makes it.
+    fn encryption(&self) -> Encryption {
+        if self.mixed > 0 {
+            Encryption::Mixed
+        } else if self.encrypted > 0 && self.encrypted == self.total {
+            Encryption::Encrypted
+        } else if self.signed > 0 && self.signed == self.total {
+            Encryption::Signed
+        } else if self.signed + self.encrypted == 0 {
+            Encryption::None
+        } else {
+            Encryption::Mixed
+        }
+    }
+}
+
+fn file_encryption(file: &BackupContent) -> Option<Encryption> {
+    match file.crypt_mode {
+        Some(CryptMode::None) => Some(Encryption::None),
+        Some(CryptMode::SignOnly) => Some(Encryption::Signed),
+        Some(CryptMode::Encrypt) => Some(Encryption::Encrypted),
+        _ => None,
+    }
+}
+
+fn snapshot_encryption(snapshot: &SnapshotListItem) -> Encryption {
+    let mut count = EncryptionCount::default();
+    for file in &snapshot.files {
+        // the index is never encrypted
+        if file.filename == "index.json.blob" {
+            continue;
+        }
+        // as in Proxmox Backup Server, a file without a known mode does not count
+        if let Some(encryption) = file_encryption(file) {
+            count.add(encryption);
+        }
+    }
+    count.encryption()
+}
+
 #[derive(PartialEq, Clone)]
 struct GroupEntry {
     ns: Rc<BackupNamespace>,
     group: BackupGroup,
     verify: SnapshotVerifyCount,
+    encryption: EncryptionCount,
+    /// The newest finished snapshot, whose time, owner and comment the group shows, as in Proxmox
+    /// Backup Server.
+    latest: Option<SnapshotListItem>,
+}
+
+impl GroupEntry {
+    fn add(&mut self, snapshot: &SnapshotListItem, now: i64) {
+        self.verify.add(snapshot.verification.as_ref(), now);
+        self.encryption.add(snapshot_encryption(snapshot));
+        let newer = self
+            .latest
+            .as_ref()
+            .is_none_or(|latest| snapshot.backup.time > latest.backup.time);
+        if snapshot.size.is_some() && newer {
+            self.latest = Some(snapshot.clone());
+        }
+    }
 }
 
 #[derive(PartialEq, Clone)]
@@ -121,6 +211,67 @@ enum SnapshotTreeEntry {
     Namespace(NamespaceEntry),
     Group(GroupEntry),
     Snapshot(Rc<BackupNamespace>, SnapshotListItem),
+}
+
+impl SnapshotTreeEntry {
+    /// The snapshot whose facts the row shows: the snapshot itself or the newest one of a group.
+    fn snapshot(&self) -> Option<&SnapshotListItem> {
+        match self {
+            SnapshotTreeEntry::Group(entry) => entry.latest.as_ref(),
+            SnapshotTreeEntry::Snapshot(_, snapshot) => Some(snapshot),
+            SnapshotTreeEntry::Namespace(_) => None,
+        }
+    }
+
+    fn time(&self) -> Option<i64> {
+        self.snapshot().map(|snapshot| snapshot.backup.time)
+    }
+
+    /// Like Proxmox Backup Server, a group has no size, as that of its newest snapshot would read
+    /// as the size of the group.
+    fn size(&self) -> Option<u64> {
+        match self {
+            SnapshotTreeEntry::Snapshot(_, snapshot) => snapshot.size,
+            _ => None,
+        }
+    }
+
+    fn owner(&self) -> Option<String> {
+        self.snapshot()
+            .and_then(|snapshot| snapshot.owner.as_ref())
+            .map(|owner| owner.to_string())
+    }
+
+    fn comment(&self) -> Option<&str> {
+        self.snapshot()
+            .and_then(|snapshot| snapshot.comment.as_deref())
+    }
+
+    /// Like Proxmox Backup Server, a snapshot that is not finished shows no encryption, nor does
+    /// a group without a finished one.
+    fn encryption(&self) -> Option<Encryption> {
+        match self {
+            SnapshotTreeEntry::Group(entry) => {
+                entry.latest.as_ref()?;
+                Some(entry.encryption.encryption())
+            }
+            SnapshotTreeEntry::Snapshot(_, snapshot) => {
+                snapshot.size?;
+                Some(snapshot_encryption(snapshot))
+            }
+            SnapshotTreeEntry::Namespace(_) => None,
+        }
+    }
+
+    /// The sum of a group or of a namespace with snapshots of its own.
+    fn verify_count(&self) -> Option<&SnapshotVerifyCount> {
+        let count = match self {
+            SnapshotTreeEntry::Namespace(entry) => &entry.verify,
+            SnapshotTreeEntry::Group(entry) => &entry.verify,
+            SnapshotTreeEntry::Snapshot(..) => return None,
+        };
+        (count.total() > 0).then_some(count)
+    }
 }
 
 fn namespace_key(ns: &BackupNamespace) -> Key {
@@ -192,20 +343,61 @@ struct SnapshotListComp {
 impl SnapshotListComp {
     fn columns(store: TreeStore<SnapshotTreeEntry>) -> Rc<Vec<DataTableHeader<SnapshotTreeEntry>>> {
         Rc::new(vec![
+            // fits a snapshot name one namespace deep, the comments get an equal share of the rest
             DataTableColumn::new(tr!("Backup Dir"))
-                .flex(1)
+                .width("minmax(330px, 1fr)")
                 .tree_column(store.clone())
+                .sorter(compare_entries)
                 .render(render_name)
                 .into(),
-            DataTableColumn::new(tr!("Count"))
-                .justify("right")
-                .render(|item: &SnapshotTreeEntry| match item {
-                    SnapshotTreeEntry::Group(entry) => entry.verify.total().into(),
-                    _ => "".into(),
+            DataTableColumn::new(tr!("Comment"))
+                .width("minmax(140px, 1fr)")
+                .render_cell(render_comment)
+                .into(),
+            DataTableColumn::new(tr!("Backup Time"))
+                .width("160px")
+                .sorter(|a: &SnapshotTreeEntry, b: &SnapshotTreeEntry| {
+                    sort_key(a, a.time()).cmp(&sort_key(b, b.time()))
+                })
+                .render(|item: &SnapshotTreeEntry| match item.time() {
+                    Some(time) => render_epoch(time).into(),
+                    None => html! {},
                 })
                 .into(),
+            DataTableColumn::new(tr!("Size"))
+                .width("100px")
+                .justify("right")
+                .sorter(|a: &SnapshotTreeEntry, b: &SnapshotTreeEntry| {
+                    sort_key(a, a.size()).cmp(&sort_key(b, b.size()))
+                })
+                .render(|item: &SnapshotTreeEntry| match item.size() {
+                    Some(size) => HumanByte::from(size).to_string().into(),
+                    None => html! {},
+                })
+                .into(),
+            DataTableColumn::new(tr!("Count"))
+                .width("75px")
+                .justify("right")
+                .sorter(|a: &SnapshotTreeEntry, b: &SnapshotTreeEntry| {
+                    sort_key(a, snapshot_count(a)).cmp(&sort_key(b, snapshot_count(b)))
+                })
+                .render(|item: &SnapshotTreeEntry| match snapshot_count(item) {
+                    Some(count) => count.into(),
+                    None => html! {},
+                })
+                .into(),
+            DataTableColumn::new(tr!("Owner"))
+                .width("minmax(100px, 200px)")
+                .hidden(true)
+                .render(|item: &SnapshotTreeEntry| item.owner().unwrap_or_default().into())
+                .into(),
+            DataTableColumn::new(tr!("Encrypted"))
+                .width("130px")
+                .render(render_encryption)
+                .into(),
             DataTableColumn::new(tr!("Verify State"))
-                .width("150px")
+                .width("130px")
+                .sorter(compare_verification)
                 .render(render_verification)
                 .into(),
         ])
@@ -384,6 +576,8 @@ impl SnapshotListComp {
                     ns: ns.clone(),
                     group: item.backup.group.clone(),
                     verify: Default::default(),
+                    encryption: Default::default(),
+                    latest: None,
                 }));
                 group.set_expanded(self.expanded.contains(&group_key));
             }
@@ -396,7 +590,7 @@ impl SnapshotListComp {
                 continue;
             };
             if let SnapshotTreeEntry::Group(entry) = group.record_mut() {
-                entry.verify.add(item.verification.as_ref(), now);
+                entry.add(&item, now);
             }
             group.append(SnapshotTreeEntry::Snapshot(ns, item));
             changed_nodes.insert(group_key);
@@ -661,15 +855,97 @@ fn render_name(item: &SnapshotTreeEntry) -> Html {
         ),
         SnapshotTreeEntry::Snapshot(_, entry) => ("file-o", entry.backup.to_string()),
     };
+    let protected = matches!(item, SnapshotTreeEntry::Snapshot(_, entry) if entry.protected);
     // the title shows a name cut by a narrow column
-    render_tree_column(Fa::new(icon).fixed_width().into(), name.clone())
-        .attribute("title", name)
+    let title = match protected {
+        true => tr!("{0} (protected)", name),
+        false => name.clone(),
+    };
+    // the shield of Proxmox Backup Server, after the name so that a cut name does not hide it
+    let shield = protected.then(|| {
+        Fa::new("shield")
+            .fixed_width()
+            .class(FontColor::Success)
+            .style("flex-shrink", "0")
+    });
+    render_tree_column(Fa::new(icon).fixed_width().into(), name)
+        .attribute("title", title)
+        .with_optional_child(shield)
         .into()
 }
 
 /// Whether the node and all nodes above it are expanded, so that its children are shown.
 fn is_open(node: &KeyedSlabTreeNodeRef<SnapshotTreeEntry>) -> bool {
     node.expanded() && node.parent().is_none_or(|parent| is_open(&parent))
+}
+
+fn render_comment(args: &mut DataTableCellRenderArgs<SnapshotTreeEntry>) -> Html {
+    let item = args.record();
+    let Some(comment) = item.comment() else {
+        return html! {};
+    };
+    let text = Container::new()
+        .class(TextTruncate)
+        .attribute("title", comment.to_string())
+        .with_child(comment);
+    match item {
+        // like Proxmox Backup Server, a collapsed group shows the comment of its newest snapshot
+        SnapshotTreeEntry::Group(_) if args.is_expanded() => html! {},
+        SnapshotTreeEntry::Group(_) => text.class(Opacity::ThreeQuarters).into(),
+        _ => text.into(),
+    }
+}
+
+fn snapshot_count(item: &SnapshotTreeEntry) -> Option<u32> {
+    match item {
+        SnapshotTreeEntry::Group(entry) => Some(entry.verify.total()),
+        _ => None,
+    }
+}
+
+fn render_encryption(item: &SnapshotTreeEntry) -> Html {
+    let Some(encryption) = item.encryption() else {
+        return html! {};
+    };
+    let (icon, text) = match encryption {
+        Encryption::None => (None, tr!("No")),
+        Encryption::Mixed => (None, tr!("Mixed")),
+        Encryption::Signed => (Some(Fa::new("lock").class(Opacity::Half)), tr!("Signed")),
+        Encryption::Encrypted => (
+            Some(Fa::new("lock").class(FontColor::Success)),
+            tr!("Encrypted"),
+        ),
+    };
+    let icon: Option<Html> = icon.map(|icon| icon.fixed_width().padding_end(2).into());
+    let content = html! {<>{icon}<span>{text}</span></>};
+    // a group may have snapshots with different keys
+    let key = match item {
+        SnapshotTreeEntry::Snapshot(_, snapshot) if encryption != Encryption::None => {
+            snapshot.fingerprint.as_ref()
+        }
+        _ => None,
+    };
+    match key {
+        Some(key) => Tooltip::new(content).tip(tr!("Key: {0}", key)).into(),
+        None => content,
+    }
+}
+
+/// The key to sort a column by `value`, which keeps the namespaces after the groups next to them.
+fn sort_key<T: Ord>(item: &SnapshotTreeEntry, value: T) -> (bool, T) {
+    (matches!(item, SnapshotTreeEntry::Namespace(_)), value)
+}
+
+/// Sorts the groups and namespaces with failed, not verified and outdated snapshots first, as
+/// Proxmox Backup Server does, and namespaces without a state of their own last.
+fn compare_verification(a: &SnapshotTreeEntry, b: &SnapshotTreeEntry) -> Ordering {
+    let key = |item: &SnapshotTreeEntry| {
+        let state = item
+            .verify_count()
+            .map(|count| Reverse((count.failed, count.none, count.outdated, count.ok)));
+        sort_key(item, (state.is_none(), state))
+    };
+    key(a).cmp(&key(b))
 }
 
 /// Whether a verification started at `starttime` is over 30 days old at `now`, both in seconds.
@@ -779,9 +1055,12 @@ fn render_verification(entry: &SnapshotTreeEntry) -> Html {
 
 #[cfg(test)]
 mod tests {
-    use pbs_api_types::SnapshotVerifyState;
+    use pbs_api_types::{SnapshotListItem, SnapshotVerifyState};
 
-    use super::{SnapshotVerifyCount, verification_outdated};
+    use super::{
+        Encryption, EncryptionCount, SnapshotVerifyCount, snapshot_encryption,
+        verification_outdated,
+    };
 
     const DAY: i64 = 24 * 60 * 60;
 
@@ -819,5 +1098,52 @@ mod tests {
         };
         assert_eq!(counts, expected);
         assert_eq!(counts.total(), 5);
+    }
+
+    #[test]
+    fn encryption_is_summed_up_as_in_pbs() {
+        let snapshot = |modes: &[&str]| -> SnapshotListItem {
+            let mut files = vec![serde_json::json!({
+                "filename": "index.json.blob",
+                "crypt-mode": "none",
+            })];
+            for (n, mode) in modes.iter().enumerate() {
+                files.push(serde_json::json!({
+                    "filename": format!("drive-scsi{n}.img.fidx"),
+                    "crypt-mode": mode,
+                }));
+            }
+            serde_json::from_value(serde_json::json!({
+                "backup-type": "vm",
+                "backup-id": "100",
+                "backup-time": 1_800_000_000,
+                "files": files,
+            }))
+            .unwrap()
+        };
+        // the index does not count
+        assert_eq!(
+            snapshot_encryption(&snapshot(&["encrypt"])),
+            Encryption::Encrypted
+        );
+        assert_eq!(
+            snapshot_encryption(&snapshot(&["sign-only"])),
+            Encryption::Signed
+        );
+        assert_eq!(
+            snapshot_encryption(&snapshot(&["encrypt", "none"])),
+            Encryption::Mixed
+        );
+        assert_eq!(
+            snapshot_encryption(&snapshot(&["encrypt", "sign-only"])),
+            Encryption::Mixed
+        );
+        assert_eq!(snapshot_encryption(&snapshot(&[])), Encryption::None);
+
+        let mut group = EncryptionCount::default();
+        group.add(Encryption::Encrypted);
+        assert_eq!(group.encryption(), Encryption::Encrypted);
+        group.add(Encryption::None);
+        assert_eq!(group.encryption(), Encryption::Mixed);
     }
 }
