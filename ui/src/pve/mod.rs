@@ -443,7 +443,7 @@ pub fn power_menu_entries(
 }
 
 const MIGRATE_ICON: &str = "fa fa-fw fa-paper-plane-o";
-const OPEN_GUEST_ICON: &str = "fa fa-fw fa-desktop";
+const OPEN_GUEST_ICON: &str = "fa fa-fw fa-chevron-right";
 
 /// Shared row actions builder for a Proxmox VE guest in tables and trees.
 pub struct GuestRowActions<'a> {
