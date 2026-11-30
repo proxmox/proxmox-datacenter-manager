@@ -5,8 +5,8 @@ use std::rc::Rc;
 use anyhow::{Error, bail, format_err};
 use gloo_timers::callback::Interval;
 use js_sys::Date;
-use proxmox_yew_comp::utils::render_epoch_short;
-use pwt::css::FontColor;
+use proxmox_yew_comp::utils::render_epoch;
+use pwt::css::{FontColor, Opacity};
 use yew::virtual_dom::{Key, VComp, VNode};
 use yew::{Properties, html};
 
@@ -233,10 +233,10 @@ impl Component for SnapshotListComp {
                     if let SnapshotTreeEntry::Group(_, verify_state) = group.record_mut() {
                         match item.verification.as_ref() {
                             Some(state) => {
+                                // like Proxmox Backup Server, count every state but ok as failed
                                 match state.state {
                                     VerifyState::Ok => verify_state.ok += 1,
-                                    VerifyState::Failed => verify_state.failed += 1,
-                                    VerifyState::UnknownEnumValue(_) => {}
+                                    _ => verify_state.failed += 1,
                                 }
 
                                 if verification_outdated(state.upid.starttime, now) {
@@ -382,90 +382,89 @@ fn verification_outdated(starttime: i64, now: i64) -> bool {
     now - starttime > 30 * 24 * 60 * 60
 }
 
+/// Renders the verification state summed up over several snapshots, with the texts and icons of
+/// Proxmox Backup Server.
+fn render_verify_counts(counts: &SnapshotVerifyCount) -> Html {
+    let SnapshotVerifyCount {
+        ok,
+        failed,
+        none,
+        outdated,
+    } = *counts;
+    let (icon, text, tip) = if failed > 0 {
+        let text = if ok == 0 && none == 0 {
+            tr!("All failed")
+        } else {
+            tr!("{0} failed", failed)
+        };
+        let tip = tr!("{0} OK, {1} failed, {2} not verified yet", ok, failed, none);
+        (Fa::new("times").class(FontColor::Error), text, tip)
+    } else if none == 0 && outdated > 0 {
+        (
+            Fa::new("check").class(FontColor::Warning),
+            tr!("All OK (old)"),
+            tr!("All OK, but some snapshots were not verified in last 30 days"),
+        )
+    } else if none == 0 {
+        (
+            Fa::new("check").class(FontColor::Success),
+            tr!("All OK"),
+            tr!("All snapshots verified at least once in last 30 days"),
+        )
+    } else if ok == 0 {
+        (
+            Fa::new("question-circle-o").class(FontColor::Warning),
+            tr!("None"),
+            tr!("{0} not verified yet", none),
+        )
+    } else {
+        (
+            Fa::new("check").class(Opacity::Half),
+            tr!("{0} OK", ok),
+            tr!("{0} OK, {1} not verified yet", ok, none),
+        )
+    };
+    let icon = icon.fixed_width().padding_end(2);
+    Tooltip::new(html! {<>{icon}<span>{text}</span></>})
+        .tip(tip)
+        .into()
+}
+
 fn render_verification(entry: &SnapshotTreeEntry) -> Html {
     let now = (Date::now() / 1000.0) as i64;
     match entry {
         SnapshotTreeEntry::Root(_) => "".into(),
-        SnapshotTreeEntry::Group(_, verify_state) => {
-            let text;
-            let icon_class;
-            let tip;
-            let class;
-
-            if verify_state.failed == 0 {
-                if verify_state.none == 0 {
-                    if verify_state.outdated > 0 {
-                        tip = tr!("All OK, but some snapshots were not verified in last 30 days");
-                        text = tr!("All OK") + " (" + &tr!("old") + ")";
-                        icon_class = "check";
-                        class = "pwt-color-warning";
-                    } else {
-                        tip = tr!("All snapshots verified at least once in last 30 days");
-                        icon_class = "check";
-                        class = "pwt-color-success";
-                        text = tr!("All OK");
-                    }
-                } else if verify_state.ok == 0 {
-                    tip = tr!("{0} not verified yet", verify_state.none);
-                    icon_class = "question-circle-o";
-                    class = "pwt-color-warning";
-                    text = tr!("None");
-                } else {
-                    tip = tr!("{0} OK", verify_state.ok)
-                        + ", "
-                        + &tr!("{0} not verified yet", verify_state.none);
-                    icon_class = "check";
-                    class = "";
-                    text = tr!("{0} OK", verify_state.ok);
-                }
-            } else {
-                tip = tr!("{0} OK", verify_state.ok)
-                    + ", "
-                    + &tr!("{0} failed", verify_state.failed)
-                    + ", "
-                    + &tr!("{0} not verified yet", verify_state.none);
-                icon_class = "times";
-                class = "pwt-color-warning";
-                if verify_state.ok == 0 && verify_state.none == 0 {
-                    text = tr!("All failed");
-                } else {
-                    text = tr!("{0} failed", verify_state.failed);
-                }
-            }
-            let icon = Fa::new(icon_class).class(class).padding_end(2);
-            Tooltip::new(html! {<>{icon}<span>{text}</span></>})
-                .tip(tip)
-                .into()
-        }
+        SnapshotTreeEntry::Group(_, verify_state) => render_verify_counts(verify_state),
         SnapshotTreeEntry::Snapshot(entry) => match &entry.verification {
             Some(state) => {
+                let outdated = verification_outdated(state.upid.starttime, now);
                 let (text, icon_class, class) = match state.state {
-                    VerifyState::Ok => (tr!("Ok"), "check", FontColor::Success),
-                    VerifyState::Failed => (tr!("Failed"), "times", FontColor::Warning),
+                    VerifyState::Ok if outdated => (tr!("OK"), "check", FontColor::Warning),
+                    VerifyState::Ok => (tr!("OK"), "check", FontColor::Success),
+                    VerifyState::Failed => (tr!("Failed"), "times", FontColor::Error),
                     VerifyState::UnknownEnumValue(s) => (
                         tr!("Unknown ({0})", s),
                         "question-circle-o",
                         FontColor::Error,
                     ),
                 };
-                let icon = Fa::new(icon_class).class(class).padding_end(2);
+                let icon = Fa::new(icon_class)
+                    .class(class)
+                    .fixed_width()
+                    .padding_end(2);
+                let started = render_epoch(state.upid.starttime);
                 Tooltip::new(html! {<>{icon}<span>{text}</span></>})
-                    .tip(if verification_outdated(state.upid.starttime, now) {
-                        tr!(
-                            "Last verify task over 30 days ago: {0}",
-                            render_epoch_short(state.upid.starttime)
-                        )
+                    .tip(if outdated {
+                        tr!("Last verify task over 30 days ago: {0}", started)
                     } else {
-                        tr!(
-                            "Last verify task started on {0}",
-                            render_epoch_short(state.upid.starttime)
-                        )
+                        tr!("Last verify task started on {0}", started)
                     })
                     .into()
             }
             None => {
                 let icon = Fa::new("question-circle-o")
                     .class(FontColor::Warning)
+                    .fixed_width()
                     .padding_end(2);
                 let text = tr!("None");
                 html! {<>{icon}{text}</>}
