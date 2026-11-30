@@ -329,6 +329,12 @@ pub(crate) fn open_guest_console(remote: &str, node: &str, guest: GuestInfo, nov
     XTermJs::open_xterm_js_viewer(console_type, node, use_vnc);
 }
 
+/// Opens a login shell on `node` of `remote` in its own browser window.
+pub(crate) fn open_node_shell(remote: &str, node: &str) {
+    let console_type = ConsoleType::RemotePveLoginShell(remote.to_string());
+    XTermJs::open_xterm_js_viewer(console_type, node, false);
+}
+
 /// Returns `console`, or why it cannot be shown if the user lacks `Sys.Console` or `node` runs a
 /// version of Proxmox VE that is too old for it. An unknown version counts as new enough.
 pub(crate) fn render_console(

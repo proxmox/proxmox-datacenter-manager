@@ -28,7 +28,7 @@ use pwt::widget::{
 use pwt::{prelude::*, widget::Button};
 
 use pdm_api_types::{
-    RemoteUpid,
+    PRIV_SYS_CONSOLE, RemoteUpid,
     resource::{AsResourceView, PveNodeResource, PveResource, Resource},
 };
 use pdm_search::SearchTerm;
@@ -43,7 +43,10 @@ use crate::{
     widget::{BulkActionWindow, MigrateWindow, bulk_action_disabled_reason},
 };
 
-use super::{ConfirmGuestAction, GuestInfo, GuestRowActions, PowerAction, PowerActionExt, utils};
+use super::{
+    ConfirmGuestAction, GuestInfo, GuestRowActions, PowerAction, PowerActionExt, action_tooltip,
+    utils,
+};
 
 #[derive(Clone, PartialEq)]
 pub enum PveTreeNode {
@@ -856,9 +859,19 @@ fn columns(
                         .on_activate(open_pve_ui(&link, &remote, node, local_id)),
                 )
                 .tip(tr!("Open in PVE UI"));
+                let open_shell = match entry {
+                    // a placeholder for a node that the remote did not list has no name
+                    PveTreeNode::Resource(PveResource::Node(node)) if !node.node.is_empty() => {
+                        let version = pve_manager_versions.get(&node.node);
+                        open_shell_action(&acl, &remote, &node.node, version)
+                    }
+                    _ => None,
+                };
 
                 Row::new()
                     .class(JustifyContent::FlexEnd)
+                    // in front, so that the other icons stay in line with those of the other rows
+                    .with_optional_child(open_shell)
                     .with_child(open_pve_ui)
                     .with_optional_child(match entry {
                         PveTreeNode::Root if !querying => {
@@ -905,6 +918,27 @@ fn columns(
             })
             .into(),
     ])
+}
+
+/// The row action that opens a shell on `node` in its own window, if the user has `Sys.Console`
+/// and the pve-manager version of the node is new enough.
+fn open_shell_action(
+    acl: &AclContext,
+    remote: &str,
+    node: &str,
+    pve_manager_version: Option<&Version>,
+) -> Option<Tooltip> {
+    let may_open = acl.check_privs(&["resource", remote, "node", node], PRIV_SYS_CONSOLE);
+    let blocked = utils::console_unavailable_reason(may_open, pve_manager_version, node);
+    blocked.is_none().then(|| {
+        let (remote, node) = (remote.to_string(), node.to_string());
+        action_tooltip(
+            ActionIcon::new("fa fa-terminal")
+                .on_activate(move |_| utils::open_node_shell(&remote, &node)),
+            tr!("Open Shell"),
+            None,
+        )
+    })
 }
 
 /// A callback that opens the resource in the web interface of the remote, in a new tab. It also
