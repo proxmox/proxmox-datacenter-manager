@@ -13,6 +13,7 @@ use proxmox_deb_version::Version;
 use proxmox_schema::property_string::PropertyString;
 use proxmox_yew_comp::{ConsoleType, GuestState, NodeState, StorageState, XTermJs};
 use pwt::{
+    AsyncAbortGuard,
     css::{AlignItems, ColorScheme, FlexFit, FlexWrap, JustifyContent, Opacity},
     prelude::*,
     state::PersistentState,
@@ -347,12 +348,43 @@ pub(crate) fn render_console(
     console()
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum QemuConsoleType {
     #[default]
     NoVnc,
     XtermJs,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SerialSupport {
+    Loading,
+    Available,
+    Unavailable,
+    Unknown,
+}
+
+/// Resolves which QEMU console backend to mount and why `xterm.js` is disabled, if at all.
+///
+/// While the VM status is still loading, `noVNC` renders immediately so the default path adds no
+/// delay, while a stored `xterm.js` preference waits so a VM without a serial port does not trigger
+/// a doomed termproxy request. Status fetch errors fail open so transient failures never block
+/// access.
+fn resolve_qemu_console_type(
+    preferred: QemuConsoleType,
+    serial: SerialSupport,
+) -> (Option<QemuConsoleType>, Option<String>) {
+    match serial {
+        SerialSupport::Unavailable => (
+            Some(QemuConsoleType::NoVnc),
+            Some(tr!("The VM has no configured serial port.")),
+        ),
+        SerialSupport::Loading => match preferred {
+            QemuConsoleType::NoVnc => (Some(QemuConsoleType::NoVnc), None),
+            QemuConsoleType::XtermJs => (None, None),
+        },
+        SerialSupport::Available | SerialSupport::Unknown => (Some(preferred), None),
+    }
 }
 
 #[derive(Clone, PartialEq, Properties)]
@@ -367,21 +399,55 @@ pub(crate) struct QemuConsoleProps {
 pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
     const STORAGE_KEY: &str = "PveQemuConsoleType";
     let selected = use_state(|| *PersistentState::<QemuConsoleType>::new(STORAGE_KEY));
-    let active = *selected;
-    let novnc = active == QemuConsoleType::NoVnc;
+    let serial = use_state(|| SerialSupport::Loading);
 
-    let button = |ty: QemuConsoleType, label: String, icon: &'static str| {
-        let pressed = active == ty;
+    use_effect_with((props.remote.clone(), props.node.clone(), props.vmid), {
+        let serial = serial.clone();
+        move |(remote, _node, vmid)| {
+            serial.set(SerialSupport::Loading);
+            let remote = remote.clone();
+            let vmid = *vmid;
+            let serial = serial.clone();
+            let guard = AsyncAbortGuard::spawn(async move {
+                let next = match crate::pdm_client()
+                    .pve_qemu_status(&remote, None, vmid)
+                    .await
+                {
+                    Ok(status) if status.serial == Some(true) => SerialSupport::Available,
+                    Ok(_) => SerialSupport::Unavailable,
+                    Err(_) => SerialSupport::Unknown,
+                };
+                serial.set(next);
+            });
+            move || drop(guard)
+        }
+    });
+
+    let (active, xterm_disabled_reason) = resolve_qemu_console_type(*selected, *serial);
+
+    let button = |ty: QemuConsoleType,
+                  label: String,
+                  icon: &'static str,
+                  disabled_reason: Option<String>| {
+        let pressed = active == Some(ty);
+        let is_disabled = disabled_reason.is_some();
         let selected = selected.clone();
-        Button::new(label)
+        let mut button = Button::new(label)
             .icon_class(icon)
             .class(pressed.then_some(ColorScheme::Primary))
             .pressed(pressed)
+            .disabled(is_disabled)
             .attribute("aria-pressed", if pressed { "true" } else { "false" })
             .on_activate(move |_| {
-                PersistentState::<QemuConsoleType>::new(STORAGE_KEY).update(ty);
-                selected.set(ty);
-            })
+                if !is_disabled {
+                    PersistentState::<QemuConsoleType>::new(STORAGE_KEY).update(ty);
+                    selected.set(ty);
+                }
+            });
+        if let Some(reason) = disabled_reason {
+            button = button.attribute("title", reason);
+        }
+        button
     };
 
     let switcher = SegmentedButton::new()
@@ -390,28 +456,42 @@ pub(crate) fn qemu_console(props: &QemuConsoleProps) -> Html {
             QemuConsoleType::NoVnc,
             tr!("noVNC"),
             "fa fa-desktop",
+            None,
         ))
         .with_button(button(
             QemuConsoleType::XtermJs,
             tr!("xterm.js"),
             "fa fa-terminal",
+            xterm_disabled_reason,
         ));
 
-    let mut console = XTermJs::new();
-    console.set_vnc(novnc);
-    console.set_node_name(props.node.clone());
-    console.set_console_type(ConsoleType::RemotePveKVM(
-        props.remote.clone(),
-        props.vmid as u64,
-    ));
-    // Remount the iframe cleanly when switching backends so iframe navigation does not pollute
-    // browser history.
-    console.key = Some(Key::from(if novnc { "novnc" } else { "xtermjs" }));
+    let body: Html = match active {
+        Some(active_type) => {
+            let novnc = active_type == QemuConsoleType::NoVnc;
+            let mut console = XTermJs::new();
+            console.set_vnc(novnc);
+            console.set_node_name(props.node.clone());
+            console.set_console_type(ConsoleType::RemotePveKVM(
+                props.remote.clone(),
+                props.vmid as u64,
+            ));
+            // Remount the iframe cleanly when switching backends so iframe navigation does not
+            // pollute browser history.
+            console.key = Some(Key::from(if novnc { "novnc" } else { "xtermjs" }));
+            console.into()
+        }
+        None => Row::new()
+            .class(FlexFit)
+            .class(JustifyContent::Center)
+            .class(AlignItems::Center)
+            .with_child(Fa::new("").class("pwt-loading-icon"))
+            .into(),
+    };
 
     Column::new()
         .class(FlexFit)
         .with_child(Toolbar::new().border_bottom(true).with_child(switcher))
-        .with_child(console)
+        .with_child(body)
         .into()
 }
 
@@ -580,7 +660,40 @@ mod tests {
     use pdm_api_types::resource::{AsResourceView, PveQemuResource, Resource};
     use pdm_search::SearchTerm;
 
-    use super::{limit_tags, resource_matches_filter};
+    use super::{
+        QemuConsoleType, SerialSupport, limit_tags, resolve_qemu_console_type,
+        resource_matches_filter,
+    };
+
+    #[test]
+    fn qemu_console_serial_fallback() {
+        assert_eq!(
+            resolve_qemu_console_type(QemuConsoleType::NoVnc, SerialSupport::Loading),
+            (Some(QemuConsoleType::NoVnc), None),
+        );
+        assert_eq!(
+            resolve_qemu_console_type(QemuConsoleType::XtermJs, SerialSupport::Loading),
+            (None, None),
+        );
+        assert_eq!(
+            resolve_qemu_console_type(QemuConsoleType::XtermJs, SerialSupport::Available),
+            (Some(QemuConsoleType::XtermJs), None),
+        );
+        let (mode, reason) =
+            resolve_qemu_console_type(QemuConsoleType::XtermJs, SerialSupport::Unavailable);
+        assert_eq!(mode, Some(QemuConsoleType::NoVnc));
+        assert!(reason.is_some());
+
+        let (mode, reason) =
+            resolve_qemu_console_type(QemuConsoleType::NoVnc, SerialSupport::Unavailable);
+        assert_eq!(mode, Some(QemuConsoleType::NoVnc));
+        assert!(reason.is_some());
+
+        assert_eq!(
+            resolve_qemu_console_type(QemuConsoleType::XtermJs, SerialSupport::Unknown),
+            (Some(QemuConsoleType::XtermJs), None),
+        );
+    }
 
     #[test]
     fn limited_tags() {
