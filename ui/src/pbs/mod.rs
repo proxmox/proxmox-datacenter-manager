@@ -23,8 +23,6 @@ mod tree;
 mod datastore;
 pub use datastore::DatastorePanel;
 
-mod namespace_selector;
-
 mod node;
 
 mod snapshot_list;

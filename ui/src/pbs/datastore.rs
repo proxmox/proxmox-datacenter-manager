@@ -40,7 +40,7 @@ impl DatastorePanel {
 impl From<DatastorePanel> for VNode {
     fn from(val: DatastorePanel) -> Self {
         // Key by datastore: the tab panel keeps visited tabs mounted, so reusing it for another
-        // datastore would carry over their state, like the selected namespace.
+        // datastore would carry over their state, like the expanded namespaces.
         let key = Key::from(val.config.name.as_str());
         VComp::new::<DatastorePanelComp>(Rc::new(val), Some(key)).into()
     }
