@@ -542,7 +542,17 @@ impl ViewComp {
             {
                 RequiredApiCalls::default()
             } else {
-                required_api_calls(&data.layout)
+                let mut required = required_api_calls(&data.layout);
+                // The editor can add a map before its layout is saved. Load its points along
+                // with the saved widgets when opening the editor.
+                if self.layout_edit == LayoutEditState::Loading
+                    || (self.layout_edit == LayoutEditState::Editing
+                        && !self.render_args.locations.read().has_data())
+                {
+                    required.locations = true;
+                    required.status = true;
+                }
+                required
             };
 
             self.loading = true;
@@ -1198,6 +1208,7 @@ impl Component for ViewComp {
         }
         self.layout_edit = LayoutEditState::Idle;
         self.load_guard = None;
+        self.render_args.locations.write().clear();
         self.render_args.subscriptions.write().clear();
         self.render_args.top_entities.write().clear();
         self.render_args.task_lists.write().clear();
