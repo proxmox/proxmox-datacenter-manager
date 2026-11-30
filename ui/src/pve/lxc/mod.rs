@@ -12,7 +12,7 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use proxmox_deb_version::Version;
 use pwt::css::FlexFit;
 use pwt::prelude::*;
-use pwt::widget::{Button, Column, Container, MiniScrollMode, TabBarItem, TabPanel, Tooltip};
+use pwt::widget::{Button, Column, Container, Fa, MiniScrollMode, TabBarItem, TabPanel, Tooltip};
 use pwt_macros::builder;
 
 use pdm_api_types::PRIV_SYS_CONSOLE;
@@ -27,7 +27,7 @@ use crate::pve::{
 };
 use crate::remotes::RemoteTaskList;
 use crate::renderer::{render_label_shrinking_name, render_panel_title, render_title_row};
-use crate::widget::SnapshotWindow;
+use crate::widget::{SnapshotWindow, status_column};
 
 #[derive(Clone, Debug, Properties, PartialEq)]
 #[builder]
@@ -60,7 +60,17 @@ pub enum Msg {
     UpdateAcl(AclContext),
 }
 
+fn console_running(was_running: bool, status: &str) -> bool {
+    match status {
+        "running" => true,
+        "stopped" => false,
+        // A missing observation should neither open a terminal nor interrupt an existing one.
+        _ => was_running,
+    }
+}
+
 pub struct LxcPanelComp {
+    console_running: bool,
     acl: Option<AclContext>,
     _acl_handle: Option<ContextHandle<AclContext>>,
     editable_resources: Rc<Vec<AttrValue>>,
@@ -78,6 +88,7 @@ impl yew::Component for LxcPanelComp {
             .context(ctx.link().callback(Msg::UpdateAcl))
             .unzip();
         Self {
+            console_running: console_running(false, &ctx.props().info.status),
             acl,
             _acl_handle: acl_handle,
             editable_resources: editable_properties(&["memory", "swap", "cores"]),
@@ -91,6 +102,11 @@ impl yew::Component for LxcPanelComp {
                 "protection",
             ]),
         }
+    }
+
+    fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
+        self.console_running = console_running(self.console_running, &ctx.props().info.status);
+        true
     }
 
     fn update(&mut self, _ctx: &yew::Context<Self>, msg: Self::Message) -> bool {
@@ -314,9 +330,19 @@ impl yew::Component for LxcPanelComp {
                     let remote = props.remote.clone();
                     let node = props.node.clone();
                     let version = props.pve_manager_version.clone();
+                    let running = self.console_running;
+                    let stopped = props.info.status == "stopped";
                     let vmid = props.info.vmid;
                     move |_| {
                         render_console(may_open, version.as_ref(), &node, || {
+                            if !running {
+                                let text = if stopped {
+                                    tr!("Container is stopped")
+                                } else {
+                                    tr!("Container status unknown")
+                                };
+                                return status_column(Fa::new("terminal"), text).into();
+                            }
                             html! {
                                 <InlineConsole
                                     console_type={ConsoleType::RemotePveLXC(remote.clone(), vmid as u64)}
@@ -338,5 +364,25 @@ impl From<LxcPanel> for VNode {
         // would carry over their state, like a loaded snapshot list, and retarget a hidden shell.
         let key = Key::from(val.info.id.as_str());
         VComp::new::<LxcPanelComp>(Rc::new(val), Some(key)).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_console_only_on_confirmed_start() {
+        let mut running = true;
+        for (status, expected) in [
+            ("stopped", false),
+            ("", false),
+            ("running", true),
+            ("running", true),
+            ("unknown", true),
+        ] {
+            running = console_running(running, status);
+            assert_eq!(running, expected, "{status:?}");
+        }
     }
 }
