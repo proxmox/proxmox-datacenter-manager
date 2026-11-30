@@ -29,8 +29,10 @@ task archives are removed until it can be read again.
   cost of more requests to the remotes. A collection run waits for all remotes, so slow or
   unreachable remotes can delay the next runs, especially with a short interval. The remotes keep
   about 30 minutes of metrics. The maximum leaves room for one missed scheduled collection, but
-  longer delays can still leave gaps. A change takes effect once the next collection that is due
-  with the previous interval has run.
+  longer delays can still leave gaps. The web interface and admin CLI notify the collector to
+  reschedule the next collection without interrupting one already in progress. If notification
+  fails or you edit ``node.cfg`` directly, the collector reads the change at the next scheduled
+  collection.
 
 ``remote-task-max-days``
   The number of days for which the history of remote tasks is kept, from 2 to 365. The default is

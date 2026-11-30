@@ -86,15 +86,16 @@ pub enum DeletableProperty {
     protected: true,
 )]
 /// Update the node configuration
-pub fn update_node_config(
+pub async fn update_node_config(
     // node: String, // not used
     update: NodeConfigUpdater,
     delete: Option<Vec<DeletableProperty>>,
     digest: Option<ConfigDigest>,
 ) -> Result<(), Error> {
-    let _lock = pdm_config::node::lock()?;
+    let lock = pdm_config::node::lock()?;
     let (mut config, expected_digest) = pdm_config::node::config()?;
     expected_digest.detect_modification(digest.as_ref())?;
+    let previous_interval = config.metric_collection_interval();
 
     if let Some(delete) = delete {
         for delete_prop in delete {
@@ -154,7 +155,15 @@ pub fn update_node_config(
 
     pdm_config::node::save_config(&config)?;
 
-    update_apt_proxy_config(pdm_config::node::get_http_proxy_config(&config).as_ref())?;
+    let proxy_result =
+        update_apt_proxy_config(pdm_config::node::get_http_proxy_config(&config).as_ref());
+    drop(lock);
 
-    Ok(())
+    if config.metric_collection_interval() != previous_interval {
+        if let Err(err) = crate::metric_collection::reload_interval().await {
+            log::warn!("could not notify the metric collector of the interval change: {err}");
+        }
+    }
+
+    proxy_result
 }

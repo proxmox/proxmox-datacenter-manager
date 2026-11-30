@@ -30,6 +30,7 @@ use crate::metric_collection::local_collection_task::LocalMetricCollectionTask;
 const RRD_CACHE_BASEDIR: &str = concat!(PDM_STATE_DIR_M!(), "/rrdb");
 
 static CONTROL_MESSAGE_TX: OnceLock<Sender<ControlMsg>> = OnceLock::new();
+const RELOAD_INTERVAL_COMMAND: &str = "metric-collection-reload-interval";
 
 /// Initialize the RRD cache
 pub fn init() -> Result<(), Error> {
@@ -143,15 +144,32 @@ pub async fn forget_remote(remote: String) -> Result<(), Error> {
     crate::send_api_command(&forget_remote_command(&remote)).await
 }
 
-/// Register the command through which other processes drop the state of a removed remote, see
-/// [`forget_remote`].
-pub fn register_forget_remote_command(command_socket: &mut CommandSocket) -> Result<(), Error> {
+pub(crate) async fn reload_interval() -> Result<(), Error> {
+    crate::send_api_command(&json!({ "command": RELOAD_INTERVAL_COMMAND })).await
+}
+
+/// Register the commands through which configuration writers notify the collector.
+pub fn register_commands(command_socket: &mut CommandSocket) -> Result<(), Error> {
+    command_socket.register_command(RELOAD_INTERVAL_COMMAND.to_string(), |_| {
+        queue_command(control_sender()?, ControlMsg::ReloadInterval)
+    })?;
     command_socket.register_command(FORGET_REMOTE_COMMAND.to_string(), |args| {
-        let sender = CONTROL_MESSAGE_TX
-            .get()
-            .ok_or_else(|| format_err!("the metric collection is not running"))?;
-        queue_forget_remote(sender, args)
+        queue_forget_remote(control_sender()?, args)
     })
+}
+
+fn control_sender() -> Result<&'static Sender<ControlMsg>, Error> {
+    CONTROL_MESSAGE_TX
+        .get()
+        .ok_or_else(|| format_err!("the metric collection is not running"))
+}
+
+fn queue_command(sender: &Sender<ControlMsg>, message: ControlMsg) -> Result<Value, Error> {
+    sender.try_send(message).map_err(|err| match err {
+        TrySendError::Full(_) => format_err!("the metric collection control queue is full"),
+        TrySendError::Closed(_) => format_err!("the metric collection is not running"),
+    })?;
+    Ok(Value::Null)
 }
 
 /// The command that [`forget_remote`] sends to the command socket of the API daemon.
@@ -166,8 +184,7 @@ fn queue_forget_remote(sender: &Sender<ControlMsg>, args: Option<&Value>) -> Res
     let remote = args
         .and_then(|args| args["remote"].as_str())
         .ok_or_else(|| format_err!("no remote given"))?;
-    sender.try_send(ControlMsg::ForgetRemote(remote.to_string()))?;
-    Ok(Value::Null)
+    queue_command(sender, ControlMsg::ForgetRemote(remote.to_string()))
 }
 
 async fn send_trigger(
@@ -252,6 +269,24 @@ mod tests {
             queue_forget_remote(&sender, command.get("args")).unwrap();
         }
         assert!(queue_forget_remote(&sender, command.get("args")).is_err());
+    }
+
+    #[test]
+    fn acknowledge_interval_reload_only_when_queued() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        assert_eq!(
+            queue_command(&sender, ControlMsg::ReloadInterval).unwrap(),
+            Value::Null
+        );
+        let full = queue_command(&sender, ControlMsg::ReloadInterval).unwrap_err();
+        assert!(full.to_string().contains("queue is full"));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ControlMsg::ReloadInterval)
+        ));
+        drop(receiver);
+        let closed = queue_command(&sender, ControlMsg::ReloadInterval).unwrap_err();
+        assert!(closed.to_string().contains("not running"));
     }
 
     #[tokio::test]

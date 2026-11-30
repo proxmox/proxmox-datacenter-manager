@@ -70,6 +70,7 @@ pub(super) enum ControlMsg {
     CollectForView(String, oneshot::Sender<()>),
     /// Drop the collection state of a removed remote.
     ForgetRemote(String),
+    ReloadInterval,
 }
 
 /// Task which periodically collects metrics from all remotes and stores
@@ -103,7 +104,7 @@ impl RemoteMetricCollectionTask {
     /// This function never returns.
     #[tracing::instrument(skip_all, name = "metric_collection_task")]
     pub(super) async fn run(&mut self) {
-        let mut interval = collection_interval();
+        let interval = collection_interval();
         let (mut timer, first_tick) = Self::setup_timer(interval);
 
         log::debug!(
@@ -119,26 +120,27 @@ impl RemoteMetricCollectionTask {
         loop {
             tokio::select! {
                 _ = timer.tick() => {
+                    // Direct edits to node.cfg do not send a control message.
+                    Self::refresh_interval(&mut timer, collection_interval);
                     self.handle_tick().await;
-
-                    let configured_interval = collection_interval();
-                    if configured_interval != interval {
-                        log::info!(
-                            "metric collection interval changed to {configured_interval} seconds"
-                        );
-                        interval = configured_interval;
-                        (timer, _) = Self::setup_timer(interval);
-                    }
                 }
 
                 Some(message) = self.control_message_rx.recv() => {
-                    self.handle_control_message(message).await;
+                    self.handle_control_message(message, &mut timer).await;
                 }
             }
 
             if let Err(err) = self.state.save() {
                 log::error!("could not update metric collection state: {err}");
             }
+        }
+    }
+
+    fn refresh_interval(timer: &mut Interval, configured_interval: impl FnOnce() -> u64) {
+        let interval = configured_interval();
+        if interval != timer.period().as_secs() {
+            log::info!("metric collection interval changed to {interval} seconds");
+            (*timer, _) = Self::setup_timer(interval);
         }
     }
 
@@ -173,8 +175,7 @@ impl RemoteMetricCollectionTask {
         }
     }
 
-    /// Handle a control message for force-triggered collection.
-    async fn handle_control_message(&mut self, message: ControlMsg) {
+    async fn handle_control_message(&mut self, message: ControlMsg, timer: &mut Interval) {
         let (to_fetch, done_tx) = match message {
             ControlMsg::TriggerMetricCollection(remotes, done_tx) => {
                 log::debug!(
@@ -191,6 +192,10 @@ impl RemoteMetricCollectionTask {
                     "starting metric collection for remote '{remote}' - triggered by a view"
                 );
                 (vec![remote], done_tx)
+            }
+            ControlMsg::ReloadInterval => {
+                Self::refresh_interval(timer, collection_interval);
+                return;
             }
             ControlMsg::ForgetRemote(remote) => {
                 // The cleanup on each tick misses a remote that was added again in between.
@@ -918,6 +923,17 @@ pub(super) mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn shorter_interval_replaces_the_pending_tick() {
+        let old = Duration::from_secs(900);
+        let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + old, old);
+        RemoteMetricCollectionTask::refresh_interval(&mut timer, || 60);
+        tokio::time::timeout(Duration::from_secs(61), timer.tick())
+            .await
+            .expect("waited for the old interval");
+        assert_eq!(timer.period(), Duration::from_secs(60));
+    }
+
     #[tokio::test]
     async fn test_fetch_remotes_updates_state() {
         let (tx, rx) = tokio::sync::mpsc::channel(10);
@@ -1085,7 +1101,8 @@ pub(super) mod tests {
             control_message_rx: control_rx,
         };
 
-        task.handle_control_message(ControlMsg::ForgetRemote("pve-0-pass".into()))
+        let (mut timer, _) = RemoteMetricCollectionTask::setup_timer(60);
+        task.handle_control_message(ControlMsg::ForgetRemote("pve-0-pass".into()), &mut timer)
             .await;
 
         assert!(task.state.get_status("pve-0-pass").is_none());
