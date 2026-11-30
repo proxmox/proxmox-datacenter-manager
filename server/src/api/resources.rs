@@ -791,7 +791,8 @@ pub async fn get_subscription_status(
     },
     returns: { type: TopEntities }
 )]
-/// Returns the top X entities regarding the chosen type
+/// Return the top resources for each selected ranking. Guest I/O rankings always use daily
+/// history, regardless of the requested timeframe.
 fn get_top_entities(
     timeframe: Option<RrdTimeframe>,
     view: Option<String>,

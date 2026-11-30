@@ -4,7 +4,7 @@ use std::rc::Rc;
 use web_sys::HtmlElement;
 use yew::virtual_dom::{VComp, VNode};
 
-use proxmox_yew_comp::utils::render_epoch;
+use proxmox_yew_comp::{rrd_value_renderer::render_bandwidth, utils::render_epoch};
 use pwt::dom::DomSizeObserver;
 use pwt::prelude::*;
 use pwt::state::SharedState;
@@ -38,18 +38,17 @@ use crate::{
 pub struct TopEntities {
     entities: Vec<TopEntity>,
     metrics_title: String,
-    /// The threshold for the oklab color gradient relaying how much load there is.
-    /// Will be clamped between 0.001 and 0.999 to ensure invariants to avoid division by zero.
-    threshold: f64,
+    /// Usage threshold, or `None` for byte rates drawn relative to the highest visible rate.
+    threshold: Option<f64>,
     graph_type: GraphType,
 }
 
 impl TopEntities {
-    pub fn new(entities: Vec<TopEntity>, metrics_title: String, threshold: f64) -> Self {
+    pub fn new(entities: Vec<TopEntity>, metrics_title: String, threshold: Option<f64>) -> Self {
         Self {
             entities,
             metrics_title,
-            threshold: threshold.clamp(0.001, 0.999),
+            threshold: threshold.map(|value| value.clamp(0.001, 0.999)),
             graph_type: GraphType::default(),
         }
     }
@@ -243,7 +242,14 @@ impl Component for TopEntitiesComp {
             .padding(4)
             .class(Display::Grid)
             .class(AlignItems::Center)
-            .style("grid-template-columns", "min-content auto")
+            .style(
+                "grid-template-columns",
+                if props.threshold.is_none() {
+                    "min-content max-content auto"
+                } else {
+                    "min-content auto"
+                },
+            )
             .style("gap", "var(--pwt-spacer-3)");
         let mut tooltip = None;
         let gradient_paint = AttrValue::from(format!("url(#{})", self.gradient_id));
@@ -261,7 +267,7 @@ impl Component for TopEntitiesComp {
                 .filter(|info| info.id == resource.global_id())
                 .and_then(|info| {
                     let left = indicator_left_percent(info.index, len)?;
-                    tooltip = Some(create_tooltip(remote, resource, info, &props.metrics_title));
+                    tooltip = Some(create_tooltip(remote, resource, info, props));
                     // a vertical line at the shown data point, which is at the same relative
                     // position as in the graphs, so it is clear which point the tooltip refers to
                     Some(
@@ -306,6 +312,31 @@ impl Component for TopEntitiesComp {
                     .style("white-space", "nowrap"),
             );
 
+            if props.threshold.is_none() {
+                let latest =
+                    entity
+                        .rrd_data
+                        .data
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(idx, sample)| {
+                            let rate = sample.as_ref()?;
+                            let time =
+                                entity.rrd_data.start + idx as u64 * entity.rrd_data.resolution;
+                            Some(
+                                Container::from_tag("time")
+                                    .attribute("title", render_epoch(time as i64))
+                                    .with_child(render_bandwidth(rate)),
+                            )
+                        });
+                list.add_child(
+                    Container::new()
+                        .style("text-align", "end")
+                        .style("font-variant-numeric", "tabular-nums")
+                        .with_optional_child(latest),
+                );
+            }
             let mut graph_container = Container::new()
                 .width(CssLength::Fraction(1.0))
                 .class("line-usage-graph")
@@ -421,11 +452,30 @@ impl TopEntitiesComp {
             return false;
         }
         self.max_buckets = max_buckets;
+        let scale = props.threshold.is_none().then(|| {
+            props
+                .entities
+                .iter()
+                .flat_map(|e| e.rrd_data.data.iter().flatten())
+                .copied()
+                .fold(1.0, f64::max)
+        });
         self.graphs = props
             .entities
             .iter()
             .map(|entity| {
-                let data = &entity.rrd_data.data;
+                let normalized;
+                let data = if let Some(scale) = scale {
+                    normalized = entity
+                        .rrd_data
+                        .data
+                        .iter()
+                        .map(|v| v.map(|v| v / scale))
+                        .collect::<Vec<_>>();
+                    &normalized
+                } else {
+                    &entity.rrd_data.data
+                };
                 match props.graph_type {
                     GraphType::Heatmap => heatmap_background(data, props.threshold, max_buckets),
                     GraphType::Line => line_path(data, max_buckets),
@@ -453,7 +503,7 @@ fn create_tooltip(
     remote: &str,
     resource: &Resource,
     info: &TooltipInfo,
-    metrics_title: &str,
+    props: &TopEntities,
 ) -> Column {
     Column::new()
         .min_width(200)
@@ -468,9 +518,13 @@ fn create_tooltip(
             Row::new()
                 .class(JustifyContent::SpaceBetween)
                 .gap(2)
-                .with_child(Container::from_tag("span").with_child(metrics_title))
+                .with_child(Container::from_tag("span").with_child(&props.metrics_title))
                 .with_optional_child(info.value.map(|value| {
-                    Container::from_tag("span").with_child(format!("{:.2}%", value * 100.0))
+                    Container::from_tag("span").with_child(if props.threshold.is_none() {
+                        render_bandwidth(&value)
+                    } else {
+                        format!("{:.2}%", value * 100.0)
+                    })
                 }))
                 .with_optional_child(
                     info.value
@@ -500,15 +554,15 @@ const COLOR_SPACE: &str = "oklab";
 const BAR_GAP: f64 = 0.25;
 
 /// The color representing the given usage.
-fn usage_color(value: f64, threshold: f64) -> String {
-    let (ratio, high_color, low_color) = if value < threshold {
-        (value / threshold, WARN_COLOR, GOOD_COLOR)
-    } else {
-        (
-            (value - threshold) / (1.0 - threshold),
-            ERR_COLOR,
-            WARN_COLOR,
-        )
+fn usage_color(value: f64, threshold: Option<f64>) -> String {
+    let (ratio, high_color, low_color) = match threshold {
+        None => (
+            value,
+            "var(--pwt-color-primary)",
+            "var(--pwt-color-primary-container)",
+        ),
+        Some(t) if value < t => (value / t, WARN_COLOR, GOOD_COLOR),
+        Some(t) => ((value - t) / (1.0 - t), ERR_COLOR, WARN_COLOR),
     };
 
     match (ratio.clamp(0.0, 1.0) * 100.0).round() as u8 {
@@ -563,7 +617,11 @@ fn buckets(data: &[Option<f64>], max_buckets: usize) -> impl Iterator<Item = Buc
 }
 
 /// Returns the CSS 'background-image' value for a [`GraphType::Heatmap`] graph.
-fn heatmap_background(data: &[Option<f64>], threshold: f64, max_buckets: usize) -> AttrValue {
+fn heatmap_background(
+    data: &[Option<f64>],
+    threshold: Option<f64>,
+    max_buckets: usize,
+) -> AttrValue {
     let len = data.len() as f64;
 
     // color stops as (color, start, end), with the positions in percent
@@ -721,10 +779,11 @@ fn graph_svg(len: usize, path: Path) -> Canvas {
 /// Creates an invisible SVG with the vertical gradient used by the SVG graphs, which colors every
 /// height with the color of the usage it represents. The stops in between approximate the
 /// interpolation in the color space used by the heatmap graphs.
-fn usage_gradient(id: AttrValue, threshold: f64) -> Canvas {
+fn usage_gradient(id: AttrValue, threshold: Option<f64>) -> Canvas {
     const STEPS: u32 = 4;
-    let below = (0..STEPS).map(|step| threshold * step as f64 / STEPS as f64);
-    let above = (0..=STEPS).map(|step| threshold + (1.0 - threshold) * step as f64 / STEPS as f64);
+    let middle = threshold.unwrap_or(0.5);
+    let below = (0..STEPS).map(|step| middle * step as f64 / STEPS as f64);
+    let above = (0..=STEPS).map(|step| middle + (1.0 - middle) * step as f64 / STEPS as f64);
     let stops: Html = below
         .chain(above)
         .map(|value| {
@@ -771,41 +830,65 @@ pub fn create_top_entities_panel(
         .as_ref()
         .filter(|(lists, _)| lists.contains(&leaderboard_type))
         .map(|(_, data)| data);
+    let io = data.and_then(|e| e.guest_io.iter().find(|io| io.ranking == leaderboard_type));
+    let io_list = |title| {
+        (
+            io.map(|io| io.entries.clone()),
+            title,
+            tr!("No recent samples"),
+            None,
+        )
+    };
     let (entities, metrics_title, metrics_empty_message, threshold) = match leaderboard_type {
+        LeaderboardType::GuestNetIn => io_list(tr!("Network input")),
+        LeaderboardType::GuestNetOut => io_list(tr!("Network output")),
+        LeaderboardType::GuestDiskRead => io_list(tr!("Disk read rate")),
+        LeaderboardType::GuestDiskWrite => io_list(tr!("Disk write rate")),
         LeaderboardType::GuestCpu => (
             data.map(|e| e.guest_cpu.clone()),
             tr!("CPU usage"),
             tr!("No guests available"),
-            0.85,
+            Some(0.85),
         ),
         LeaderboardType::GuestMemory => (
             data.map(|e| e.guest_memory.clone()),
             tr!("Memory usage"),
             tr!("No guests available"),
-            0.95,
+            Some(0.95),
         ),
         LeaderboardType::NodeCpu => (
             data.map(|e| e.node_cpu.clone()),
             tr!("CPU usage"),
             tr!("No nodes available"),
-            0.85,
+            Some(0.85),
         ),
         LeaderboardType::NodeMemory => (
             data.map(|e| e.node_memory.clone()),
             tr!("Memory usage"),
             tr!("No nodes available"),
-            0.95,
+            Some(0.95),
         ),
         LeaderboardType::StorageUsage => (
             data.map(|e| e.storage_usage.clone()),
             tr!("Usage"),
             tr!("No storages available"),
-            PBS_DATASTORE_HIGH_USAGE_THRESHOLD,
+            Some(PBS_DATASTORE_HIGH_USAGE_THRESHOLD),
         ),
     };
-    let loading = entities.is_none() && top_entities.error.is_none();
+    let loading = data.is_none() && top_entities.error.is_none();
     Panel::new()
-        .with_optional_child(entities.and_then(|entities| {
+        .with_optional_child((data.is_some() && entities.is_none()).then(|| {
+            Container::new()
+                .padding(4)
+                .with_child(tr!("Ranking unavailable"))
+        }))
+        .with_optional_child(io.filter(|io| io.unavailable > 0).map(|io| {
+            Container::new().padding_x(4).with_child(tr!(
+                "Running guests without a recent sample: {0}",
+                io.unavailable
+            ))
+        }))
+        .with_optional_child(entities.map(|entities| {
             let html: Html = if entities.is_empty() {
                 Row::new()
                     .padding(4)
@@ -819,7 +902,7 @@ pub fn create_top_entities_panel(
                     .into()
             };
 
-            Some(html)
+            html
         }))
         .with_optional_child(loading.then(loading_column))
         .with_optional_child(

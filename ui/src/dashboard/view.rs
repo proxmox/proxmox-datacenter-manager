@@ -306,6 +306,10 @@ fn leaderboard_label(leaderboard_type: LeaderboardType) -> String {
     match leaderboard_type {
         LeaderboardType::GuestCpu => tr!("Guests With the Highest CPU Usage"),
         LeaderboardType::GuestMemory => tr!("Guests With the Highest Memory Usage"),
+        LeaderboardType::GuestNetIn => tr!("Guests With the Highest Network Input"),
+        LeaderboardType::GuestNetOut => tr!("Guests With the Highest Network Output"),
+        LeaderboardType::GuestDiskRead => tr!("Guests With the Highest Disk Read Rate"),
+        LeaderboardType::GuestDiskWrite => tr!("Guests With the Highest Disk Write Rate"),
         LeaderboardType::NodeCpu => tr!("Nodes With the Highest CPU Usage"),
         LeaderboardType::NodeMemory => tr!("Nodes With the Highest Memory Usage"),
         LeaderboardType::StorageUsage => tr!("Storages With the Highest Usage"),
@@ -336,7 +340,12 @@ fn default_widget_title(
             leaderboard_type, ..
         } => {
             let icon = match leaderboard_type {
-                LeaderboardType::GuestCpu | LeaderboardType::GuestMemory => "desktop",
+                LeaderboardType::GuestCpu
+                | LeaderboardType::GuestMemory
+                | LeaderboardType::GuestNetIn
+                | LeaderboardType::GuestNetOut
+                | LeaderboardType::GuestDiskRead
+                | LeaderboardType::GuestDiskWrite => "desktop",
                 LeaderboardType::NodeCpu | LeaderboardType::NodeMemory => "building",
                 LeaderboardType::StorageUsage => "database",
             };
@@ -1086,6 +1095,7 @@ impl Component for ViewComp {
         self.layout_edit = LayoutEditState::Idle;
         self.load_guard = None;
         self.render_args.subscriptions.write().clear();
+        self.render_args.top_entities.write().clear();
         // the old pool took a pending request with it
         self.migrations_loading = false;
         // they belong to the old view

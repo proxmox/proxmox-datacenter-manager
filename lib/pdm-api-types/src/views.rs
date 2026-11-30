@@ -374,6 +374,14 @@ pub enum LeaderboardType {
     GuestCpu,
     /// Guests by memory usage
     GuestMemory,
+    /// Guests by incoming network byte rate
+    GuestNetIn,
+    /// Guests by outgoing network byte rate
+    GuestNetOut,
+    /// Guests by disk read byte rate
+    GuestDiskRead,
+    /// Guests by disk write byte rate
+    GuestDiskWrite,
     /// Nodes by CPU usage
     NodeCpu,
     /// Nodes by memory usage
@@ -532,6 +540,10 @@ mod test {
             serde_json::json!({ "widget-type": "ceph" }),
             serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-memory" }),
             serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "storage-usage" }),
+            serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-net-in" }),
+            serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-net-out" }),
+            serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-disk-read" }),
+            serde_json::json!({ "widget-type": "leaderboard", "leaderboard-type": "guest-disk-write" }),
         ];
         for widget in widgets {
             let parsed: RowWidget = serde_json::from_value(widget.clone()).unwrap();

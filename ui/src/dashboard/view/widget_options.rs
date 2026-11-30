@@ -155,6 +155,10 @@ impl Component for WidgetOptionsComp {
                         [
                             LeaderboardType::GuestCpu,
                             LeaderboardType::GuestMemory,
+                            LeaderboardType::GuestNetIn,
+                            LeaderboardType::GuestNetOut,
+                            LeaderboardType::GuestDiskRead,
+                            LeaderboardType::GuestDiskWrite,
                             LeaderboardType::NodeCpu,
                             LeaderboardType::NodeMemory,
                             LeaderboardType::StorageUsage,

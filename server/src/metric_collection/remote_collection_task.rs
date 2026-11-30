@@ -619,7 +619,7 @@ fn prune_stale_node_cursors(status: &mut RemoteStatus) {
 
 /// Get the configured metric collection interval, falling back to the default if reading the node
 /// config fails.
-fn collection_interval() -> u64 {
+pub(super) fn collection_interval() -> u64 {
     match pdm_config::node::config() {
         Ok((config, _)) => config.metric_collection_interval(),
         Err(err) => {

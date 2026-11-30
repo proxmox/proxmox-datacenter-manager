@@ -1331,8 +1331,21 @@ pub struct TopEntity {
     pub rrd_data: ResourceRrdData,
 }
 
+#[api(properties: { entries: { type: Array, items: { type: TopEntity } } })]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+/// Guests ranked by their latest complete byte-rate sample.
+pub struct GuestIoRanking {
+    pub ranking: crate::views::LeaderboardType,
+    /// Visible running guests, excluding templates, without a recent complete sample.
+    pub unavailable: u64,
+    /// Ranked guests, highest rate last.
+    pub entries: Vec<TopEntity>,
+}
+
 #[api(
     properties: {
+        "guest-io": { type: Array, optional: true, items: { type: GuestIoRanking } },
         "guest-cpu": {
             type: Array,
             items: {
@@ -1371,6 +1384,9 @@ pub struct TopEntity {
 #[serde(rename_all = "kebab-case")]
 /// The lists of the resources with the highest usage, in ascending order of their usage.
 pub struct TopEntities {
+    /// Selected guest byte-rate rankings, with one day of history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guest_io: Vec<GuestIoRanking>,
     /// The top entries for Guest CPU
     pub guest_cpu: Vec<TopEntity>,
     /// The top entries for Guest Memory
