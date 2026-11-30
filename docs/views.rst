@@ -205,5 +205,6 @@ package.
 Access Control
 --------------
 
-You can grant permissions on specific views. With such a permission the user can operate on the
-view and all its selected resources.
+You can grant permissions on specific views. A view grant gives read access to
+its selected resources. Actions require the appropriate privileges on the
+resource itself.
