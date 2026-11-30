@@ -78,6 +78,15 @@ The following widgets are available:
 
 - The `nodes` widget shows a status overview of the Proxmox VE and Proxmox
   Backup Server nodes, and can be limited to a single remote type.
+- The `node-attention` widget lists nodes reported offline, Proxmox VE nodes in
+  HA maintenance, and nodes that HA needs to fence or no longer sees. An
+  unavailable remote inventory is not counted as an offline node. The widget
+  also shows nodes with a newer kernel installed than the one running, and
+  Proxmox VE nodes whose installed product version is older than that of a
+  visible peer on the same remote. The widget skips package checks unless you
+  have `Resource.Audit` on both the remote and the node's `system` path. For
+  nodes you can audit, it distinguishes missing data and observations older
+  than 12 hours from version differences.
 - The `guests` widget shows a status overview of the virtual guests, and can be
   limited to QEMU virtual machines or LXC containers.
 - The `pbs-datastores` widget shows the usage and status of Proxmox Backup
@@ -89,16 +98,29 @@ The following widgets are available:
 - The `subscription` widget shows the subscription status of the remotes.
 - The `sdn` widget shows the status of the Software-Defined Networking (SDN)
   zones.
-- The `leaderboard` widget lists the ten resources with the highest usage over
-  the last day and shows their usage history. Guests and nodes are ranked by CPU
+- The `leaderboard` widget lists up to ten resources and shows their usage
+  history over the last day. Guests and nodes can be ranked by CPU
   usage or by used memory relative to total memory; Proxmox VE storages and
   Proxmox Backup Server datastores are ranked by used space relative to total
-  space. Usage over time is shown as a heatmap by default, or as a line, area,
+  space. For guests, you can also select network input, network output, disk
+  read, or disk write in "Widget Options". These rankings use bytes per second
+  from the latest complete sample of each running guest, excluding templates.
+  Running guests without a recent sample are counted separately. The cutoff
+  allows one configured collection interval plus two minutes for collection
+  delays. Hover over a rate to see the sample time.
+  Usage over time is shown as a heatmap by default, or as a line, area,
   or bar graph. External links to a remote's web interface are hidden unless you
   have direct audit access on that remote.
 - The `task-summary` widget summarizes recent tasks, grouped by a chosen
   criterion. Opening a task's status or log from the summary requires direct
   `Resource.Audit` on `/resource/{remote}`.
+- The `task-list` widget lists up to ten failed or running tasks on the nodes
+  of the view. In "Widget Options", select "Failed" to use the same start-time
+  window as the task summary, or "Running" to include tasks regardless of when
+  they started. Select "Migrations" to see running guest migrations, including
+  those within a cluster or without a location on the map. The destination is
+  shown only when known and visible. Opening a task log requires direct
+  `Resource.Audit` on the source remote.
 - The `resource-tree` widget shows the selected resources in a hierarchical
   tree.
 - The `node-resource-gauge` widget displays a single node resource, such as
