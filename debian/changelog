@@ -1,3 +1,71 @@
+proxmox-datacenter-manager (1.1.14) trixie; urgency=medium
+
+  * access control:
+    - add the NoAccess role. Assigning it on a path removes all access there,
+      for example to a single remote below a grant on /resource.
+    - resource lists, search, status counts, top lists, the firewall status
+      and task lists check the privileges on each guest, node, storage and
+      datastore, like the actions on them do. A role on a single guest now
+      also lists that guest, and NoAccess on it hides it. A remote grant that
+      does not propagate no longer covers the guests of the remote.
+
+  * resources: check the privileges on each remote for the subscription status
+    and the node locations, as for the other resource lists.
+
+  * guests: tag changes follow the tag rules of the Proxmox VE cluster. Adding
+    or removing a registered tag, or a tag that the user tag access setting of
+    the cluster does not allow, needs System.Modify on the remote, like the
+    start and shutdown order. Other tag changes still need Resource.Modify on
+    the remote.
+
+  * notes: users with Audit on /system/notes can read the notes of the
+    Proxmox Datacenter Manager host. Before, Audit on /system was needed.
+
+  * remote consoles: set up the console proxy and its websocket connection on
+    the same node of the remote. After the connection to a remote failed over
+    to another node, for example during a cluster reboot, consoles could fail
+    with "Connection refused".
+
+  * remote tasks: refresh the cached task list of a remote once the task viewer
+    sees that a running task ended, so that task lists show it as finished
+    without waiting for the next regular update.
+
+  * remote tasks: task lists no longer show some finished tasks twice. This
+    happened while a task that had started earlier was still running.
+
+  * remotes: if a request is repeated after a connection failure and the
+    repetition gets no answer in time, report the timeout instead of the
+    connection failure. The repeated request may have reached the remote and
+    may still take effect.
+
+  * metric collection: track the collected metrics of each node of a Proxmox
+    VE remote. Before, the other nodes moved the collection on while a node
+    did not answer, so its history of that time was skipped. Now PDM fetches
+    the missed data, up to 35 minutes back, once the node answers again.
+
+  * remotes: the configuration list fetches the installed product version of
+    each node when it opens and on Reload, so that an upgrade shows without
+    waiting for the next update check. Versions checked within the last
+    minute are reused, and the list waits at most five seconds for them.
+
+  * client: encode the task ID in request paths. Requests for tasks whose
+    worker ID contains special characters, such as a dash or a colon, failed,
+    for example when the command-line client waited for such a local task.
+
+  * views:
+    - match the tasks of Proxmox Backup Server remotes by the same node name
+      as their other resources, so that node rules of a view apply to them.
+    - support the new widgets for tasks, nodes needing attention and guest
+      I/O: rank running guests by their current network and disk rates, and
+      let the update summary compare the running and installed kernel of
+      nodes on request, limited to the view.
+
+  * docs: describe the new widgets, the content tab of a datastore, the shell
+    action of nodes, and that a view grant only gives read access to its
+    resources.
+
+ -- Proxmox Support Team <support@proxmox.com>  Mon, 30 Nov 2026 20:23:00 +0100
+
 proxmox-datacenter-manager (1.1.13) trixie; urgency=medium
 
   * Proxmox VE remotes: add rebooting guests, and resetting, pausing and
