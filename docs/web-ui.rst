@@ -289,5 +289,11 @@ On the right, selecting the node shows **Overview**, **Tasks**, **Updates** (req
 
 Selecting a datastore shows its **Overview** tab with current usage, estimated time until full, any
 error, the status of the last completed garbage collection, and usage and disk I/O graphs. The
-**Content** tab lists its contents by namespace and is disabled while the datastore is in
+**Content** tab shows the namespaces of the datastore as a tree, each with its backup groups and
+the namespaces below it, the snapshots of each group and the files of each snapshot. As in Proxmox
+Backup Server, it shows the time, size, encryption, comment, and verification state of the backups;
+groups and namespaces sum up the verification state of their snapshots, a namespace only of the
+snapshots directly in it. A namespace lists its snapshots when it is first expanded; collapsing and
+expanding a namespace that failed to load tries again. The filter matches names, owners, and
+comments in the namespaces that were expanded. The tab is disabled while the datastore is in
 ``offline`` maintenance mode.
