@@ -1,5 +1,6 @@
 //! Manage PVE instances.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -26,9 +27,10 @@ use pdm_api_types::{
 };
 
 use pve_api_types::ClusterNodeIndexResponseStatus;
-use pve_api_types::ListRealm;
+use pve_api_types::ClusterOptionsUserTagAccessUserAllow as UserAllow;
 use pve_api_types::PveUpid;
 use pve_api_types::{ClusterNodeStatus, ClusterNodeStatusType};
+use pve_api_types::{ClusterOptions, ClusterResource, ListRealm};
 use pve_api_types::{ClusterResourceKind, ClusterResourceType};
 
 use super::resources::{map_pve_lxc, map_pve_node, map_pve_qemu, map_pve_storage};
@@ -732,17 +734,12 @@ fn check_remote_change_priv(
     Ok(())
 }
 
-/// Refuse an update of a guest that changes its tags unless the caller has Resource.Modify on the
-/// remote itself, given the privileges on it.
-///
-/// Proxmox VE checks tag changes against its own tag access rules, like registered tags, but with
-/// the privileges of the API token of the remote, which usually may set any tag. So PDM does not
-/// delegate tag changes below the level of the remote.
-pub(super) fn check_tag_change_privs(
+/// Check the remote privilege for tag edits and report whether to check the cluster's tag rules.
+fn check_tag_change_privs(
     changes_tags: bool,
     remote: &str,
     remote_privs: u64,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     check_remote_change_priv(
         changes_tags,
         remote,
@@ -750,7 +747,150 @@ pub(super) fn check_tag_change_privs(
         PRIV_RESOURCE_MODIFY,
         "Resource.Modify",
         "changing the tags of a guest",
-    )
+    )?;
+    Ok(changes_tags && remote_privs & PRIV_SYS_MODIFY == 0)
+}
+
+struct TagAccess {
+    registered: HashSet<String>,
+    case_sensitive: bool,
+    mode: UserAllow,
+    allowed: HashSet<String>,
+}
+
+impl TagAccess {
+    async fn read(
+        pve: &PveClient,
+        remote: &str,
+        auth_id: &Authid,
+        user_info: &CachedUserInfo,
+    ) -> Option<Self> {
+        let options = pve.cluster_options().await.ok()?;
+        // Without Sys.Audit, PVE omits both options even if they are set.
+        if options.registered_tags.is_none() && options.user_tag_access.is_none() {
+            let privs = pve.get_permissions(Some("/".into()), None).await.ok()?;
+            privs.get("/")?.get("Sys.Audit")?;
+        }
+        let mut policy = Self::from_options(options);
+        if policy.mode == UserAllow::Existing {
+            let guests = pve
+                .cluster_resources(Some(ClusterResourceKind::Vm))
+                .await
+                .ok()?;
+            policy.add_guest_tags(guests, |vmid| {
+                check_guest_permissions(auth_id, user_info, remote, PRIV_RESOURCE_AUDIT, vmid)
+            });
+        }
+        Some(policy)
+    }
+
+    fn from_options(options: ClusterOptions) -> Self {
+        let case_sensitive = options
+            .tag_style
+            .and_then(|s| s.case_sensitive)
+            .unwrap_or(false);
+        let mut registered = options.registered_tags.unwrap_or_default();
+        if !case_sensitive {
+            for tag in &mut registered {
+                tag.make_ascii_lowercase();
+            }
+        }
+        let access = options.user_tag_access;
+        Self {
+            registered: registered.into_iter().collect(),
+            case_sensitive,
+            mode: access
+                .as_ref()
+                .and_then(|a| a.user_allow)
+                .unwrap_or_default(),
+            allowed: access
+                .and_then(|a| a.user_allow_list)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    fn add_guest_tags(&mut self, guests: Vec<ClusterResource>, can_audit: impl Fn(u32) -> bool) {
+        for guest in guests {
+            if !guest.vmid.is_some_and(&can_audit) {
+                continue;
+            }
+            if let Some(tags) = guest.tags {
+                self.allowed
+                    .extend(pdm_api_types::pve::split_pve_tags(&tags));
+            }
+        }
+    }
+
+    fn restricted<'a>(&self, tags: &'a [String]) -> Vec<&'a str> {
+        let mut selected: Vec<_> = tags
+            .iter()
+            .map(String::as_str)
+            .filter(|tag| {
+                let registered = if self.case_sensitive {
+                    self.registered.contains(*tag)
+                } else {
+                    self.registered.contains(&tag.to_ascii_lowercase())
+                };
+                registered
+                    || match self.mode {
+                        UserAllow::Free => false,
+                        // PVE checks the allow list before normalizing the requested tags.
+                        UserAllow::List | UserAllow::Existing => !self.allowed.contains(*tag),
+                        UserAllow::None | UserAllow::UnknownEnumValue(_) => true,
+                    }
+            })
+            .collect();
+        // PVE checks changed tag counts before it normalizes case and removes duplicates.
+        selected.sort_unstable();
+        selected
+    }
+}
+
+async fn check_tag_update<F>(
+    remote: &str,
+    policy: Option<TagAccess>,
+    tags: Option<&[String]>,
+    revert: Option<&[String]>,
+    digest: &mut Option<String>,
+    read_config: impl Fn(bool) -> F,
+) -> Result<(), Error>
+where
+    F: Future<Output = Result<(Option<String>, String), Error>> + Send,
+{
+    let Some(policy) = policy else {
+        http_bail!(
+            FORBIDDEN,
+            "changing guest tags requires System.Modify on /resource/{remote} when the cluster's tag access rules cannot be read"
+        );
+    };
+    if policy.mode == UserAllow::Free && policy.registered.is_empty() {
+        return Ok(());
+    }
+
+    let (active, active_digest) = read_config(true).await?;
+    let (pending, pending_digest) = read_config(false).await?;
+    if active_digest != pending_digest || digest.as_ref().is_some_and(|d| d != &active_digest) {
+        http_bail!(CONFLICT, "guest configuration changed while editing tags");
+    }
+    let active = pdm_api_types::pve::split_pve_tags(active.as_deref().unwrap_or_default());
+    let pending = pdm_api_types::pve::split_pve_tags(pending.as_deref().unwrap_or_default());
+    let requested = if revert.is_some_and(|props| props.iter().any(|p| p == "tags")) {
+        &active[..]
+    } else {
+        tags.unwrap_or_default()
+    };
+    let requested = policy.restricted(requested);
+    if requested != policy.restricted(&active) || requested != policy.restricted(&pending) {
+        http_bail!(
+            FORBIDDEN,
+            "changing tags restricted by the cluster requires System.Modify on /resource/{remote}"
+        );
+    }
+    // Do not let the update remove a tag added after the check, even without a caller's digest.
+    *digest = Some(active_digest);
+    Ok(())
 }
 
 /// Refuse an update of a QEMU VM that changes, deletes, or reverts its startup order unless the
@@ -1070,10 +1210,111 @@ mod tests {
         use super::check_tag_change_privs;
 
         // a caller with privileges on a guest only has none on the remote itself
-        assert!(check_tag_change_privs(false, "remote", 0).is_ok());
+        assert!(!check_tag_change_privs(false, "remote", 0).unwrap());
         assert!(check_tag_change_privs(true, "remote", 0).is_err());
         assert!(check_tag_change_privs(true, "remote", PRIV_RESOURCE_AUDIT).is_err());
-        assert!(check_tag_change_privs(true, "remote", PRIV_RESOURCE_MODIFY).is_ok());
+        assert!(check_tag_change_privs(true, "remote", PRIV_RESOURCE_MODIFY).unwrap());
+        let both = PRIV_RESOURCE_MODIFY | pdm_api_types::PRIV_SYS_MODIFY;
+        assert!(!check_tag_change_privs(true, "remote", both).unwrap());
+    }
+
+    #[tokio::test]
+    async fn restricted_tag_changes_need_sys_modify() {
+        use super::{TagAccess, check_tag_update};
+
+        // A missing tag list deletes all tags unless the request reverts them.
+        for (mode, active, pending, tags, revert, sensitive, allowed) in [
+            ("free", "", "", Some("Prod"), false, false, false),
+            ("free", "prod", "prod", None, false, false, false),
+            (
+                "free",
+                "prod;dev",
+                "prod;dev",
+                Some("test;prod"),
+                false,
+                false,
+                true,
+            ),
+            ("free", "", "", Some("Prod"), false, true, true),
+            ("free", "prod", "", None, true, false, false),
+            ("free", "dev", "test", None, true, false, true),
+            ("list", "", "", Some("dev"), false, false, true),
+            ("list", "", "", Some("Dev"), false, false, false),
+            ("list", "", "", Some("prod"), false, false, false),
+            ("list", "test", "test", None, false, false, false),
+            ("existing", "dev", "dev", Some("test"), false, false, true),
+            ("existing", "", "", Some("hidden"), false, false, false),
+            ("none", "", "", Some("dev"), false, false, false),
+            (
+                "none",
+                "dev;dev",
+                "dev;dev",
+                Some("dev"),
+                false,
+                false,
+                false,
+            ),
+            (
+                "none",
+                "dev;prod",
+                "prod;dev",
+                Some("dev;prod"),
+                false,
+                false,
+                true,
+            ),
+        ] {
+            let mut policy = TagAccess::from_options(
+                serde_json::from_value(json!({
+                    "allowed-tags": ["hidden"],
+                    "registered-tags": ["prod"],
+                    "tag-style": { "case-sensitive": sensitive },
+                    "user-tag-access": { "user-allow": mode, "user-allow-list": ["prod", "dev"] },
+                }))
+                .unwrap(),
+            );
+            if mode == "existing" {
+                let guests = serde_json::from_value(json!([
+                    {"type": "qemu", "id": "qemu/100", "vmid": 100, "tags": "test"},
+                    {"type": "lxc", "id": "lxc/101", "vmid": 101, "tags": "hidden"},
+                ]))
+                .unwrap();
+                policy.add_guest_tags(guests, |vmid| vmid == 100);
+            }
+            let tags = tags.map(pdm_api_types::pve::split_pve_tags);
+            let revert = revert.then(|| vec!["tags".to_string()]);
+            let mut digest = None;
+            let result = check_tag_update(
+                "remote",
+                Some(policy),
+                tags.as_deref(),
+                revert.as_deref(),
+                &mut digest,
+                |current| async move {
+                    Ok((
+                        Some(if current { active } else { pending }.to_string()),
+                        "digest".into(),
+                    ))
+                },
+            )
+            .await;
+            assert_eq!(
+                result.is_ok(),
+                allowed,
+                "{mode}: {active:?}/{pending:?} -> {tags:?}"
+            );
+            assert_eq!(digest.as_deref(), allowed.then_some("digest"));
+        }
+
+        let err = check_tag_update("remote", None, None, None, &mut None, |_| async {
+            unreachable!()
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("System.Modify on /resource/remote")
+        );
     }
 
     #[test]

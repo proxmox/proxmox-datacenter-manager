@@ -1,4 +1,5 @@
 use anyhow::{Context, Error, bail};
+use futures::TryFutureExt;
 use serde_json::Value;
 
 use proxmox_access_control::CachedUserInfo;
@@ -25,10 +26,10 @@ use crate::api::resources::refresh_cached_resources;
 use crate::remote_tasks::task_cache::MigrationTarget;
 
 use super::{
-    LXC_UPDATE_DELETABLE, LXC_UPDATE_PROPERTIES, check_guest_delete_perms,
+    LXC_UPDATE_DELETABLE, LXC_UPDATE_PROPERTIES, TagAccess, check_guest_delete_perms,
     check_guest_list_permissions, check_guest_permissions, check_tag_change_privs,
-    connect_to_remote, connect_to_remote_by_id, new_migration_upid, new_remote_upid,
-    query_all_nodes, validate_guest_config_update,
+    check_tag_update, connect_to_remote, connect_to_remote_by_id, new_migration_upid,
+    new_remote_upid, query_all_nodes, validate_guest_config_update,
 };
 
 use super::find_node_for_vm;
@@ -208,7 +209,7 @@ pub async fn lxc_get_config(
     },
     access: {
         permission: &Permission::Privilege(&["resource", "{remote}", "guest", "{vmid}"], PRIV_RESOURCE_MODIFY, false),
-        description: "Changing the tags also requires Resource.Modify on /resource/{remote}.",
+        description: "Changing tags also requires Resource.Modify on /resource/{remote}. Changing a registered tag or a tag the cluster's tag access setting does not allow for users requires System.Modify on the remote.",
     },
 )]
 /// Change allowed CPU, memory, hostname, general options, tags, or notes of a remote LXC
@@ -218,7 +219,7 @@ pub async fn lxc_update_config(
     remote: String,
     node: Option<String>,
     vmid: u32,
-    update: UpdateLxcConfig,
+    mut update: UpdateLxcConfig,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
     let value = serde_json::to_value(&update)?;
@@ -229,8 +230,9 @@ pub async fn lxc_update_config(
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
-    let remote_privs = CachedUserInfo::new()?.lookup_privs(&auth_id, &["resource", &remote]);
-    check_tag_change_privs(changes.tags, &remote, remote_privs)?;
+    let user_info = CachedUserInfo::new()?;
+    let remote_privs = user_info.lookup_privs(&auth_id, &["resource", &remote]);
+    let check_tags = check_tag_change_privs(changes.tags, &remote, remote_privs)?;
 
     let (remotes, _) = pdm_config::remotes::config()?;
     let remote = get_remote(&remotes, &remote)?;
@@ -238,6 +240,21 @@ pub async fn lxc_update_config(
 
     let node = find_node_for_vm(node, vmid, pve.as_ref()).await?;
 
+    if check_tags {
+        check_tag_update(
+            &remote.id,
+            TagAccess::read(pve.as_ref(), &remote.id, &auth_id, &user_info).await,
+            update.tags.as_deref(),
+            update.revert.as_deref(),
+            &mut update.digest,
+            |current| {
+                pve.lxc_get_config(&node, vmid, Some(current), None)
+                    .map_ok(|c| (c.tags, c.digest))
+                    .err_into()
+            },
+        )
+        .await?;
+    }
     pve.lxc_update_config(&node, vmid, update).await?;
 
     refresh_cached_resources(remote);

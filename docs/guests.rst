@@ -271,7 +271,10 @@ only need it on the guest. Proxmox VE has its own rules for which tags a user ma
 set, such as registered tags, but checks them against the API token of the
 remote, which usually may set any tag. So Proxmox Datacenter Manager leaves tag
 changes to users who may change the whole remote. For other users, the tags are
-shown read-only, and the tooltip of the pencil icon tells why.
+shown read-only, and the tooltip of the pencil icon tells why. Adding or removing
+a registered tag or a tag the cluster's tag access setting does not allow for
+users requires ``System.Modify`` on the remote. The same privilege is needed if
+Proxmox Datacenter Manager cannot read the cluster's tag access rules.
 
 The "Notes" tab shows the notes of the guest, rendered as Markdown. Click
 "Edit" to change them.
