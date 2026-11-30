@@ -44,7 +44,7 @@ impl Exports {
 
     async fn collect_at(&self, mut status: RemoteStatus, epoch: i64) -> (ClusterMetrics, i64) {
         let start = tokio::time::Instant::now();
-        let (writes, received, _) = collect_pve_metrics("pve", &mut status, self, || {
+        let (writes, received, _) = collect_pve_metrics("pve", &mut status, self, epoch, || {
             epoch + start.elapsed().as_secs() as i64
         })
         .await
@@ -126,20 +126,35 @@ impl Scrape {
 }
 
 async fn scrape(status: RemoteStatus, exports: impl IntoIterator<Item = Export>) -> Scrape {
-    scrape_with_store(status, exports, store_result).await
+    scrape_at(status, exports, 10_000).await
+}
+
+async fn scrape_at(
+    status: RemoteStatus,
+    exports: impl IntoIterator<Item = Export>,
+    now: i64,
+) -> Scrape {
+    scrape_with_store(status, exports, now, store_result).await
 }
 
 async fn scrape_with_store(
     status: RemoteStatus,
     exports: impl IntoIterator<Item = Export>,
+    now: i64,
     store: impl FnOnce(&str, &ClusterMetrics, i64) -> RrdStoreResult,
 ) -> Scrape {
     let client = Arc::new(Exports::new(exports));
     let app = client.make_pdm_application().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
-    let fetch =
-        RemoteMetricCollectionTask::fetch_single_remote(app, pve_remote("pve"), status, tx, permit);
+    let fetch = RemoteMetricCollectionTask::fetch_single_remote(
+        app,
+        pve_remote("pve"),
+        status,
+        tx,
+        permit,
+        || now,
+    );
     let record = async {
         let Some(RrdStoreRequest::Pve {
             metrics,
@@ -193,6 +208,68 @@ async fn returning_node_resumes_from_its_last_cursor() {
     )
     .await;
     assert_eq!(recovered.timestamps("node/b"), [910, 1000, 1110]);
+    assert_eq!(recovered.status.node_most_recent_datapoint["b"], 1110);
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_recovers_a_peer_behind_the_cluster_start() {
+    let mut status = cursors(&[("a", 1170), ("b", 800)]);
+    // With views every ten seconds, b's clock stays ninety seconds behind the newest a sample.
+    for (now, exports) in [
+        (1180, vec![cluster(1170, &[("node/a", 1180)])]),
+        (1190, vec![cluster(1180, &[("node/a", 1190)])]),
+        (
+            1200,
+            vec![
+                cluster(890, &[("node/a", 1200), ("node/b", 1110)]),
+                backfill("b", 800, &[("node/b", 810)]),
+            ],
+        ),
+        (1210, vec![cluster(1200, &[("node/a", 1210)])]),
+    ] {
+        status = scrape_at(status, exports, now).await.status;
+    }
+    assert_eq!(status.node_most_recent_datapoint["a"], 1210);
+    assert_eq!(status.node_most_recent_datapoint["b"], 1110);
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_cadence_already_covers_discovery_skew() {
+    let mut status = cursors(&[("a", 600)]);
+    status.last_collection = Some(600);
+    for (now, export) in [
+        (1200, cluster(600, &[("node/a", 1200)])),
+        (1800, cluster(1200, &[("node/a", 1800)])),
+    ] {
+        status = scrape_at(status, [export], now).await.status;
+        assert_eq!(status.node_most_recent_datapoint["a"], now);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_uses_pdm_elapsed_time_regardless_of_remote_offset() {
+    for offset in [-400, 50] {
+        for (elapsed, widen) in [(10, true), (NODE_DISCOVERY_SKEW, false)] {
+            let last = 1800 - elapsed;
+            let leader = last + offset;
+            let mut status = cursors(&[("a", leader)]);
+            status.last_collection = Some(last);
+            let start = if widen {
+                leader - NODE_DISCOVERY_SKEW
+            } else {
+                leader
+            };
+            scrape_at(status, [cluster(start, &[])], 1800).await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_export_keeps_the_leader_for_discovery() {
+    let status = cursors(&[("a", 1180), ("b", 900)]);
+    let empty = scrape_at(status, [cluster(1180, &[])], 1190).await;
+    let recovered = scrape_at(empty.status, [cluster(880, &[("node/b", 1110)])], 1200).await;
+    assert_eq!(recovered.status.node_most_recent_datapoint["a"], 1180);
     assert_eq!(recovered.status.node_most_recent_datapoint["b"], 1110);
 }
 
@@ -395,6 +472,7 @@ async fn failed_path_skips_newer_samples_without_blocking_healthy_series() {
     let tick = scrape_with_store(
         cursors(&[("a", 1000), ("b", 1000)]),
         [cluster(1000, points)],
+        10_000,
         |remote, metrics, at| {
             store_pve_datapoints(remote, metrics, at, |path, _, ts, _| {
                 attempted.push((path.to_owned(), ts));
@@ -429,18 +507,20 @@ async fn permanent_guest_write_failure_releases_the_global_cursor() {
             Ok(())
         })
     };
-    let mut status =
-        scrape_with_store(cursors(&[("a", 1000)]), [cluster(1000, points)], fail_guest)
-            .await
-            .status;
+    let status = scrape_with_store(
+        cursors(&[("a", 1000)]),
+        [cluster(1000, points)],
+        10_000,
+        fail_guest,
+    )
+    .await
+    .status;
     assert_eq!(status.node_most_recent_datapoint["a"], 1020);
     assert_eq!(status.most_recent_datapoint, 1000);
-    status
-        .write_retries
-        .get_mut("pve/pve/qemu/42/cpu")
-        .unwrap()
-        .since -= MAX_NODE_BACKFILL_AGE;
-    let tick = scrape_with_store(status, [cluster(1000, points)], fail_guest).await;
+    let deadline = 10_000 + MAX_NODE_BACKFILL_AGE;
+    let held = scrape_with_store(status, [cluster(1000, points)], deadline - 1, fail_guest).await;
+    assert_eq!(held.status.most_recent_datapoint, 1000);
+    let tick = scrape_with_store(held.status, [cluster(1000, points)], deadline, fail_guest).await;
     assert_eq!(tick.status.most_recent_datapoint, 1020);
     assert!(
         tick.status.write_retries["pve/pve/qemu/42/cpu"]
@@ -450,6 +530,7 @@ async fn permanent_guest_write_failure_releases_the_global_cursor() {
     scrape_with_store(
         tick.status,
         [cluster(1020, &[("qemu/42", 1030)])],
+        deadline + 10,
         fail_guest,
     )
     .await;

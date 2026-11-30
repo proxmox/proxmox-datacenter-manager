@@ -40,10 +40,12 @@ use super::{
 /// targeted `node-list` backfill. Covers normal 10 s `pvestatd` tick stagger and minor cross-node
 /// clock skew up to [`FUTURE_DATAPOINT_TOLERANCE`].
 const NODE_CLUSTER_OVERLAP_WINDOW: i64 = 60;
-/// Maximum lookback window (seconds) for targeted node backfill. `pvestatd` retains ~30 minutes of
-/// history (181 x 10 s generations), so bounding lookback to 35 minutes recovers the full retained
-/// ring buffer even after a much longer outage.
-const MAX_NODE_BACKFILL_AGE: i64 = 35 * 60;
+/// Allow five minutes of cross-node skew when looking for recovered nodes. A targeted export can
+/// then reach their retained history (~30 minutes, or 181 `pvestatd` generations).
+const NODE_DISCOVERY_SKEW: i64 = 5 * 60;
+const MAX_NODE_BACKFILL_AGE: i64 = 30 * 60 + NODE_DISCOVERY_SKEW;
+/// Align discovery to ten-minute windows so frequent views need not widen every request.
+const NODE_DISCOVERY_INTERVAL: i64 = 10 * 60;
 /// Age gap (seconds) behind the cluster leader after which an unseen node cursor is pruned from
 /// persisted state (for example after a node is permanently removed from a cluster).
 const STALE_NODE_PRUNE_AGE: i64 = 24 * 60 * 60;
@@ -314,6 +316,7 @@ impl RemoteMetricCollectionTask {
                 status,
                 self.metric_data_tx.clone(),
                 permit,
+                proxmox_time::epoch_i64,
             ));
         }
 
@@ -373,8 +376,9 @@ impl RemoteMetricCollectionTask {
         mut status: RemoteStatus,
         sender: Sender<RrdStoreRequest>,
         _permit: OwnedSemaphorePermit,
+        epoch_now: impl Fn() -> i64,
     ) -> (String, RemoteStatus) {
-        let now = proxmox_time::epoch_i64();
+        let now = epoch_now();
 
         let res: Result<RrdStoreResult, Error> = async {
             match remote.ty {
@@ -384,7 +388,8 @@ impl RemoteMetricCollectionTask {
                         &remote.id,
                         &mut status,
                         client.as_ref(),
-                        proxmox_time::epoch_i64,
+                        now,
+                        &epoch_now,
                     )
                     .await?;
 
@@ -449,7 +454,7 @@ impl RemoteMetricCollectionTask {
                 status.error = Some(err);
             }
         }
-        status.last_attempt = Some(proxmox_time::epoch_i64());
+        status.last_attempt = Some(epoch_now());
 
         (remote.id, status)
     }
@@ -459,6 +464,7 @@ async fn collect_pve_metrics(
     remote: &str,
     status: &mut RemoteStatus,
     client: &PveClient,
+    collection_at: i64,
     epoch_now: impl Fn() -> i64,
 ) -> Result<(ClusterMetrics, i64, Duration), Error> {
     let export = async |nodes, start_time| {
@@ -478,7 +484,7 @@ async fn collect_pve_metrics(
         Ok::<_, Error>((metrics, received_at))
     };
 
-    let cluster_start = plan_pve_cluster_start_time(status);
+    let cluster_start = plan_pve_cluster_start_time(status, collection_at);
     let cluster_start = write_retry_start(status, cluster_start);
     let start = tokio::time::Instant::now();
     let (mut metrics, mut received_at) = export(None, cluster_start).await?;
@@ -555,14 +561,22 @@ async fn collect_pve_metrics(
 
 /// Choose the `start-time` for the cluster-wide PVE export.
 ///
-/// Uses the earliest cursor among nodes within [`NODE_CLUSTER_OVERLAP_WINDOW`] of the cluster
-/// leader so tick stagger and minor clock skew stay on a single request, while lagging or offline
-/// nodes do not force healthy peers to re-export deep history. Falls back to
-/// `status.most_recent_datapoint` on fresh or legacy state without per-node cursors.
-fn plan_pve_cluster_start_time(status: &RemoteStatus) -> i64 {
+/// Normally starts at the earliest cursor within [`NODE_CLUSTER_OVERLAP_WINDOW`] of the leader so
+/// tick stagger and minor clock skew stay on a single request, while lagging or offline nodes do
+/// not force healthy peers to re-export deep history. Falls back to `status.most_recent_datapoint`
+/// on fresh or legacy state without per-node cursors. When PDM collects more frequently than the
+/// discovery skew, widen the first request in each new window to find returning slow-clock peers.
+fn plan_pve_cluster_start_time(status: &RemoteStatus, now: i64) -> i64 {
     let Some(&max_ts) = status.node_most_recent_datapoint.values().max() else {
         return status.most_recent_datapoint;
     };
+
+    if status.last_collection.is_some_and(|last| {
+        now.saturating_sub(last) < NODE_DISCOVERY_SKEW
+            && last / NODE_DISCOVERY_INTERVAL != now / NODE_DISCOVERY_INTERVAL
+    }) {
+        return max_ts.saturating_sub(NODE_DISCOVERY_SKEW).max(0);
+    }
 
     status
         .node_most_recent_datapoint
