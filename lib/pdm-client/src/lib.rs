@@ -26,6 +26,7 @@ use pve_api_types::StartQemuMigrationType;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use pbs_api_types::percent_encoding::percent_encode_component;
 use proxmox_client::{ApiPathBuilder, Error, HttpApiClient};
 use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 
@@ -1439,7 +1440,7 @@ impl<T: HttpApiClient> PdmClient<T> {
 
     /// Fetch the status payload of a PDM-local worker task.
     pub async fn local_task_status(&self, upid: &str) -> Result<Value, Error> {
-        let path = format!("/api2/extjs/nodes/localhost/tasks/{upid}/status");
+        let path = local_task_url(upid, "/status");
         Ok(self.0.get(&path).await?.expect_json()?.data)
     }
 
@@ -2656,7 +2657,15 @@ impl<T: HttpApiClient> PdmClient<T> {
 /// Build the endpoint path for a single remote task action (`""`, `"/log"`, `"/status"`, ...).
 fn remote_task_url(remote_type: RemoteType, upid: &RemoteUpid, suffix: &str) -> String {
     let remote = upid.remote();
+    let upid = percent_encode_component(&upid.to_string());
     format!("/api2/extjs/{remote_type}/remotes/{remote}/tasks/{upid}{suffix}")
+}
+
+/// Build the endpoint path for a local task action, like [`remote_task_url`]. The worker ID in a
+/// UPID can hold characters a path cannot, like the backslash of an escaped character.
+fn local_task_url(upid: &str, suffix: &str) -> String {
+    let upid = percent_encode_component(upid);
+    format!("/api2/extjs/nodes/localhost/tasks/{upid}{suffix}")
 }
 
 /// Build the query for the remote task list and statistics.
@@ -3043,21 +3052,35 @@ mod tests {
         let pve: RemoteUpid = "pve:site-a!UPID:n1:00001234:00005678:67B4A9D1:qmstart:100:root@pam:"
             .parse()
             .unwrap();
+        let upid = "pve%3Asite%2Da%21UPID%3An1%3A00001234%3A00005678%3A67B4A9D1%3Aqmstart%3A100%3Aroot%40pam%3A";
         assert_eq!(
             super::remote_task_url(RemoteType::Pve, &pve, ""),
-            "/api2/extjs/pve/remotes/site-a/tasks/pve:site-a!UPID:n1:00001234:00005678:67B4A9D1:qmstart:100:root@pam:",
+            format!("/api2/extjs/pve/remotes/site-a/tasks/{upid}"),
         );
         assert_eq!(
             super::remote_task_url(RemoteType::Pve, &pve, "/status?wait=1"),
-            "/api2/extjs/pve/remotes/site-a/tasks/pve:site-a!UPID:n1:00001234:00005678:67B4A9D1:qmstart:100:root@pam:/status?wait=1",
+            format!("/api2/extjs/pve/remotes/site-a/tasks/{upid}/status?wait=1"),
         );
         let pbs: RemoteUpid =
             "pbs:backup-1!UPID:pbs1:00001234:00005678:00000001:67B4A9D1:garbage_collection:store:root@pam:"
                 .parse()
                 .unwrap();
+        let path = super::remote_task_url(RemoteType::Pbs, &pbs, "/log");
+        assert!(path.starts_with(
+            "/api2/extjs/pbs/remotes/backup-1/tasks/pbs%3Abackup%2D1%21UPID%3Apbs1%3A"
+        ));
+        assert!(path.ends_with("%3Aroot%40pam%3A/log"), "{path}");
+    }
+
+    #[test]
+    fn local_task_url() {
+        // the worker ID of a backup copy setup, which escapes its dashes and colon
+        let upid = r"UPID:pdm:00001234:00005678:00000001:67B4A9D1:backup-copy-create:pbs\x2db\x3apdm767ee81c4f:root@pam:";
+        let path = super::local_task_url(upid, "/status");
+        assert!(path.parse::<http::Uri>().is_ok(), "{path}");
         assert_eq!(
-            super::remote_task_url(RemoteType::Pbs, &pbs, "/log"),
-            "/api2/extjs/pbs/remotes/backup-1/tasks/pbs:backup-1!UPID:pbs1:00001234:00005678:00000001:67B4A9D1:garbage_collection:store:root@pam:/log",
+            path,
+            "/api2/extjs/nodes/localhost/tasks/UPID%3Apdm%3A00001234%3A00005678%3A00000001%3A67B4A9D1%3Abackup%2Dcopy%2Dcreate%3Apbs%5Cx2db%5Cx3apdm767ee81c4f%3Aroot%40pam%3A/status",
         );
     }
 
