@@ -1,3 +1,37 @@
+proxmox-datacenter-manager-ui (1.1.10) trixie; urgency=medium
+
+  * top bar: show a notice with a reload button when a new version of the web
+    interface is installed while the page is open, so users can reload
+    without interrupting ongoing work.
+
+  * view editor: edit the options of a widget in a dialog, so the dashboard
+    keeps its preview width and the ranking choices show their full labels.
+
+  * dashboard:
+    - show the healthy state in the node attention panel only when the view
+      contains nodes, and an empty-state message otherwise.
+    - show memory, storage and CPU as unavailable in views without node or
+      storage capacity instead of 0% gauges. For CPU, show the cores
+      allocated to running guests when any are running.
+
+  * console:
+    - show that a container is stopped instead of a dead terminal, and open a
+      new terminal when it starts again.
+    - reconnect the inline console of a VM on its new node after a live
+      migration, instead of navigating the open session, which made browsers
+      ask whether to leave the page.
+
+  * task viewer: show the final log lines and the error once a task finishes,
+    without reloading the log, even when scrolled up.
+
+  * guests: open the configuration edit dialogs faster, and hide the disk
+    action menu where disks cannot be managed.
+
+  * graphs: keep the dates below the time axis from overlapping in narrower
+    panels.
+
+ -- Proxmox Support Team <support@proxmox.com>  Tue, 01 Dec 2026 00:48:33 +0100
+
 proxmox-datacenter-manager-ui (1.1.9) trixie; urgency=medium
 
   * Proxmox Backup Server remotes: the content tab of a datastore shows its
