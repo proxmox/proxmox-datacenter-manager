@@ -1,10 +1,11 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::Error;
+use futures::{StreamExt, stream};
 use tokio::{
     sync::{
         OwnedSemaphorePermit, Semaphore,
@@ -24,6 +25,7 @@ use pve_api_types::ClusterMetrics;
 use crate::connection::PveClient;
 use crate::context::PdmApplication;
 use crate::metric_collection::rrd_task::CollectionStats;
+use crate::parallel_fetcher::DEFAULT_MAX_CONNECTIONS_PER_REMOTE;
 use crate::{remote_error, task_utils};
 
 use super::{
@@ -56,7 +58,7 @@ pub const MAX_CONCURRENT_CONNECTIONS: usize = 20;
 
 /// Minimum time between two collections from a remote.
 pub const MIN_COLLECTION_INTERVAL: u64 = 10;
-/// Minimum time between a failed collection attempt and a retry for a view.
+/// Delay before retrying a failed collection for a view or an incomplete PVE node backfill.
 const FAILED_COLLECTION_RETRY_INTERVAL: u64 = 120;
 
 /// Control messages for the metric collection task.
@@ -380,7 +382,7 @@ impl RemoteMetricCollectionTask {
                     let client = app.client_factory().make_pve_client(&remote)?;
                     let (metrics, store_request_at, duration) = collect_pve_metrics(
                         &remote.id,
-                        &status,
+                        &mut status,
                         client.as_ref(),
                         proxmox_time::epoch_i64,
                     )
@@ -455,18 +457,14 @@ impl RemoteMetricCollectionTask {
 
 async fn collect_pve_metrics(
     remote: &str,
-    status: &RemoteStatus,
+    status: &mut RemoteStatus,
     client: &PveClient,
     epoch_now: impl Fn() -> i64,
 ) -> Result<(ClusterMetrics, i64, Duration), Error> {
-    let mut duration = Duration::ZERO;
-    let mut export = async |nodes, start_time| {
-        let start = tokio::time::Instant::now();
-        let response = client
+    let export = async |nodes, start_time| {
+        let mut metrics = client
             .cluster_metrics_export(Some(true), Some(false), nodes, Some(start_time))
-            .await;
-        duration += start.elapsed();
-        let mut metrics = response?;
+            .await?;
         let received_at = epoch_now();
         let cutoff = received_at + FUTURE_DATAPOINT_TOLERANCE;
         let count = metrics.data.len();
@@ -482,49 +480,75 @@ async fn collect_pve_metrics(
 
     let cluster_start = plan_pve_cluster_start_time(status);
     let cluster_start = write_retry_start(status, cluster_start);
+    let start = tokio::time::Instant::now();
     let (mut metrics, mut received_at) = export(None, cluster_start).await?;
-    let Some((nodes, backfill_start)) = plan_pve_backfill(status, cluster_start, &metrics.data)
-    else {
-        return Ok((metrics, received_at, duration));
-    };
-
-    let node_list = nodes.join(",");
-    let mut unresolved: BTreeSet<_> = nodes.into_iter().collect();
-    match export(Some(node_list), backfill_start).await {
-        Ok((backfill, backfill_at)) => {
-            received_at = received_at.max(backfill_at);
-            for dp in backfill
-                .data
-                .iter()
-                .filter(|dp| dp.timestamp > 0 && pve_data_source_type(dp.ty).is_some())
-            {
-                if let Some(node) = pve_node_name(&dp.id) {
-                    unresolved.remove(node);
+    let now = tokio::time::Instant::now();
+    let mut duration = now - start;
+    status.backfill_retry_after.retain(|_, retry| *retry > now);
+    let (mut due, mut unresolved): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        plan_pve_backfill(status, cluster_start, &metrics.data)
+            .into_iter()
+            .partition(|(node, _)| !status.backfill_retry_after.contains_key(node));
+    if let Some(&backfill_start) = due.values().min() {
+        let node_list = due.keys().map(String::as_str).collect::<Vec<_>>().join(",");
+        let count = metrics.data.len();
+        let mut merge = |(backfill, at): (ClusterMetrics, i64), due: &mut BTreeMap<String, i64>| {
+            received_at = received_at.max(at);
+            for dp in &backfill.data {
+                if dp.timestamp > 0 && pve_data_source_type(dp.ty).is_some() {
+                    if let Some(node) = pve_node_name(&dp.id) {
+                        due.remove(node);
+                    }
                 }
             }
-            if !backfill.data.is_empty() {
-                // A migrated guest shares one RRD across nodes. Write its older samples first
-                // within this merged batch, regardless of which export supplied them.
-                metrics.data.extend(backfill.data);
-                metrics.data.sort_by(|a, b| {
-                    a.timestamp
-                        .cmp(&b.timestamp)
-                        .then_with(|| a.id.cmp(&b.id))
-                        .then_with(|| a.metric.cmp(&b.metric))
-                });
-                metrics.data.dedup_by(|a, b| {
-                    a.timestamp == b.timestamp && a.id == b.id && a.metric == b.metric
-                });
+            metrics.data.extend(backfill.data);
+        };
+        let start = tokio::time::Instant::now();
+        match export(Some(node_list), backfill_start).await {
+            Ok(reply) => merge(reply, &mut due),
+            Err(err) => {
+                log::warn!("could not backfill lagging node metrics from '{remote}': {err}");
+                // PVE rejects the entire list if a node left since the cluster export.
+                if due.len() > 1 {
+                    let mut replies = stream::iter(due.clone())
+                        .map(|(node, start)| export(Some(node), start))
+                        .buffer_unordered(DEFAULT_MAX_CONNECTIONS_PER_REMOTE);
+                    while let Some(reply) = replies.next().await {
+                        match reply {
+                            Ok(reply) => merge(reply, &mut due),
+                            Err(err) => log::warn!("node backfill failed for '{remote}': {err}"),
+                        }
+                    }
+                }
             }
         }
-        Err(err) => log::warn!("could not backfill lagging node metrics from '{remote}': {err}"),
+        duration += start.elapsed();
+        if metrics.data.len() > count {
+            // A migrated guest shares one RRD across nodes. Write its older samples first within
+            // this merged batch, regardless of which export supplied them.
+            metrics.data.sort_by(|a, b| {
+                a.timestamp
+                    .cmp(&b.timestamp)
+                    .then_with(|| a.id.cmp(&b.id))
+                    .then_with(|| a.metric.cmp(&b.metric))
+            });
+            metrics.data.dedup_by(|a, b| {
+                a.timestamp == b.timestamp && a.id == b.id && a.metric == b.metric
+            });
+        }
+        let retry =
+            tokio::time::Instant::now() + Duration::from_secs(FAILED_COLLECTION_RETRY_INTERVAL);
+        status
+            .backfill_retry_after
+            .extend(due.keys().map(|node| (node.clone(), retry)));
+        unresolved.append(&mut due);
     }
 
     if !unresolved.is_empty() {
         // Only node and storage series identify their node, so only those can be held for retry.
         metrics
             .data
-            .retain(|dp| pve_node_name(&dp.id).is_none_or(|node| !unresolved.contains(node)));
+            .retain(|dp| pve_node_name(&dp.id).is_none_or(|node| !unresolved.contains_key(node)));
     }
     Ok((metrics, received_at, duration))
 }
@@ -560,9 +584,9 @@ fn plan_pve_backfill(
     status: &RemoteStatus,
     cluster_start_time: i64,
     metrics: &[pve_api_types::ClusterMetricsData],
-) -> Option<(Vec<String>, i64)> {
+) -> BTreeMap<String, i64> {
     if cluster_start_time <= 0 || status.node_most_recent_datapoint.is_empty() {
-        return None;
+        return BTreeMap::new();
     }
 
     let mut responded_nodes = BTreeSet::new();
@@ -584,23 +608,17 @@ fn plan_pve_backfill(
     }
 
     let min_backfill_bound = max_ts.saturating_sub(MAX_NODE_BACKFILL_AGE);
-    let mut nodes_to_backfill = Vec::new();
-    let mut backfill_start = i64::MAX;
+    let mut nodes_to_backfill = BTreeMap::new();
 
     for node in responded_nodes {
         let prev_cursor = status.node_most_recent_datapoint.get(node).copied();
         let target_start = prev_cursor.unwrap_or(0).max(min_backfill_bound);
         if target_start < cluster_start_time {
-            nodes_to_backfill.push(node.to_owned());
-            backfill_start = backfill_start.min(target_start);
+            nodes_to_backfill.insert(node.to_owned(), target_start);
         }
     }
 
-    if nodes_to_backfill.is_empty() {
-        None
-    } else {
-        Some((nodes_to_backfill, backfill_start))
-    }
+    nodes_to_backfill
 }
 
 fn write_retry_start(status: &RemoteStatus, start: i64) -> i64 {

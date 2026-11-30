@@ -45,6 +45,9 @@ pub struct RemoteStatus {
     /// End of the last metric collection attempt, successful or not - timestamp based on PDM's
     /// time. Not persisted, as it only rate-limits collections for views.
     pub last_attempt: Option<i64>,
+    #[serde(skip)]
+    /// Per-node deadlines let a returning peer backfill while another node waits for a retry.
+    pub backfill_retry_after: BTreeMap<String, tokio::time::Instant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Any error that occurred during the last metric collection attempt.
     pub error: Option<String>,

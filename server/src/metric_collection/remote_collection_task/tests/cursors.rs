@@ -42,9 +42,9 @@ impl Exports {
         Self(Mutex::new(exports.into_iter().collect()))
     }
 
-    async fn collect_at(&self, status: &RemoteStatus, epoch: i64) -> (ClusterMetrics, i64) {
+    async fn collect_at(&self, mut status: RemoteStatus, epoch: i64) -> (ClusterMetrics, i64) {
         let start = tokio::time::Instant::now();
-        let (writes, received, _) = collect_pve_metrics("pve", status, self, || {
+        let (writes, received, _) = collect_pve_metrics("pve", &mut status, self, || {
             epoch + start.elapsed().as_secs() as i64
         })
         .await
@@ -231,6 +231,84 @@ async fn failed_backfill_withholds_node_and_storage_writes() {
     assert!(tick.timestamps("storage/b/local").is_empty());
     assert_eq!(tick.status.node_most_recent_datapoint["b"], 900);
     assert_eq!(tick.timestamps("qemu/42"), [1010]);
+    assert!(tick.status.backfill_retry_after.contains_key("b"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn removed_node_does_not_cost_another_node_its_backfill() {
+    let unknown = || {
+        proxmox_client::Error::Api(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Requested node-list contains unknown nodes - b".into(),
+        )
+    };
+    let tick = scrape(
+        cursors(&[("a", 1000), ("b", 800), ("c", 900)]),
+        [
+            cluster(1000, &[("node/b", 1010), ("node/c", 1010)]),
+            Export {
+                points: Err(unknown()),
+                ..backfill("b,c", 800, &[])
+            },
+            Export {
+                points: Err(unknown()),
+                ..backfill("b", 800, &[])
+            },
+            backfill("c", 900, &[("node/c", 910)]),
+        ],
+    )
+    .await;
+    assert!(tick.status.backfill_retry_after.contains_key("b"));
+    assert!(!tick.status.backfill_retry_after.contains_key("c"));
+    assert!(tick.timestamps("node/b").is_empty());
+    assert_eq!(tick.timestamps("node/c"), [910, 1010]);
+    assert_eq!(tick.status.node_most_recent_datapoint["c"], 1010);
+}
+
+#[tokio::test(start_paused = true)]
+async fn backfill_retry_does_not_delay_a_returning_peer() {
+    let tick = scrape(
+        cursors(&[("a", 1000), ("b", 800), ("c", 900)]),
+        [
+            cluster(1000, &[("node/b", 1010)]),
+            failed_backfill("b", 800),
+        ],
+    )
+    .await;
+    let retry_at =
+        tokio::time::Instant::now() + Duration::from_secs(FAILED_COLLECTION_RETRY_INTERVAL);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let tick = scrape(
+        tick.status,
+        [
+            cluster(
+                1000,
+                &[("node/a", 1020), ("node/b", 1020), ("node/c", 1020)],
+            ),
+            backfill("c", 900, &[("node/c", 910)]),
+        ],
+    )
+    .await;
+    assert_eq!(tick.timestamps("node/a"), [1020]);
+    assert!(tick.timestamps("node/b").is_empty());
+    assert_eq!(tick.timestamps("node/c"), [910, 1020]);
+
+    // The cluster export takes three seconds, so its reply arrives one second before expiry.
+    tokio::time::sleep_until(retry_at - Duration::from_secs(4)).await;
+    let waiting = scrape(tick.status, [cluster(1020, &[("storage/b/local", 1030)])]).await;
+    assert!(waiting.timestamps("storage/b/local").is_empty());
+    assert_eq!(waiting.status.node_most_recent_datapoint["b"], 800);
+    tokio::time::sleep_until(retry_at).await;
+    let recovered = scrape(
+        waiting.status,
+        [
+            cluster(1020, &[("node/b", 1040)]),
+            backfill("b", 800, &[("node/b", 810)]),
+        ],
+    )
+    .await;
+    assert_eq!(recovered.timestamps("node/b"), [810, 1040]);
+    assert!(recovered.status.backfill_retry_after.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -253,8 +331,18 @@ async fn partial_backfill_leaves_only_the_missing_node_for_retry() {
     assert!(partial.timestamps("node/c").is_empty());
     assert!(partial.timestamps("storage/c/local").is_empty());
 
+    let retry_at =
+        tokio::time::Instant::now() + Duration::from_secs(FAILED_COLLECTION_RETRY_INTERVAL);
+    tokio::time::advance(Duration::from_secs(MIN_COLLECTION_INTERVAL)).await;
+    let waiting = scrape(partial.status, [cluster(1000, current)]).await;
+    assert!(waiting.timestamps("node/c").is_empty());
+    assert!(waiting.timestamps("storage/c/local").is_empty());
+    assert_eq!(waiting.status.node_most_recent_datapoint["c"], 910);
+    assert_eq!(waiting.response_ms, 3000.0);
+
+    tokio::time::sleep_until(retry_at).await;
     let retry = scrape(
-        partial.status,
+        waiting.status,
         [
             cluster(1000, &[("node/c", 1020), ("storage/c/local", 1020)]),
             backfill("c", 910, &[("node/c", 1010), ("storage/c/local", 1010)]),
@@ -430,7 +518,7 @@ async fn each_export_filters_against_its_own_receipt_time() {
         cluster(990, &[("node/b", 1065), ("node/c", 1000)]),
         backfill("c", 910, &[("node/c", 1065), ("node/c", 1071)]),
     ]);
-    let (writes, received) = client.collect_at(&status, 997).await;
+    let (writes, received) = client.collect_at(status, 997).await;
     assert_eq!(received, 1010);
     let points: Vec<_> = writes
         .data
@@ -444,7 +532,7 @@ async fn each_export_filters_against_its_own_receipt_time() {
 async fn failed_backfill_keeps_the_cluster_receipt_time() {
     let status = cursors(&[("a", 990), ("b", 900)]);
     let client = Exports::new([cluster(990, &[("node/b", 1000)]), failed_backfill("b", 900)]);
-    let (_, received) = client.collect_at(&status, 997).await;
+    let (_, received) = client.collect_at(status, 997).await;
     assert_eq!(received, 1000);
 }
 
