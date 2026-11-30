@@ -2319,7 +2319,17 @@ impl<T: HttpApiClient> PdmClient<T> {
         &self,
         view: Option<&str>,
     ) -> Result<pdm_api_types::remote_updates::UpdateSummary, Error> {
+        self.remote_update_summary_with_kernel(view, false).await
+    }
+
+    /// Get the update summary, optionally including the kernel comparison for audited nodes.
+    pub async fn remote_update_summary_with_kernel(
+        &self,
+        view: Option<&str>,
+        include_kernel: bool,
+    ) -> Result<pdm_api_types::remote_updates::UpdateSummary, Error> {
         let path = ApiPathBuilder::new("/api2/extjs/remotes/updates/summary")
+            .maybe_arg("include-kernel", &include_kernel.then_some(true))
             .maybe_arg("view", &view)
             .build();
         Ok(self.0.get(&path).await?.expect_json()?.data)
