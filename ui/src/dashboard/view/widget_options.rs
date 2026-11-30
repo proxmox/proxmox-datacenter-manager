@@ -3,7 +3,7 @@ use yew::virtual_dom::{VComp, VNode};
 
 use pwt::prelude::*;
 use pwt::widget::form::{Checkbox, Combobox, DisplayField, Field};
-use pwt::widget::{ActionIcon, InputPanel, Panel, Tooltip};
+use pwt::widget::{Dialog, InputPanel};
 use pwt_macros::builder;
 
 use pdm_api_types::remotes::RemoteType;
@@ -101,6 +101,7 @@ impl Component for WidgetOptionsComp {
         });
 
         let mut panel = InputPanel::new()
+            .field_width("min(28em, 70vw)")
             .padding(4)
             .with_field(
                 tr!("Type"),
@@ -261,20 +262,8 @@ impl Component for WidgetOptionsComp {
             | WidgetType::UnknownWidget { .. } => {}
         }
 
-        Panel::new()
-            .border(true)
-            .title(tr!("Widget Options"))
-            .with_tool(
-                Tooltip::new(ActionIcon::new("fa fa-times").on_activate({
-                    let on_close = props.on_close.clone();
-                    move |_| {
-                        if let Some(on_close) = &on_close {
-                            on_close.emit(());
-                        }
-                    }
-                }))
-                .tip(tr!("Close")),
-            )
+        Dialog::new(tr!("Widget Options"))
+            .on_close(props.on_close.clone())
             .with_child(panel)
             .into()
     }

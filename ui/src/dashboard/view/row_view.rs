@@ -343,10 +343,7 @@ impl Component for RowViewComp {
                 self.current_layout = new_layout;
             }
             Msg::EditWidget(key) => {
-                self.edited_widget = match self.edited_widget {
-                    Some(current) if current == key => None,
-                    _ => Some(key),
-                };
+                self.edited_widget = Some(key);
             }
             Msg::CloseWidgetOptions => {
                 self.edited_widget = None;
@@ -670,37 +667,16 @@ impl Component for RowViewComp {
             })
             .map(|(key, widget)| {
                 let key = *key;
-                Container::new()
-                    .key(format!("options-{}-{}", key.row, key.item))
-                    .margin_end(4)
-                    .margin_bottom(4)
-                    .style("flex", "0 0 auto")
-                    .style("width", "400px")
-                    .style("max-width", "40%")
-                    // keep the options visible while scrolling through long layouts
-                    .style("position", "sticky")
-                    .style("top", "0")
-                    .with_child(
-                        WidgetOptions::new(widget.clone())
-                            .on_change(
-                                ctx.link()
-                                    .callback(move |widget| Msg::UpdateWidget(key, widget)),
-                            )
-                            .on_close(ctx.link().callback(|_| Msg::CloseWidgetOptions)),
+                WidgetOptions::new(widget.clone())
+                    .on_change(
+                        ctx.link()
+                            .callback(move |widget| Msg::UpdateWidget(key, widget)),
                     )
+                    .on_close(ctx.link().callback(|_| Msg::CloseWidgetOptions))
             });
 
-        view.add_child(
-            Row::new()
-                .class(css::AlignItems::Start)
-                .class("pwt-content-spacer-colors")
-                .with_child(
-                    row.key("rows")
-                        .class(css::Flex::Fill)
-                        .style("min-width", "0"),
-                )
-                .with_optional_child(widget_options),
-        );
+        view.add_child(row.key("rows").class("pwt-content-spacer-colors"));
+        view.add_optional_child(widget_options);
         view.into_html_with_ref(self.node_ref.clone())
     }
 }
