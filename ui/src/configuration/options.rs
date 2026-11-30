@@ -97,7 +97,7 @@ thread_local! {
                     "remote-task-max-days",
                     &REMOTE_TASK_MAX_DAYS_SCHEMA,
                 )
-                .with_large_custom_child(hint(tr!(
+                .with_custom_child(hint(tr!(
                     "The current day counts as one day, days start at 00:00 UTC. Lowering the \
                     value permanently removes older tasks within an hour."
                 )))
@@ -117,7 +117,7 @@ thread_local! {
                     "task-log-max-days",
                     &TASK_LOG_MAX_DAYS_SCHEMA,
                 )
-                .with_large_custom_child(hint(tr!(
+                .with_custom_child(hint(tr!(
                     "Whole archive files are removed, so task logs may be kept longer. Lowering \
                     the value permanently removes older archives at midnight."
                 )))
