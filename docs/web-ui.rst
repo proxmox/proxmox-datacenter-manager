@@ -256,7 +256,9 @@ in that scope (disabled on offline nodes; see :ref:`guests`).
 
 For nodes, the detail tabs cover metrics (**Overview**), editable **Notes**, **Tasks**, **Updates**,
 **Update History**, and a **Shell** tab. The **Shell** tab opens the node's shell and requires
-``Sys.Console`` on ``/resource/{remote}/node/{node}`` and Proxmox VE 9.1 or newer on the node.
+``Sys.Console`` on ``/resource/{remote}/node/{node}`` and Proxmox VE 9.1 or newer on the node. With
+the same requirements, **Open Shell** on the node rows of the tree opens the shell in its own
+browser window, which stays open when navigating away.
 Editing node notes requires ``Resource.Modify`` on ``/resource/{remote}/node/{node}`` and is also
 available via ``proxmox-datacenter-manager-client pve node config`` and ``pve node set``. The
 **Tasks** tab lists the tasks that ran on the node. The header of a node panel offers buttons to
