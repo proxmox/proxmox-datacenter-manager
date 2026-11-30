@@ -26,13 +26,14 @@ use pwt::{AsyncPool, css};
 
 use pbs_api_types::percent_encoding::percent_encode_component;
 use pbs_api_types::{
-    BackupGroup, BackupNamespace, BackupType, NamespaceListItem, SnapshotListItem, VerifyState,
+    BackupGroup, BackupNamespace, BackupType, NamespaceListItem, SnapshotListItem,
+    SnapshotVerifyState, VerifyState,
 };
 
 use proxmox_yew_comp::http_stream::Stream;
 
 use crate::locale_compare;
-use crate::renderer::render_tree_column;
+use crate::renderer::{lines, render_tree_column};
 
 #[derive(Clone, PartialEq, Properties)]
 pub struct SnapshotList {
@@ -53,12 +54,34 @@ impl From<SnapshotList> for VNode {
     }
 }
 
-#[derive(PartialEq, Clone, Default)]
+#[derive(PartialEq, Clone, Default, Debug)]
 struct SnapshotVerifyCount {
     ok: u32,
     failed: u32,
     none: u32,
     outdated: u32,
+}
+
+impl SnapshotVerifyCount {
+    fn add(&mut self, verification: Option<&SnapshotVerifyState>, now: i64) {
+        match verification {
+            Some(state) => {
+                // like Proxmox Backup Server, count every state but ok as failed
+                match state.state {
+                    VerifyState::Ok => self.ok += 1,
+                    _ => self.failed += 1,
+                }
+                if verification_outdated(state.upid.starttime, now) {
+                    self.outdated += 1;
+                }
+            }
+            None => self.none += 1,
+        }
+    }
+
+    fn total(&self) -> u32 {
+        self.ok + self.failed + self.none
+    }
 }
 
 /// How far the snapshots of a namespace are loaded. A namespace loads them the first time it is
@@ -82,6 +105,8 @@ struct NamespaceEntry {
     /// unless the remote does not let us see that one.
     name: String,
     state: LoadState,
+    /// The verification of the snapshots directly in the namespace.
+    verify: SnapshotVerifyCount,
 }
 
 #[derive(PartialEq, Clone)]
@@ -175,10 +200,7 @@ impl SnapshotListComp {
             DataTableColumn::new(tr!("Count"))
                 .justify("right")
                 .render(|item: &SnapshotTreeEntry| match item {
-                    SnapshotTreeEntry::Group(entry) => {
-                        let counts = &entry.verify;
-                        (counts.ok + counts.failed + counts.none).into()
-                    }
+                    SnapshotTreeEntry::Group(entry) => entry.verify.total().into(),
                     _ => "".into(),
                 })
                 .into(),
@@ -213,6 +235,7 @@ impl SnapshotListComp {
                 ns: root.clone(),
                 name: String::new(),
                 state: LoadState::NotLoaded,
+                verify: Default::default(),
             }));
             node.set_leaf_node(false);
             node.set_expanded(self.expanded.contains(&namespace_key(&root)));
@@ -331,6 +354,7 @@ impl SnapshotListComp {
                 ns: ns.clone(),
                 name,
                 state: LoadState::NotLoaded,
+                verify: Default::default(),
             }));
             node.set_leaf_node(false);
             node.set_expanded(self.expanded.contains(&namespace_key(&ns)));
@@ -355,7 +379,7 @@ impl SnapshotListComp {
                 let Some(mut ns_node) = store.lookup_node_mut(&ns_key) else {
                     continue;
                 };
-                changed_nodes.insert(ns_key);
+                changed_nodes.insert(ns_key.clone());
                 let mut group = ns_node.append(SnapshotTreeEntry::Group(GroupEntry {
                     ns: ns.clone(),
                     group: item.backup.group.clone(),
@@ -363,25 +387,16 @@ impl SnapshotListComp {
                 }));
                 group.set_expanded(self.expanded.contains(&group_key));
             }
+            if let Some(mut ns_node) = store.lookup_node_mut(&ns_key) {
+                if let SnapshotTreeEntry::Namespace(entry) = ns_node.record_mut() {
+                    entry.verify.add(item.verification.as_ref(), now);
+                }
+            }
             let Some(mut group) = store.lookup_node_mut(&group_key) else {
                 continue;
             };
             if let SnapshotTreeEntry::Group(entry) = group.record_mut() {
-                let verify_state = &mut entry.verify;
-                match item.verification.as_ref() {
-                    Some(state) => {
-                        // like Proxmox Backup Server, count every state but ok as failed
-                        match state.state {
-                            VerifyState::Ok => verify_state.ok += 1,
-                            _ => verify_state.failed += 1,
-                        }
-
-                        if verification_outdated(state.upid.starttime, now) {
-                            verify_state.outdated += 1;
-                        }
-                    }
-                    None => verify_state.none += 1,
-                }
+                entry.verify.add(item.verification.as_ref(), now);
             }
             group.append(SnapshotTreeEntry::Snapshot(ns, item));
             changed_nodes.insert(group_key);
@@ -431,6 +446,10 @@ impl SnapshotListComp {
             }
         };
         if let SnapshotTreeEntry::Namespace(entry) = node.record_mut() {
+            if matches!(state, LoadState::Failed { .. }) {
+                // the groups it counted are gone
+                entry.verify = SnapshotVerifyCount::default();
+            }
             entry.state = state;
         }
     }
@@ -659,8 +678,9 @@ fn verification_outdated(starttime: i64, now: i64) -> bool {
 }
 
 /// Renders the verification state summed up over several snapshots, with the texts and icons of
-/// Proxmox Backup Server.
-fn render_verify_counts(counts: &SnapshotVerifyCount) -> Html {
+/// Proxmox Backup Server. The tooltip of a namespace says that it counts only the snapshots
+/// directly in it, as the namespaces below have their own rows.
+fn render_verify_counts(counts: &SnapshotVerifyCount, namespace: bool) -> Html {
     let SnapshotVerifyCount {
         ok,
         failed,
@@ -701,16 +721,24 @@ fn render_verify_counts(counts: &SnapshotVerifyCount) -> Html {
         )
     };
     let icon = icon.fixed_width().padding_end(2);
-    Tooltip::new(html! {<>{icon}<span>{text}</span></>})
-        .tip(tip)
-        .into()
+    let content = Tooltip::new(html! {<>{icon}<span>{text}</span></>});
+    match namespace {
+        true => content
+            .rich_tip(lines([tr!("Snapshots directly in this namespace:"), tip]))
+            .into(),
+        false => content.tip(tip).into(),
+    }
 }
 
 fn render_verification(entry: &SnapshotTreeEntry) -> Html {
     let now = (Date::now() / 1000.0) as i64;
     match entry {
+        // without snapshots of its own, there is nothing to sum up, not "All OK"
+        SnapshotTreeEntry::Namespace(entry) if entry.verify.total() > 0 => {
+            render_verify_counts(&entry.verify, true)
+        }
         SnapshotTreeEntry::Namespace(_) => "".into(),
-        SnapshotTreeEntry::Group(entry) => render_verify_counts(&entry.verify),
+        SnapshotTreeEntry::Group(entry) => render_verify_counts(&entry.verify, false),
         SnapshotTreeEntry::Snapshot(_, entry) => match &entry.verification {
             Some(state) => {
                 let outdated = verification_outdated(state.upid.starttime, now);
@@ -751,14 +779,45 @@ fn render_verification(entry: &SnapshotTreeEntry) -> Html {
 
 #[cfg(test)]
 mod tests {
-    use super::verification_outdated;
+    use pbs_api_types::SnapshotVerifyState;
+
+    use super::{SnapshotVerifyCount, verification_outdated};
+
+    const DAY: i64 = 24 * 60 * 60;
 
     #[test]
     fn verification_is_outdated_after_30_days() {
-        const DAY: i64 = 24 * 60 * 60;
         let now = 1_800_000_000;
         assert!(!verification_outdated(now - 30 * DAY, now));
         assert!(verification_outdated(now - 30 * DAY - 1, now));
         assert!(verification_outdated(now - 31 * DAY, now));
+    }
+
+    #[test]
+    fn verify_counts_take_unknown_states_as_failed() {
+        let now = 1_800_000_000;
+        let state = |state: &str, starttime: i64| -> SnapshotVerifyState {
+            serde_json::from_value(serde_json::json!({
+                "upid": format!(
+                    "UPID:pbs:00000001:00000001:00000001:{starttime:08X}:verify:store:root@pam:"
+                ),
+                "state": state,
+            }))
+            .unwrap()
+        };
+        let mut counts = SnapshotVerifyCount::default();
+        counts.add(Some(&state("ok", now)), now);
+        counts.add(Some(&state("ok", now - 31 * DAY)), now);
+        counts.add(Some(&state("failed", now)), now);
+        counts.add(Some(&state("unknown-to-us", now)), now);
+        counts.add(None, now);
+        let expected = SnapshotVerifyCount {
+            ok: 2,
+            failed: 2,
+            none: 1,
+            outdated: 1,
+        };
+        assert_eq!(counts, expected);
+        assert_eq!(counts.total(), 5);
     }
 }
