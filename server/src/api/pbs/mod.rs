@@ -18,6 +18,7 @@ use pdm_api_types::{
     PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, PRIV_SYS_POWER_MANAGEMENT, RemoteUpid,
 };
 
+use crate::acl::ResourceAudit;
 use crate::api::remotes::RemoteIterator;
 use crate::connection::{self, probe_tls_connection};
 use crate::pbs_client::{self, PbsClient, get_remote};
@@ -139,10 +140,16 @@ fn list_remotes(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<RemoteListEntry>,
     },
 )]
 /// List the PBS remote's datastores.
-async fn list_datastores(remote: String) -> Result<Vec<pbs_api_types::DataStoreConfig>, Error> {
-    Ok(pbs_client::connect_to_remote_by_id(&remote)?
+async fn list_datastores(
+    remote: String,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<Vec<pbs_api_types::DataStoreConfig>, Error> {
+    let audit = ResourceAudit::new(rpcenv)?;
+    let mut stores = pbs_client::connect_to_remote_by_id(&remote)?
         .list_datastores()
-        .await?)
+        .await?;
+    stores.retain(|s| audit.allows(&["resource", &remote, "datastore", &s.name]));
+    Ok(stores)
 }
 
 #[api(
@@ -166,12 +173,19 @@ async fn list_datastores(remote: String) -> Result<Vec<pbs_api_types::DataStoreC
     },
 )]
 /// List the resources of a PBS remote, from the resource cache if it is recent enough.
-async fn list_resources(remote: String, max_age: u64) -> Result<Vec<Resource>, Error> {
+async fn list_resources(
+    remote: String,
+    max_age: u64,
+    rpcenv: &mut dyn RpcEnvironment,
+) -> Result<Vec<Resource>, Error> {
+    let audit = ResourceAudit::new(rpcenv)?;
     let (remotes, _) = pdm_config::remotes::config()?;
     let remote = get_remote(&remotes, &remote)?;
-    crate::api::resources::get_resources_for_remote(remote, max_age)
+    let mut resources = crate::api::resources::get_resources_for_remote(remote, max_age)
         .await
-        .map_err(|err| http_err!(BAD_GATEWAY, "{err}"))
+        .map_err(|err| http_err!(BAD_GATEWAY, "{err}"))?;
+    resources.retain(|r| audit.resource(&remote.id, r));
+    Ok(resources)
 }
 
 #[api(
