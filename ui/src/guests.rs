@@ -1067,6 +1067,7 @@ fn flat_columns(
             .into(),
         DataTableColumn::new(tr!("CPU Usage"))
             .width("110px")
+            .justify("right")
             .sorter(|a: &GuestEntry, b: &GuestEntry| a.cpu().total_cmp(&b.cpu()))
             .render(|entry: &GuestEntry| cpu_html(entry))
             .into(),
@@ -1168,6 +1169,7 @@ fn tree_columns(
             .into(),
         DataTableColumn::new(tr!("CPU Usage"))
             .width("110px")
+            .justify("right")
             .sorter(|a: &GuestTreeNode, b: &GuestTreeNode| match (a, b) {
                 (GuestTreeNode::Guest(a), GuestTreeNode::Guest(b)) => a.cpu().total_cmp(&b.cpu()),
                 _ => std::cmp::Ordering::Equal,
