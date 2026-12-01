@@ -164,6 +164,26 @@ impl Remote {
     }
 }
 
+#[api(properties: { remote: { flatten: true, type: Remote } })]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+/// A remote in the list of remotes, with what was last learned about it.
+pub struct ListedRemote {
+    #[serde(flatten)]
+    pub remote: Remote,
+    /// Whether the remote is a cluster. Unknown until one of its endpoints answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<bool>,
+}
+
+impl std::ops::Deref for ListedRemote {
+    type Target = Remote;
+
+    fn deref(&self) -> &Self::Target {
+        &self.remote
+    }
+}
+
 #[api]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]

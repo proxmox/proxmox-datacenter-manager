@@ -23,8 +23,8 @@ use proxmox_time::{epoch_i64, epoch_to_rfc2822};
 use pbs_api_types::{Tokenname, Userid};
 use pdm_api_types::folders::FOLDER_PATH_SCHEMA;
 use pdm_api_types::remotes::{
-    CREATE_TOKEN_SCHEMA, DeletableRemoteProperty, REMOTE_ID_SCHEMA, Remote, RemoteType,
-    RemoteUpdater, TlsProbeOutcome,
+    CREATE_TOKEN_SCHEMA, DeletableRemoteProperty, ListedRemote, REMOTE_ID_SCHEMA, Remote,
+    RemoteType, RemoteUpdater, TlsProbeOutcome,
 };
 use pdm_api_types::rrddata::RemoteDatapoint;
 use pdm_api_types::{
@@ -33,6 +33,7 @@ use pdm_api_types::{
 use pve_api_types::ClusterOptionsTokenPolicy;
 
 use crate::metric_collection::trigger_remote_metric_collection;
+use crate::remote_cache::RemoteMappingCache;
 use crate::{connection, pbs_client, remote_error};
 
 use super::pve;
@@ -310,7 +311,7 @@ impl IntoIterator for RemoteIterator {
         description: "The list of configured remotes.",
         type: Array,
         items: {
-            type: Remote,
+            type: ListedRemote,
         },
     },
 )]
@@ -319,15 +320,22 @@ pub fn list_remotes(
     folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
-) -> Result<Vec<Remote>, Error> {
+) -> Result<Vec<ListedRemote>, Error> {
     let scope = ReadScope::resolve(rpcenv, &app, None, folder.as_deref())?;
     let (remotes, digest) = scope.access().remote_config()?;
     rpcenv["digest"] = digest.to_hex().into();
 
+    let cache = RemoteMappingCache::get();
     Ok(remotes
         .into_iter()
         .filter(|(name, _)| scope.lists_remote(name))
-        .map(|(_, remote)| visible_config(remote, scope.access()))
+        .map(|(_, remote)| ListedRemote {
+            cluster: match remote.ty {
+                RemoteType::Pve => cache.is_cluster(&remote.id),
+                RemoteType::Pbs => Some(false),
+            },
+            remote: visible_config(remote, scope.access()),
+        })
         .collect())
 }
 
