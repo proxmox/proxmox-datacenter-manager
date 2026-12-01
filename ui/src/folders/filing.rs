@@ -40,6 +40,18 @@ fn is_candidate(remote: &RemoteListCacheEntry, acl: &AclContext, folder: &str) -
         && acl.check_privs(&["resource", &remote.id], PRIV_RESOURCE_MODIFY)
 }
 
+/// Whether `catalog` lists at least one remote to offer for `folder`.
+pub(crate) fn has_filing_candidates(
+    catalog: &FolderCatalog,
+    acl: &AclContext,
+    folder: &str,
+) -> bool {
+    catalog
+        .remotes()
+        .iter()
+        .any(|r| is_candidate(r, acl, folder))
+}
+
 /// The remotes to offer for `folder`.
 fn candidates(
     remotes: &[RemoteListCacheEntry],

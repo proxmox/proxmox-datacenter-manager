@@ -40,7 +40,9 @@ use proxmox_yew_comp::{
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
-use crate::folders::{FolderCatalog, MoveTarget, add_existing_dialog, may_file, move_dialog};
+use crate::folders::{
+    FolderCatalog, MoveTarget, add_existing_dialog, has_filing_candidates, may_file, move_dialog,
+};
 use crate::renderer::{empty_state, remote_icon, remote_type_short_name};
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
@@ -499,7 +501,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             .with_optional_child(status_error)
             .with_child(
                 if self.loaded && self.store.read().is_empty() && self.folder.is_some() {
-                    empty_state("server", tr!("No remotes in this folder"), None)
+                    self.empty_folder(ctx)
                 } else if self.loaded && self.store.read().is_empty() {
                     let hint = crate::renderer::no_remotes_hint(
                         &self.acl_context,
@@ -588,6 +590,51 @@ impl PbsRemoteConfigPanel {
             self.remote_list_columns =
                 remote_list_columns(ctx, &self.catalog, self.folder.as_deref(), configuration);
         }
+    }
+
+    /// The empty list of a folder, with the actions of its Add menu for who may use them.
+    fn empty_folder(&self, ctx: &LoadableComponentContext<Self>) -> Html {
+        let link = ctx.link();
+        let acl = &self.acl_context;
+        let may_file = may_file(acl);
+        let may_add = acl.check_privs(&["resource"], PRIV_RESOURCE_MODIFY);
+        let new_remote = |ty: RemoteType| {
+            Button::new(new_remote_label(ty))
+                .on_activate(link.change_view_callback(move |_| Some(ViewState::Add(ty))))
+        };
+        let no_candidates = self.catalog.is_ready()
+            && self
+                .folder
+                .as_deref()
+                .is_some_and(|folder| !has_filing_candidates(&self.catalog, acl, folder));
+        let actions = may_file.then(|| {
+            let mut existing = Button::new(tr!("Add Existing Remotes"))
+                .disabled(no_candidates)
+                .on_activate(link.change_view_callback(|_| Some(ViewState::AddExisting)));
+            if !no_candidates {
+                existing.add_class(pwt::css::ColorScheme::Primary);
+            }
+            Row::new()
+                .gap(2)
+                .with_child(
+                    Tooltip::new(existing)
+                        .tip(no_candidates.then(|| tr!("No existing remotes available to move"))),
+                )
+                .with_optional_child(may_add.then(|| new_remote(RemoteType::Pve)))
+                .with_optional_child(may_add.then(|| new_remote(RemoteType::Pbs)))
+        });
+        Column::new()
+            .class(pwt::css::FlexFit)
+            .class(pwt::css::AlignItems::Center)
+            .class(pwt::css::JustifyContent::Center)
+            .gap(2)
+            .with_child(Container::new().with_child(empty_state(
+                "server",
+                tr!("No remotes in this folder"),
+                None,
+            )))
+            .with_optional_child(actions)
+            .into()
     }
 
     fn create_add_dialog(
