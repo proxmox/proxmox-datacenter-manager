@@ -836,9 +836,12 @@ fn failed_remotes_banner(failed: &[String]) -> Html {
         .padding(2)
         .gap(2)
         .class(AlignItems::Center)
+        // on a ground of its own, so that it does not read as a part of the toolbar above it
+        .class(ColorScheme::WarningContainer)
+        .class("pwt-default-colors")
         // status live region for the unreachable-remotes warning
         .attribute("role", "status")
-        .with_child(Fa::new("exclamation-triangle").class(ColorScheme::Warning))
+        .with_child(Fa::new("exclamation-triangle"))
         .with_child(tr!("Could not query some remotes: {0}", failed.join(", ")))
         .into()
 }
