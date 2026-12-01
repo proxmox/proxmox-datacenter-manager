@@ -1,3 +1,58 @@
+proxmox-datacenter-manager-ui (1.2.0) trixie; urgency=medium
+
+  * folders: streamline filing existing remotes, moving remotes between
+    folders, and building folder hierarchies directly from folder and remote
+    pages:
+    - add "Add > Existing Remotes" on a folder's Remotes tab to file one or
+      more remotes in a single all-or-nothing call, with a filterable picker
+      and a permission review grouped by each source folder. The review
+      reloads automatically if permissions or remote placements change
+      concurrently.
+    - preset the current folder when adding a new remote from a folder page,
+      and offer the add actions directly in the empty-folder view.
+    - add a dedicated "Move" action in remote lists, in enabled remote page
+      titles (next to the folder link or "No folder"), and next to "Edit" on
+      disabled remote pages; remove the Folder field from "Edit: Remote".
+    - split "Remove" on folder pages into "Remove from Folder" (unfiling with
+      permission review) and "Remove from Datacenter Manager", and clarify
+      the remote removal confirmation prompt.
+    - add an "Add Subfolder" button to folder page headers where the nesting
+      depth and path length limits allow, report remaining path length budget
+      on long parent paths, and clarify the permissions listed in the folder
+      removal dialog.
+
+  * main menu: style inaccessible parent folders cleanly without section
+    borders and persist expanded/collapsed folder state across reloads.
+
+  * remotes: use consistent icons across the navigation tree, remote lists,
+    trees, and page titles to distinguish Proxmox VE clusters, standalone
+    Proxmox VE nodes, and Proxmox Backup Server remotes, and wrap the header
+    action buttons on narrow remote panels so long remote IDs are not
+    truncated.
+
+  * pbs: datastore: avoid an integer underflow when displaying the estimated
+    full date for datastores whose linear regression points far into the
+    past, and enable sorting on the comment column in the datastore content
+    tree.
+
+  * auto installer: allow the Automated Installations panels to shrink with
+    narrower windows so the right column stays visible and tables scroll
+    horizontally where needed.
+
+  * guests: highlight the notice about unreachable remotes with a warning
+    background so partial guest counts stand out, and right-align the CPU
+    usage column for easier comparison.
+
+  * dashboard: add severity icons and clearer visual hierarchy to rows in
+    the Nodes Needing Attention widget, improve line height for wrapping
+    subscription and gauge texts, and reserve consistent space for gauge
+    values so gauges in neighboring panels stay aligned when a value wraps.
+
+  * pass an options object to wasm-bindgen's init() to avoid browser console
+    deprecation warnings on page load.
+
+ -- Proxmox Support Team <support@proxmox.com>  Tue, 01 Dec 2026 19:05:30 +0100
+
 proxmox-datacenter-manager-ui (1.1.11) trixie; urgency=medium
 
   * folders: add web interface support for remote folders, allowing
