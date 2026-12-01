@@ -151,6 +151,12 @@ being changed through the web interface or API, as one change can overwrite the 
 Folder Pages
 ^^^^^^^^^^^^
 
+.. image:: images/screenshots/folder-page.png
+  :target: _images/folder-page.png
+  :align: center
+  :width: 800px
+  :alt: A folder page showing summary usage, scoped tabs, and guests
+
 In the sidebar, filed remotes are listed below their folders and unfiled remotes at the top level.
 Selecting a folder opens its page, which requires ``Resource.Audit`` on the folder or
 ``Access.Modify`` on ``/access/acl``. Parent folders that you cannot access are shown only to reach

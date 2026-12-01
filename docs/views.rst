@@ -161,6 +161,12 @@ The following widgets are available:
 Map Widget
 ^^^^^^^^^^
 
+.. image:: images/screenshots/map-widget.png
+  :target: _images/map-widget.png
+  :align: center
+  :width: 800px
+  :alt: The map widget showing sites across Europe and North America, day and night shading, and an active migration
+
 The locations shown by the `map` widget come from the remotes and cannot be
 edited in Proxmox Datacenter Manager. Configure them on the remote side:
 

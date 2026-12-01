@@ -283,6 +283,11 @@ for templates. For QEMU virtual machines, its toolbar switches between **noVNC**
   :align: right
   :alt: A Proxmox VE remote with its shell tab open
 
+.. image:: images/screenshots/pbs-remote-overview.png
+  :target: _images/pbs-remote-overview.png
+  :align: right
+  :alt: A Proxmox Backup Server remote with a datastore overview open
+
 Proxmox Backup Server remotes show an overview of the remote and all its datastores on the left,
 with **Open Web UI** and **Open Shell** buttons in the header (**Open Shell** requires
 ``Sys.Console`` on ``/resource/{remote}/node/localhost``). On connection or status errors, a
