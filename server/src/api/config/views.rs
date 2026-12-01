@@ -43,17 +43,13 @@ pub fn get_views(rpcenv: &mut dyn RpcEnvironment) -> Result<Vec<ViewConfig>, Err
         .get_auth_id()
         .context("no authid available")?
         .parse()?;
-    let top_level_allowed = user_info
-        .check_privs(&auth_id, &["view"], PRIV_RESOURCE_AUDIT, false)
-        .is_ok();
 
     let views: Vec<ViewConfig> = config
         .into_iter()
         .filter_map(|(view, value)| {
-            if !top_level_allowed
-                && user_info
-                    .check_privs(&auth_id, &["view", &view], PRIV_RESOURCE_AUDIT, false)
-                    .is_err()
+            if user_info
+                .check_privs(&auth_id, &["view", &view], PRIV_RESOURCE_AUDIT, false)
+                .is_err()
             {
                 return None;
             };
