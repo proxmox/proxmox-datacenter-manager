@@ -277,7 +277,7 @@ impl Component for PdmTopNavBar {
             MenuButton::new(username.clone())
                 .icon_class("fa fa-user")
                 .show_arrow(true)
-                .class(ColorScheme::Tertiary)
+                .class(ColorScheme::Neutral)
                 .menu(menu)
         }));
 
