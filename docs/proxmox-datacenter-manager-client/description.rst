@@ -14,10 +14,11 @@ Commonly used subcommands and behaviors include:
 
 * **Folders**: ``folder list|show|add|update|delete`` manages remote folders, addressed by their
   path such as ``vienna/test``; ``add`` needs the parent folder to exist, and ``update`` changes the
-  comment. ``list`` and ``show`` accept ``--with-digest`` to include the configuration revision.
-  ``remote update <id>`` files a remote with ``--folder <path>`` and unfiles it with ``--delete
-  folder``. ``remote list`` and ``remote status`` accept ``--folder`` to limit the output to a
-  folder and its subfolders.
+  comment or moves remotes into the folder with repeated ``--remotes <id>`` options (all or none).
+  ``list`` and ``show`` accept ``--with-digest`` to include the configuration revision. ``remote
+  update <id>`` files a remote with ``--folder <path>`` and unfiles it with ``--delete folder``.
+  ``remote list`` and ``remote status`` accept ``--folder`` to limit the output to a folder and its
+  subfolders.
 * **Tasks**: ``task list`` queries the remote task cache (default limit 50, pass ``--limit 0`` for
   unlimited results) and supports ``--folder``; filtering with ``--vmid`` requires ``--remote``.
 * **Updates**: ``updates summary [--view <view>]`` shows the cached update summary, and

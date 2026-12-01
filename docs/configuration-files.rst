@@ -31,9 +31,14 @@ ACL path of the folder is ``/folder/<path>``.
 
 Use the ``/config/folders`` API, with the path in the ``folder`` parameter, to
 add, update or delete folders. It requires ``Access.Modify`` on
-``/access/acl``. Before deleting a folder, remove its subfolders, move its
-remotes, including disabled ones, out of it and change the source of any view
-that uses it. Deletion removes the folder's permission entries. Markdown notes,
+``/access/acl``. An update either changes folder properties or passes
+``remotes`` (optionally with ``acl-digest`` and ``remotes-digest``) to move
+existing remotes into the folder in one all-or-nothing call, which additionally
+requires ``Resource.Modify`` on each listed remote. Changing folder properties
+and moving remotes in the same request is rejected. Before deleting a folder,
+remove its subfolders, move its remotes, including disabled ones, out of it and
+change the source of any view that uses it.
+Deletion removes the folder's permission entries. Markdown notes,
 managed through ``/config/folders/notes`` with the same ``folder`` parameter,
 live in a separate file, named ``folder-<path>.md`` with each ``/`` of the path
 replaced by ``+``, for example ``folder-vienna+test.md``, and are removed with

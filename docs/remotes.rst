@@ -56,25 +56,41 @@ Managing Folders
 Create, edit, and remove folders under "Remotes > Folders". The list shows the path of each
 folder, linking to its page, the number of remotes in it and its subfolders, and its comment. When
 adding a folder, enter its **Name** and select the **Parent Folder**, either **Top level** or an
-existing folder. Editing a folder changes its comment. Because the path of a folder is also its
-permission path, folders cannot be moved or renamed, see :ref:`remote_folders_restructure`.
-Managing folders requires ``Access.Modify`` on ``/access/acl``.
+existing folder. You can also create a subfolder directly from its parent folder's page with
+**Add Subfolder** (when below the nesting and path length limits). Editing a folder changes its
+comment. Because the path of a folder is also its permission path, folders cannot be moved or
+renamed, see :ref:`remote_folders_restructure`. Managing folders requires ``Access.Modify`` on
+``/access/acl``.
 
-To file a remote, select a folder in the **Folder** field when editing the remote under "Remotes >
-Configuration", or on the **Settings** page of the "Add Remote" wizard. Select **No folder** to
-unfile the remote. Because this changes which folder permissions apply to the remote, filing,
-moving, or unfiling it requires ``Access.Modify`` on ``/access/acl`` in addition to
-``Resource.Modify`` on the remote. Adding a new remote with a folder, and removing a filed remote,
-even a disabled one, also require ``Access.Modify`` on ``/access/acl``.
+To file existing remotes into a folder, open the folder's **Remotes** tab and select **Add >
+Existing Remotes** (or **Add Existing Remotes** when the folder is empty). Select one or more
+remotes outside the folder to move them all at once, all or none. To add a new remote directly
+into a folder, select **Add > New Proxmox VE Remote** or **Add > New Proxmox Backup Server
+Remote** on the folder's **Remotes** tab, which presets **Folder** to that folder, or select a
+folder on the **Settings** page of the "Add Remote" wizard under "Remotes > Configuration".
+
+To move a single remote to another folder or unfile it (by selecting **No folder**), select the
+remote and click **Move** under "Remotes > Configuration" or on a folder's **Remotes** tab, or
+use the **Move** button on the remote's page (next to the folder name or **No folder** in the
+title, or next to **Edit** on a disabled remote). On a folder's **Remotes** tab, **Remove** opens
+a menu with **Remove from Folder**, which unfiles the remote without deleting it, and **Remove from
+Datacenter Manager**, which removes the remote from Proxmox Datacenter Manager. Because changing a
+remote's folder changes which folder permissions apply to it, filing, moving, or unfiling a remote
+requires ``Access.Modify`` on ``/access/acl`` in addition to ``Resource.Modify`` on the remote.
+Adding a new remote with a folder, and removing a filed remote from Proxmox Datacenter Manager, even
+a disabled one, also require ``Access.Modify`` on ``/access/acl`` in addition to ``Resource.Modify``
+on ``/resource``.
 
 A remote moved to another folder loses the permissions inherited from its old folder and the
 folder's parents and gains those of the new ones. Entries on the remote's own paths, such as
-``/resource/{id}``, stay in place. When you change the **Folder** of a remote, the dialog shows the
-old and new folder, under **Folder Permissions** the permission entries on the folders that the
-remote leaves or enters, and the views that use these folders as their source. Entries on other
-paths, such as a ``NoAccess`` entry on the remote, still override them. If the dialog lists such
-entries or cannot read them, select **Confirm the permission changes** before saving. If the
-permissions change before you save, the dialog lists them again and asks for a new confirmation.
+``/resource/{id}``, stay in place. When you move or unfile one or more remotes, the dialog shows
+the destination and current folders (grouped by current folder when adding multiple existing
+remotes), under **Folder Permissions** the permission entries on the folders that the remotes
+leave or enter, and the views that use these folders as their source. Entries on other paths,
+such as a ``NoAccess`` entry on the remote, still override them. If the dialog lists such entries
+or cannot read them, select **Confirm the permission changes** before saving. If a concurrent
+change to permissions or remote placements invalidates the review, the dialog reloads the updated
+folder permissions; confirm again if entries are listed or cannot be read.
 
 To remove a folder, first remove its subfolders, move all its remotes, including disabled ones, to
 another folder or unfile them, and change any :ref:`view <views>` that uses the folder as its
@@ -91,7 +107,8 @@ To give a folder another name or parent, replace it with a new folder:
 #. Create the new folder and any of its parents that do not exist yet, for example
    ``europe/austria/vienna`` to replace ``vienna``.
 #. Add the permission entries of the old folder on the new folder, see :ref:`acl_delegate_site`.
-#. Move the remotes of the old folder into the new one.
+#. Move the remotes of the old folder into the new one, for example with **Add > Existing
+   Remotes** on the new folder's **Remotes** tab or ``folder update <new> --remotes ...``.
 #. Change the source of every :ref:`view <views>` that uses the old folder.
 #. Copy the notes of the old folder, then remove it.
 
@@ -114,15 +131,15 @@ command line::
     proxmox-datacenter-manager-client folder add vienna/test
     proxmox-datacenter-manager-client folder add vienna/prod
 
-To file many remotes, run ``remote update`` for each of them, for example in a shell loop::
+To file several remotes into a folder in one all-or-nothing call, pass ``--remotes`` to
+``folder update``::
 
-    for remote in cluster-a cluster-b pbs-vienna; do
-        proxmox-datacenter-manager-client remote update "$remote" --folder vienna/prod
-    done
+    proxmox-datacenter-manager-client folder update vienna/prod \
+        --remotes cluster-a --remotes cluster-b --remotes pbs-vienna
 
-Each command files one remote. If one fails, for example because of a misspelled ID, the loop
-continues with the next remote. Fix the cause and run the loop again; it does not change remotes
-that are already in the folder. ``remote update <id> --delete folder`` unfiles a remote.
+The command moves all listed remotes or none, and leaves remotes that are already in the folder
+unchanged. To file or unfile a single remote, use ``remote update <id> --folder <path>`` or
+``remote update <id> --delete folder``.
 
 Alternatively, add a ``folder <path>`` line to the section of each remote in
 ``/etc/proxmox-datacenter-manager/remotes.cfg``. The change takes effect without a restart, but
@@ -138,11 +155,15 @@ In the sidebar, filed remotes are listed below their folders and unfiled remotes
 Selecting a folder opens its page, which requires ``Resource.Audit`` on the folder or
 ``Access.Modify`` on ``/access/acl``. Parent folders that you cannot access are shown only to reach
 the folders below them. If you can open the folder of a remote, the title of the remote's page
-shows the name of the folder as a link to it, with the path of the folder as its tooltip.
+shows the name of the folder as a link to it, with the path of the folder as its tooltip. With
+``Access.Modify`` on ``/access/acl`` and ``Resource.Modify`` on the remote, a **Move** button
+next to the folder name (or next to **No folder** for an unfiled remote, when folders exist)
+moves the remote from its page; disabled remotes show **Move** next to **Edit**.
 
 The header of the page shows the path of the folder and its comment and, with ``Access.Modify`` on
-``/access/acl``, an **Edit** button for the comment. Below the header, sections summarize the
-remotes in the folder and its subfolders, updated every 30 seconds:
+``/access/acl``, an **Add Subfolder** button (when below the nesting and path length limits) and an
+**Edit** button for the comment. Below the header, sections summarize the remotes in the folder and
+its subfolders, updated every 30 seconds:
 
 * **Remotes**: **Reachable** counts the remotes that returned their resources and links to the
   **Remotes** tab. **Virtual Environment Nodes** and **Backup Server Nodes** count the online
@@ -164,9 +185,12 @@ The tabs cover the same remotes:
 
 * **Guests**, **Remotes**, **Tasks**, **Updates**, and **Firewall**: the global guest list, the
   list of remotes under "Remotes > Configuration", and the corresponding tabs under "Remotes",
-  limited to the remotes of the folder. **Guests** and **Firewall** appear only if the folder
-  contains Proxmox VE remotes. Each tab is shown only if you hold the privilege its global
-  counterpart requires, and your permissions on each resource still apply.
+  limited to the remotes of the folder. On the **Remotes** tab of a folder, **Add** leads with
+  **Existing Remotes** (and presets the folder for new remotes, with the same actions shown when
+  the folder is empty), and **Remove** splits into **Remove from Folder** and **Remove from
+  Datacenter Manager**. **Guests** and **Firewall** appear only if the folder contains Proxmox VE
+  remotes. Each tab is shown only if you hold the privilege its global counterpart requires, and
+  your permissions on each resource still apply.
 * **Notes**: Markdown notes for the folder, for example contacts or maintenance windows of a site.
   Editing them requires ``Access.Modify`` on ``/access/acl``.
 * **Permissions**: the permission entries on the folder, its parent folders, ``/resource``, and
@@ -232,7 +256,8 @@ Remote Status
 The list of remotes under "Remotes > Configuration" shows each remote with a link to its page, its
 type, version, number of nodes, and status, and the folder of filed remotes if folders exist. The
 list refreshes every 30 seconds. With ``Resource.Modify`` on ``/resource`` or on a listed remote,
-it also shows the **Auth ID** of each remote and the **Add**, **Edit**, and **Remove** buttons.
+it also shows the **Auth ID** of each remote and the **Add**, **Edit**, **Move** (when folders
+exist), and **Remove** buttons.
 
 * **Status**: Whether Proxmox Datacenter Manager can collect metrics from the remote and reach
   its configured endpoints. This differs from the status on the dashboard, which reflects problems
