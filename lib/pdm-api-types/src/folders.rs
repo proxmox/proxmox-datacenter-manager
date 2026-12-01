@@ -2,13 +2,16 @@ use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 use anyhow::{Error, bail};
-use proxmox_schema::{ApiStringFormat, ApiType, Schema, StringSchema, Updater, api};
+use proxmox_schema::{ApiStringFormat, ApiType, ArraySchema, Schema, StringSchema, Updater, api};
 use proxmox_section_config::{SectionConfig, SectionConfigPlugin, typed::ApiSectionDataEntry};
 use serde::{Deserialize, Serialize};
 
 use crate::{PROXMOX_SAFE_ID_FORMAT, SINGLE_LINE_COMMENT_SCHEMA};
 
 pub const MAX_FOLDER_DEPTH: usize = 3;
+/// Maximum number of remotes moved in a single folder update; each locked remote holds a file
+/// descriptor during the batch update.
+pub const MAX_FOLDER_MOVE_REMOTES: usize = 256;
 
 pub const FOLDER_NAME_SCHEMA: Schema =
     StringSchema::new("Name of a remote folder, the last segment of its path.")
@@ -44,6 +47,13 @@ pub const FOLDER_PATH_SCHEMA: Schema = StringSchema::new(
 .format(&FOLDER_PATH_FORMAT)
 .min_length(1)
 .max_length(120)
+.schema();
+
+pub const FOLDER_REMOTES_SCHEMA: Schema = ArraySchema::new(
+    "Remotes to move into the folder, all or none.",
+    &crate::remotes::REMOTE_ID_SCHEMA,
+)
+.max_length(MAX_FOLDER_MOVE_REMOTES)
 .schema();
 
 /// The parent of the folder at `path`, `None` for a top-level folder.

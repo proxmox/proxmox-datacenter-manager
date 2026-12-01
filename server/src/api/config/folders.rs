@@ -5,10 +5,11 @@ use proxmox_router::{Permission, Router, RpcEnvironment, http_bail};
 use proxmox_schema::api;
 
 use pdm_api_types::folders::{
-    DeletableFolderProperty, FOLDER_PATH_SCHEMA, Folder, FolderEntry, FolderListEntry,
-    FolderUpdater, folder_acl_path, folder_ancestry, folder_is_below, folder_order,
+    DeletableFolderProperty, FOLDER_PATH_SCHEMA, FOLDER_REMOTES_SCHEMA, Folder, FolderEntry,
+    FolderListEntry, FolderUpdater, MAX_FOLDER_MOVE_REMOTES, folder_acl_path, folder_ancestry,
+    folder_is_below, folder_order,
 };
-use pdm_api_types::{ConfigDigest, PRIV_ACCESS_MODIFY};
+use pdm_api_types::{Authid, ConfigDigest, PRIV_ACCESS_MODIFY};
 use pdm_config::folders::{self, FolderConfig, FolderTree};
 
 use crate::acl::{Access, LockedPlacement, auth_id, remove_acl_subtree};
@@ -163,7 +164,19 @@ pub fn add_folder(
                     type: DeletableFolderProperty,
                 },
             },
+            remotes: {
+                schema: FOLDER_REMOTES_SCHEMA,
+                optional: true,
+            },
             digest: {
+                type: ConfigDigest,
+                optional: true,
+            },
+            "acl-digest": {
+                type: ConfigDigest,
+                optional: true,
+            },
+            "remotes-digest": {
                 type: ConfigDigest,
                 optional: true,
             },
@@ -171,23 +184,72 @@ pub fn add_folder(
     },
     access: {
         permission: &ADMIN,
+        description: "Moving a remote into the folder also requires Resource.Modify on the remote.",
     },
 )]
-/// Update the comment of a remote folder.
-pub fn update_folder(
+/// Update the comment of a remote folder, or move remotes into it. Moving is refused if the access
+/// control list changed since `acl-digest`, or if the remote placements changed since
+/// `remotes-digest`, against which the caller reviewed the moves.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_folder(
     #[state] app: PdmApplication,
     folder: String,
     updater: FolderUpdater,
     delete: Option<Vec<DeletableFolderProperty>>,
+    remotes: Option<Vec<String>>,
     digest: Option<ConfigDigest>,
+    acl_digest: Option<ConfigDigest>,
+    remotes_digest: Option<ConfigDigest>,
     rpcenv: &mut dyn RpcEnvironment,
 ) -> Result<(), Error> {
     let FolderUpdater { comment } = updater;
-    let locked = LockedPlacement::new(&app, auth_id(rpcenv)?)?;
+    let ids = remotes.unwrap_or_default();
+    // Enforce here in addition to FOLDER_REMOTES_SCHEMA because form-encoded requests parsed via
+    // proxmox-schema's parse_parameter_strings do not check array max_length.
+    if ids.len() > MAX_FOLDER_MOVE_REMOTES {
+        http_bail!(
+            BAD_REQUEST,
+            "cannot move more than {MAX_FOLDER_MOVE_REMOTES} remotes in one request"
+        );
+    }
+    if !ids.is_empty()
+        && (comment.is_some()
+            || delete.as_ref().is_some_and(|props| !props.is_empty())
+            || digest.is_some())
+    {
+        http_bail!(
+            BAD_REQUEST,
+            "cannot update folder properties and move remotes in the same request"
+        );
+    }
+    let caller = auth_id(rpcenv)?;
+    // Another mutation can hold the lock of a remote while it waits for the remote, and waiting for
+    // the locks must not stall a thread of the async runtime.
+    tokio::task::spawn_blocking(move || {
+        if ids.is_empty() {
+            update_properties(&app, caller, &folder, comment, delete, digest)
+        } else {
+            file_remotes(&app, caller, &folder, &ids, acl_digest, remotes_digest)
+        }
+    })
+    .await?
+}
+
+fn update_properties(
+    app: &PdmApplication,
+    caller: Authid,
+    folder: &str,
+    comment: Option<String>,
+    delete: Option<Vec<DeletableFolderProperty>>,
+    digest: Option<ConfigDigest>,
+) -> Result<(), Error> {
+    // a change of the comment alone does not depend on the remotes, so it does not lock them
+    let locked = LockedPlacement::new(app, caller)?;
     let mut config = editable(&locked, digest.as_ref())?;
-    let Some(FolderEntry::Folder(entry)) = config.get_mut(&folder) else {
+    let Some(FolderEntry::Folder(entry)) = config.get_mut(folder) else {
         http_bail!(NOT_FOUND, "no such folder '{folder}'");
     };
+    let previous = entry.clone();
     for prop in delete.into_iter().flatten() {
         match prop {
             DeletableFolderProperty::Comment => entry.comment = None,
@@ -196,7 +258,35 @@ pub fn update_folder(
     if comment.is_some() {
         entry.comment = comment;
     }
-    folders::save_config(app.product_config(), &FolderTree::try_from(config)?)
+    if *entry != previous {
+        let tree = FolderTree::try_from(config)?;
+        folders::save_config(app.product_config(), &tree)?;
+    }
+    Ok(())
+}
+
+fn file_remotes(
+    app: &PdmApplication,
+    caller: Authid,
+    folder: &str,
+    ids: &[String],
+    acl_digest: Option<ConfigDigest>,
+    remotes_digest: Option<ConfigDigest>,
+) -> Result<(), Error> {
+    let locked = LockedPlacement::changing_remotes(app, caller, ids.iter().map(String::as_str))?;
+    let (current_remotes, current_remotes_digest) = locked.remote_config()?;
+    let mut remotes = current_remotes.clone();
+    let moves = locked.move_remotes(&mut remotes, Some(folder), acl_digest.as_ref())?;
+    if !moves.is_empty() {
+        LockedPlacement::check_reviewed(
+            current_remotes_digest,
+            remotes_digest.as_ref(),
+            "remotes",
+        )?;
+        pdm_config::remotes::save_config(remotes)?;
+        moves.log();
+    }
+    Ok(())
 }
 
 #[api(
