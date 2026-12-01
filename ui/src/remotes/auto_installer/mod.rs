@@ -80,8 +80,8 @@ impl Component for AutoInstallerPanelComponent {
             .class("pwt-content-spacer")
             .class(Fit)
             .class(css::Display::Grid)
-            .style("grid-template-columns", "repeat(2, 1fr)")
-            .style("grid-template-rows", "repeat(2, 1fr)")
+            .style("grid-template-columns", "repeat(2, minmax(0, 1fr))")
+            .style("grid-template-rows", "repeat(2, minmax(0, 1fr))")
             .with_child(
                 Panel::new()
                     .style("grid-row", "span 2 / span 2")
