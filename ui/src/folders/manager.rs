@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use pdm_api_types::folders::{
-    DeletableFolderProperty, FOLDER_PATH_SCHEMA, Folder, FolderListEntry, FolderUpdater,
-    folder_acl_path, folder_can_have_subfolders,
+    DeletableFolderProperty, FOLDER_NAME_SCHEMA, FOLDER_PATH_SCHEMA, Folder, FolderListEntry,
+    FolderUpdater, MAX_FOLDER_PATH_LEN, folder_acl_path, folder_can_have_subfolders,
 };
 use pdm_api_types::{
     AclListItem, PRIV_ACCESS_AUDIT, PROXMOX_SAFE_ID_REGEX, SINGLE_LINE_COMMENT_SCHEMA,
@@ -61,8 +61,18 @@ fn validate_new_name(catalog: &FolderCatalog, parent: &str, name: &str) -> Resul
             "Folder names must start with a letter, digit, or '_' and may only contain letters, digits, '_', '-', and '.'."
         ));
     }
+    FOLDER_NAME_SCHEMA.parse_simple_value(name)?;
     let path = join_path(parent, name);
-    // the lengths of the name and of the path, which is also part of its ACL path
+    if path.len() > MAX_FOLDER_PATH_LEN {
+        let remaining =
+            MAX_FOLDER_PATH_LEN.saturating_sub(parent.len() + usize::from(!parent.is_empty()));
+        anyhow::bail!(tr!(
+            "Full folder path exceeds {0} characters ({1} remaining for name)",
+            MAX_FOLDER_PATH_LEN,
+            remaining
+        ));
+    }
+    // check remaining full-path constraints (such as maximum nesting depth)
     FOLDER_PATH_SCHEMA.parse_simple_value(&path)?;
     anyhow::ensure!(
         catalog.folder(&path).is_none(),
@@ -276,12 +286,16 @@ fn FolderGrants(props: &GrantsProps) -> Html {
         (true, Some(Ok(entries))) => {
             let mut lines: Vec<_> = entries.iter().map(grant_line).collect();
             lines.sort();
-            crate::renderer::lines(lines).into()
+            return Column::new()
+                .gap(1)
+                .with_child(tr!("This also removes the following permissions:"))
+                .with_child(crate::renderer::lines(lines))
+                .into();
         }
     };
     html! {
         <dl class="pdm-placement-review">
-            <dt>{tr!("Permissions")}</dt>
+            <dt>{tr!("Removed Permissions")}</dt>
             <dd>{value}</dd>
         </dl>
     }
@@ -487,7 +501,11 @@ mod tests {
         assert!(validate_new_name(&catalog, "eu", "-at").is_err());
         let long = "a".repeat(64);
         assert!(validate_new_name(&catalog, "", &long).is_ok());
-        assert!(validate_new_name(&catalog, &long, &long).is_err());
+        let err = validate_new_name(&catalog, &long, &long).unwrap_err();
+        assert!(
+            err.to_string().contains("55 remaining for name"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
