@@ -7,7 +7,7 @@ use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{PveNodeHaState, RemoteResources, Resource};
 use proxmox_yew_comp::{AclContext, Status, utils::render_epoch};
 use pwt::prelude::*;
-use pwt::widget::{ActionIcon, Column, Panel, Row, Tooltip, container::span, error_message};
+use pwt::widget::{ActionIcon, Column, Fa, Panel, Row, Tooltip, container::span, error_message};
 
 use super::loading_column;
 use crate::{LoadResult, compare_package_versions};
@@ -55,7 +55,22 @@ pub(super) fn panel(
     for remote in inventory {
         let id = remote.remote.as_str();
         if let Some(err) = &remote.error {
-            rows.add_child(span(tr!("{0}: Inventory unavailable ({1})", id, err)));
+            rows.add_child(
+                Row::new()
+                    .gap(2)
+                    .class(pwt::css::AlignItems::Center)
+                    .with_child(Fa::from(Status::Error).fixed_width())
+                    .with_child(
+                        Column::new()
+                            .class("pwt-flex-fill")
+                            .with_child(span(id.to_owned()).class("pwt-font-title-small"))
+                            .with_child(
+                                span(tr!("Inventory unavailable ({0})", err))
+                                    .class("pwt-font-body-small")
+                                    .style("opacity", "0.75"),
+                            ),
+                    ),
+            );
             empty = false;
             continue;
         }
@@ -84,16 +99,26 @@ pub(super) fn panel(
         ));
         for resource in &remote.resources {
             let mut reasons = Vec::new();
+            let mut critical = false;
             match resource.status() {
                 "online" => (),
-                "offline" => reasons.push(tr!("Offline")),
+                "offline" => {
+                    critical = true;
+                    reasons.push(tr!("Offline"));
+                }
                 _ => reasons.push(tr!("Node status unknown")),
             }
             if let Resource::PveNode(node) = resource {
                 match &node.ha_state {
                     Some(PveNodeHaState::Maintenance) => reasons.push(tr!("HA Maintenance")),
-                    Some(PveNodeHaState::Fence) => reasons.push(tr!("HA fencing needed")),
-                    Some(PveNodeHaState::Gone) => reasons.push(tr!("Missing from HA membership")),
+                    Some(PveNodeHaState::Fence) => {
+                        critical = true;
+                        reasons.push(tr!("HA fencing needed"));
+                    }
+                    Some(PveNodeHaState::Gone) => {
+                        critical = true;
+                        reasons.push(tr!("Missing from HA membership"));
+                    }
                     Some(PveNodeHaState::Unknown | PveNodeHaState::Other(_)) => {
                         reasons.push(tr!("HA state unknown"))
                     }
@@ -147,20 +172,30 @@ pub(super) fn panel(
                 Resource::PbsNode(_) => id.to_string(),
                 _ => format!("{id} - {}", resource.name()),
             };
-            let mut details = Column::new();
+            let status = if critical {
+                Status::Error
+            } else {
+                Status::Warning
+            };
+            let mut details = Column::new()
+                .class("pwt-flex-fill")
+                .with_child(span(name).class("pwt-font-title-small"));
             for reason in reasons {
-                details.add_child(span(reason));
+                details.add_child(
+                    span(reason)
+                        .class("pwt-font-body-small")
+                        .style("opacity", "0.75"),
+                );
             }
             rows.add_child(
                 Row::new()
                     .gap(2)
                     .class(pwt::css::AlignItems::Center)
-                    .with_child(span(name))
+                    .with_child(Fa::from(status).fixed_width())
                     .with_child(details.attribute(
                         "title",
                         checked.map(|time| tr!("Packages last checked: {0}", time)),
                     ))
-                    .with_flex_spacer()
                     .with_optional_child(may_open.then(|| {
                         let target = (id.to_string(), resource.clone());
                         Tooltip::new(
