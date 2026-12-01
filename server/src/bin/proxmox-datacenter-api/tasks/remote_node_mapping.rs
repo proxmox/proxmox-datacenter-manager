@@ -167,9 +167,10 @@ impl CachingTask {
             }
         }
 
-        // The cluster ID belongs to the old endpoints until one of the new ones reports it.
+        // The cluster info belongs to the old endpoints until one of the new ones reports it.
         if changed {
             entry.cluster_id = None;
+            entry.cluster = None;
         }
     }
 
@@ -227,12 +228,12 @@ impl CachingTask {
             if let Some(connection_state) = connection_state {
                 cache.mark_host_reachable(&remote.id, &node.hostname, connection_state);
             }
-            if let Ok((node_name, cluster_id)) = query_result {
-                if node_name.is_some() {
-                    cache.set_node_name(&remote.id, &node.hostname, node_name);
+            if let Ok(status) = query_result {
+                if status.node_name.is_some() {
+                    cache.set_node_name(&remote.id, &node.hostname, status.node_name);
                 }
                 if let Some(entry) = cache.remotes.get_mut(&remote.id) {
-                    entry.set_cluster_id(&node.hostname, cluster_id);
+                    entry.set_cluster_info(&node.hostname, status.cluster_id, status.cluster);
                 }
             }
             cache.save()?;
@@ -242,27 +243,36 @@ impl CachingTask {
     }
 }
 
-/// Calls `/cluster/status` directly on a specific node to find its name, which the status lacks if
-/// it does not mark one node as the local one, and the ID of its cluster.
-async fn query_node(
-    remote: &Remote,
-    hostname: &str,
-) -> Result<(Option<String>, Option<String>), Error> {
+/// What the `/cluster/status` of a node tells about it.
+struct NodeClusterStatus {
+    /// The name of the node, which the status lacks if it does not mark one node as the local one.
+    node_name: Option<String>,
+    cluster_id: Option<String>,
+    cluster: bool,
+}
+
+/// Calls `/cluster/status` directly on a specific node.
+async fn query_node(remote: &Remote, hostname: &str) -> Result<NodeClusterStatus, Error> {
     log::trace!("querying node name {hostname:?} for remote {:?}", remote.id);
     let client = server::connection::make_pve_client_with_endpoint(remote, Some(hostname))?;
     let node_status_list = client.cluster_status().await?;
     let cluster_id = remote_cache::cluster_id(&node_status_list);
-    let name = node_status_list
+    let cluster = remote_cache::is_cluster(&node_status_list);
+    let node_name = node_status_list
         .into_iter()
         .find(|node| node.local == Some(true))
         .map(|node| node.name);
-    if name.is_none() {
+    if node_name.is_none() {
         log::warn!(
             "the cluster status of remote '{}' node '{hostname}' names no local node",
             remote.id
         );
     }
-    Ok((name, cluster_id))
+    Ok(NodeClusterStatus {
+        node_name,
+        cluster_id,
+        cluster,
+    })
 }
 
 #[cfg(test)]
@@ -272,7 +282,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changed_endpoints_drop_the_cluster_id() -> Result<(), Error> {
+    fn changed_endpoints_drop_the_cluster_info() -> Result<(), Error> {
         let remote = |hostname: &str| -> Result<Remote, Error> {
             let raw = format!("pve: pve-a\n\tauthid root@pam!pdm\n\tnodes {hostname}\n\ttoken -\n");
             Ok(Remote::parse_section_config("remotes.cfg", &raw)?
@@ -285,17 +295,20 @@ mod tests {
         let old = remote("x1.example")?;
         task.prune_remote_nodes(&mut cache, "pve-a", &old);
         let entry = cache.remotes.get_mut("pve-a").unwrap();
-        entry.set_cluster_id("x1.example", Some("x".into()));
+        entry.set_cluster_info("x1.example", Some("x".into()), true);
         task.prune_remote_nodes(&mut cache, "pve-a", &old);
         assert_eq!(cache.cluster_id("pve-a"), Some("x"));
+        assert_eq!(cache.is_cluster("pve-a"), Some(true));
 
         // Repointed to another cluster that does not answer: the old cluster is free to be added.
         task.prune_remote_nodes(&mut cache, "pve-a", &remote("y1.example")?);
         assert_eq!(cache.cluster_id("pve-a"), None);
+        assert_eq!(cache.is_cluster("pve-a"), None);
         // An answer of the old endpoint that arrives late does not count either.
         let entry = cache.remotes.get_mut("pve-a").unwrap();
-        entry.set_cluster_id("x1.example", Some("x".into()));
+        entry.set_cluster_info("x1.example", Some("x".into()), true);
         assert_eq!(cache.cluster_id("pve-a"), None);
+        assert_eq!(cache.is_cluster("pve-a"), None);
 
         Ok(())
     }

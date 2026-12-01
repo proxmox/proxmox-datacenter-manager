@@ -28,7 +28,7 @@ use proxmox_time::{epoch_i64, epoch_to_rfc2822};
 
 use pdm_api_types::remotes::RemoteType;
 use pdm_config::ConfigVersionCache;
-use pve_api_types::ClusterNodeStatus;
+use pve_api_types::{ClusterNodeStatus, ClusterNodeStatusType};
 
 mod back_off;
 use back_off::BackOffState;
@@ -206,6 +206,11 @@ impl RemoteMappingCache {
     /// The cluster ID that a remote reported last.
     pub fn cluster_id(&self, remote: &str) -> Option<&str> {
         self.remotes.get(remote)?.cluster_id.as_deref()
+    }
+
+    /// Whether a remote was a cluster when it answered last.
+    pub fn is_cluster(&self, remote: &str) -> Option<bool> {
+        self.remotes.get(remote)?.cluster
     }
 
     /// Attempt to retrieve the host name from a node name.
@@ -432,6 +437,14 @@ pub fn cluster_id(status: &[ClusterNodeStatus]) -> Option<String> {
     status.iter().find_map(|entry| entry.cluster_id.clone())
 }
 
+/// Whether a `/cluster/status` of Proxmox VE is that of a cluster, a standalone node lists no
+/// cluster entry.
+pub fn is_cluster(status: &[ClusterNodeStatus]) -> bool {
+    status
+        .iter()
+        .any(|entry| entry.ty == ClusterNodeStatusType::Cluster)
+}
+
 /// If a remote is reachable or not
 pub enum ConnectionState {
     /// The host/remote/etc. is reachable
@@ -455,6 +468,10 @@ pub struct RemoteMapping {
     /// The ID of the cluster, as last reported by an endpoint, see [`cluster_id`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_id: Option<String>,
+
+    /// Whether the remote is a cluster, as last reported by an endpoint, see [`is_cluster`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<bool>,
 }
 
 impl RemoteMapping {
@@ -464,14 +481,17 @@ impl RemoteMapping {
             hosts: HashMap::new(),
             node_to_host: HashMap::new(),
             cluster_id: None,
+            cluster: None,
         }
     }
 
-    /// Update the cluster ID that a host reported, if the host exists (otherwise this does
-    /// nothing), so that the answer of an endpoint that was removed meanwhile does not count.
-    pub fn set_cluster_id(&mut self, hostname: &str, cluster_id: Option<String>) {
+    /// Update the cluster ID and whether the remote is a cluster, as a host reported them, if the
+    /// host exists (otherwise this does nothing), so that the answer of an endpoint that was
+    /// removed meanwhile does not count.
+    pub fn set_cluster_info(&mut self, hostname: &str, cluster_id: Option<String>, cluster: bool) {
         if self.hosts.contains_key(hostname) {
             self.cluster_id = cluster_id;
+            self.cluster = Some(cluster);
         }
     }
 
@@ -569,7 +589,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cluster_id_of_clusters_and_standalone_nodes() {
+    fn cluster_info_of_clusters_and_standalone_nodes() {
         let status = |entries| serde_json::from_value::<Vec<ClusterNodeStatus>>(entries).unwrap();
 
         let cluster = status(json!([
@@ -581,6 +601,7 @@ mod tests {
             cluster_id(&cluster).as_deref(),
             Some("abcdefghij2345672345")
         );
+        assert!(is_cluster(&cluster));
 
         let standalone = status(json!([
             { "type": "node", "id": "node/a", "name": "a", "cluster-id": "zyxwvutsrq7654327654" },
@@ -589,11 +610,13 @@ mod tests {
             cluster_id(&standalone).as_deref(),
             Some("zyxwvutsrq7654327654")
         );
+        assert!(!is_cluster(&standalone));
 
         let older = status(json!([
             { "type": "cluster", "id": "cluster", "name": "dc1" },
             { "type": "node", "id": "node/a", "name": "a", "local": 1 },
         ]));
         assert_eq!(cluster_id(&older), None);
+        assert!(is_cluster(&older));
     }
 }
