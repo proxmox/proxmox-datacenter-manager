@@ -335,7 +335,10 @@
         text-overflow: ellipsis;
         overflow: hidden;
         border-radius: var(--pwt-button-corner-shape);
-        padding-inline: var(--pwt-spacer-2)
+        padding-inline: var(--pwt-spacer-2);
+        // a tag states its colors as properties, so that a theme can decide how to use them
+        background-color: var(--pdm-tag-color);
+        color: var(--pdm-tag-text-color);
     }
 }
 

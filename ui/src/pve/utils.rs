@@ -216,8 +216,8 @@ pub fn render_guest_tag(tag: &str) -> Container {
 
     Container::new()
         .class("pve-tag")
-        .style("background-color", color.as_css_rgb().to_string())
-        .style("color", foreground.as_css_rgb().to_string())
+        .style("--pdm-tag-color", color.as_css_rgb().to_string())
+        .style("--pdm-tag-text-color", foreground.as_css_rgb().to_string())
         .with_child(tag)
 }
 
