@@ -88,10 +88,13 @@ Features (Highlights)
       Administrators can open a virtual machine's graphical console (**noVNC**) or serial console
       (**xterm.js**) from the **Console** tab, while containers open directly in **xterm.js**. To
       keep a console visible while working elsewhere, it can also open in a separate window from
-      **More Actions** or a guest's right-click menu.
+      **More Actions**, a guest's right-click menu, or the inline **Open in New Window** button.
+      Inline virtual machine consoles reconnect automatically on the new node after a live
+      migration, and container terminals reopen when a stopped container starts again.
 
       Console access requires ``Sys.Console`` on the guest and Proxmox VE 9.1 or newer on its node.
-      Templates have no console.
+      ``xterm.js`` is offered only for virtual machines with a serial port, and templates have no
+      console.
 
 -  Bulk guest actions and basic guest configuration.
 
@@ -112,23 +115,29 @@ Features (Highlights)
       On the Proxmox Datacenter Manager host, **Access Log** lets administrators filter or follow
       API requests and count failures by client or user without opening a shell.
 
--  New dashboard widgets, widget options, and running migrations on the map.
+-  New dashboard widgets, expanded leaderboards, and running migrations on the map.
 
-      The default dashboard now includes **Remote Updates**, a new **Ceph Clusters** widget shows
-      cluster health, and leaderboards can also rank guests by memory use and storages or datastores
-      by usage. **Widget Options** lets administrators preview a title or graph before saving it.
+      The default dashboard now includes **Remote Updates**, and new widgets cover cluster and
+      node status: **Nodes Needing Attention** flags offline nodes, HA maintenance or fencing
+      states, pending kernel reboots, and version differences within a Proxmox VE remote, while
+      **Task List** shows recent failed tasks, running tasks, or running guest migrations with
+      links to their logs. A new **Ceph Clusters** widget shows cluster health.
 
-      The map can display a running migration between two remotes when both locations are known and
-      visible.
+      Leaderboards can also rank guests by memory use and network or disk I/O rates, and storages
+      or datastores by usage. **Widget Options** opens in a dialog so titles, rankings, and graphs
+      can be previewed without narrowing the dashboard. The map can display a running migration
+      between two remotes when both locations are known and visible.
 
--  Ceph maintenance actions and Proxmox Backup Server datastore health.
+-  Ceph maintenance actions and Proxmox Backup Server datastore health and browsing.
 
       Administrators can set or clear global OSD flags such as ``noout`` and mark OSDs in or out,
       even if an OSD's own node is down through another online member. These actions require
       ``System.Modify`` on every Proxmox VE remote sharing the Ceph cluster.
 
       Proxmox Backup Server datastore overviews show mount status, errors, estimated time until
-      full, and the last garbage collection.
+      full, and the last garbage collection. The **Content** tab now displays all namespaces in a
+      single tree with backup details, snapshot files, verification states rolled up per group and
+      namespace as in Proxmox Backup Server, and a filter across names, owners, and comments.
 
 -  Remote status overview, maintenance disabling, and duplicate cluster detection.
 
@@ -149,22 +158,41 @@ Changelog Overview
 Enhancements in the Web Interface (GUI)
 '''''''''''''''''''''''''''''''''''''''
 
-- Show the same power and console menus in the guest list and a remote's resource tree.
+- Show the same power and console menus in the guest list and a remote's resource tree, and add an
+  **Open Shell** action to Proxmox VE node rows (requiring ``Sys.Console`` on the node).
+- Add **Reconnect** and **Open in New Window** buttons to inline consoles, offer ``xterm.js`` only
+  for virtual machines with a serial port, automatically reconnect inline VM consoles after a live
+  migration, and reopen container terminals when a stopped container starts again.
 - Allow editing guest tags and notes, editing Proxmox VE node notes, and viewing tasks per guest or
-  node.
+  node. Show up to two guest tags in lists before collapsing the rest, and apply bulk action tag
+  filters while typing with tag suggestions.
 - Show guest locks, node HA maintenance status, and container memory and swap in the correct units.
-- Allow switching leaderboard charts from a heatmap to a line, area, or bar graph, and allow adding
-  a comment to a view.
-- Show warnings and running migrations on the map, and allow turning off night shading. A short
-  migration or one whose destination cannot be identified may not appear.
+- Add **Nodes Needing Attention** and **Task List** widgets, and allow ranking running guests by
+  network and disk I/O rates in leaderboards. Allow switching leaderboard charts from a heatmap to
+  a line, area, or bar graph, open **Widget Options** in a dialog, and allow adding a comment to a
+  view.
+- Show warnings and running migrations on the map, load map locations immediately in the layout
+  editor, and allow turning off night shading. A short migration or one whose destination cannot be
+  identified may not appear.
+- Rework the Proxmox Backup Server datastore **Content** tab into a single multi-namespace tree
+  showing backup time, size, encryption, owner, comments, snapshot files, verification states
+  matching Proxmox Backup Server (rolled up per group and namespace), and a filter.
+- Show a **New version** notice with a **Reload UI** button in the top bar when a newer web
+  interface package is installed while the page is open.
 - Show installed packages and kernels in **Package Versions** and allow opening a shell on the
-  remote node.
+  remote node. Refresh installed node versions when opening or reloading the remotes list, and
+  report unreachable nodes separately in the certificate check summary.
+- Keep guest and node task lists current when returning to them or closing the task viewer, and
+  display the final log lines and error in the task viewer once a task finishes.
 - Add priority and systemd unit filters to the host's **System Log** and mark host reboots.
 - Add settings for the APT proxy, metrics interval, and task retention under **Configuration >
   Options** (see :ref:`node_options`). Reducing remote task retention permanently removes the older
   history.
 - Add **Change Password** to the user menu for ``pam`` and ``pdm`` accounts.
 - Hide or disable actions without the required privileges and clear cached data on logout.
+- Show memory, storage, and CPU gauges as unavailable instead of 0% in views without node or storage
+  capacity, keep the guest config toolbar visible while scrolling, and preserve table sort order
+  across reloads and status banners.
 - Improve dark-mode contrast, navigation in narrow windows, and Firefox submenu scrolling.
 - Add Bengali, Greek, Irish, Lao, and Mongolian to the language selector.
 
@@ -173,6 +201,9 @@ Enhancements in the Web Interface (GUI)
 Resource Management
 '''''''''''''''''''
 
+- Check per-object privileges across resource lists, search, status counts, rankings, firewall
+  status, and task lists, so a grant on a single guest also lists it, and add the ``NoAccess`` role
+  to revoke inherited access on specific paths.
 - Allow rebooting guests and resetting, pausing, or hibernating virtual machines. Hibernation is not
   available for HA-managed guests.
 - Allow stopping a guest stuck in shutdown by aborting its shutdown task first. This option requires
@@ -180,14 +211,16 @@ Resource Management
 - Support bulk guest actions on ``pve-manager`` 9.0.13 or newer, and setting the parallel job limit
   on 9.1.2 or newer. Bulk shutdown enables **Force Stop** by default so guests missing the timeout
   are stopped forcibly; HA-managed guests follow their own shutdown rules.
-- Require ``Resource.Modify`` on the guest to edit guest settings, plus ``Resource.Modify`` on the
-  remote for tags and ``System.Modify`` on the remote for VM start/shutdown order.
+- Require ``Resource.Modify`` on the guest to edit guest settings, ``System.Modify`` on the remote
+  for VM start/shutdown order and for registered or cluster-restricted guest tags, and
+  ``Resource.Modify`` on the remote for other tag changes.
 - Support searching by ``node:``, ``tag:``, ``pool:``, ``lock:``, or ``ha:``. Category names ignore
   case while view IDs remain case-sensitive; view filters accept nested pools and tags with ``+``.
 - Allow users with ``Resource.Audit`` on a guest to list and follow its power, migration,
   configuration, and snapshot tasks across nodes of its remote via the API and client CLI.
-- Allow limiting Ceph clusters and remote update summaries to a view. Muted Ceph checks no longer
-  count as active problems in the cluster list.
+- Allow limiting Ceph clusters and remote update summaries to a view, and match Proxmox Backup
+  Server remote tasks against view node rules. Muted Ceph checks no longer count as active problems
+  in the cluster list.
 - Show datastore status in trees and searches, and flag snapshot verifications over 30 days old. An
   unmounted removable datastore is not treated as a remote warning.
 
@@ -198,13 +231,20 @@ Remotes Management
 
 - Allow rebooting or shutting down a remote node with ``Sys.PowerManagement`` on the Proxmox VE
   node or the Proxmox Backup Server remote. Proxmox Datacenter Manager cannot start the node again.
+- Track metric collection per Proxmox VE node so temporarily unreachable nodes backfill up to 35
+  minutes of missed history once they return, including nodes with lagging clocks, while isolating
+  per-series RRD write failures and throttling incomplete backfill retries.
+- Pin console proxy setup and websocket connections to the same remote node so consoles keep working
+  after cluster endpoint failover.
 - Return the last known resources or a collection error when a remote is slow, rather than waiting
   for the connection to time out.
 - List guests and tasks from reachable Proxmox VE nodes even when another cluster node is offline.
+- Refresh a remote's cached task list as soon as the task viewer observes a running task end, and
+  avoid listing finished tasks twice while an earlier task is still running.
 - Allow retrying failed checks in the add-remote wizard, and check existing Proxmox Backup Server
   tokens during scans.
-- Apply replacement API tokens immediately, and avoid resending actions such as migrations after a
-  timeout.
+- Apply replacement API tokens immediately, avoid resending actions such as migrations after a
+  timeout, and report the timeout when a retried request gets no answer in time.
 - Refresh update status per node. Observed package index updates trigger a fresh check on Proxmox
   VE; on Proxmox Backup Server this applies to updates started through Proxmox Datacenter Manager.
 - Report failed Proxmox Backup Server subscription checks and avoid counting a remote twice.
@@ -217,6 +257,12 @@ Backend Improvements
 
 - Add **Access Log** request and statistics endpoints on the Proxmox Datacenter Manager host,
   requiring ``System.Audit`` on ``/system/log``.
+- Apply metric collection interval changes immediately instead of waiting for the previously
+  scheduled run.
+- Report the installed web interface version via the API for open browser sessions, and offer a
+  scoped kernel version comparison in the remote updates summary.
+- Allow reading Proxmox Datacenter Manager host notes with ``System.Audit`` on ``/system/notes``
+  instead of requiring ``System.Audit`` on ``/system``.
 - Support management bonds and VLAN tags in prepared installer answers, report when the installer is
   too old for an answer, and check network and disk settings before installation.
 - Allow users from non-PAM realms to open the host shell with ``Sys.Console`` on ``/system`` and
@@ -249,6 +295,9 @@ Command Line Interface Enhancements
 Known Issues & Breaking Changes
 '''''''''''''''''''''''''''''''
 
+- Non-propagating grants on a remote (``/resource/{id}``) no longer cover the guests, nodes,
+  storages, or datastores of that remote; enable propagation or grant access on the child paths.
+  Subscription status and node locations also check per-remote privileges.
 - Update scripts that parse ``subscriptions apply-pending``. When it starts a task, text output
   includes its ID and result; with JSON output the ID goes to standard error. Warnings count as
   success.
