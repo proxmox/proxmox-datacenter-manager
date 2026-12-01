@@ -12,13 +12,21 @@ use pdm_api_types::{AccessControlConfig, Authid, ConfigDigest, acl_path_componen
 use proxmox_section_config::typed::SectionConfigData;
 
 use super::Access;
-use crate::context::{Home, PdmApplication, PlacementError, PlacementIndex};
+use crate::context::{Home, PdmApplication, PlacementError, PlacementIndex, Stamp};
 
 #[cfg(test)]
 mod tests;
 
 /// Privileges below a path, and the placement source that left part of the subtree out.
 type Below = (u64, Option<PlacementError>);
+
+/// The revision of the ACL file. A placement read while it stays the same belongs to the ACL loaded
+/// with it, so that a grant and a placement that never existed together cannot combine.
+fn acl_revision() -> Stamp {
+    super::ACL_FILE
+        .get()
+        .map_or(Stamp::Untracked, |path| Stamp::read(path))
+}
 
 /// One authorization snapshot. Ordinary namespaces need no remote or folder configuration.
 pub struct PlacementPermissions {
@@ -27,9 +35,10 @@ pub struct PlacementPermissions {
 }
 
 enum Placement {
-    /// From the shared cache, on first use.
+    /// From the shared cache, on first use, if the ACL revision is still the one loaded.
     Cached(
         PdmApplication,
+        Stamp,
         OnceLock<Result<Arc<PlacementIndex>, PlacementError>>,
     ),
     /// Read from the files up front.
@@ -38,25 +47,36 @@ enum Placement {
 
 impl PlacementPermissions {
     pub fn new(app: &PdmApplication) -> Result<Arc<Self>, Error> {
-        Self::with_placement(Placement::Cached(app.clone(), OnceLock::new()))
+        let revision = acl_revision();
+        Ok(Arc::new(Self {
+            acl: acl::cached_config()?,
+            placement: Placement::Cached(app.clone(), revision, OnceLock::new()),
+        }))
     }
 
     pub(super) fn loaded(app: &PdmApplication) -> Result<Arc<Self>, Error> {
-        let index = PlacementIndex::load(app.product_config(), app.remote_config());
-        Self::with_placement(Placement::Loaded(Box::new(index)))
-    }
-
-    fn with_placement(placement: Placement) -> Result<Arc<Self>, Error> {
-        Ok(Arc::new(Self {
-            acl: acl::cached_config()?,
-            placement,
-        }))
+        for _ in 0..2 {
+            let revision = acl_revision();
+            let acl = acl::cached_config()?;
+            let index = PlacementIndex::load(app.product_config(), app.remote_config());
+            if acl_revision() == revision {
+                let placement = Placement::Loaded(Box::new(index));
+                return Ok(Arc::new(Self { acl, placement }));
+            }
+        }
+        Err(PlacementError::Changing.into())
     }
 
     pub fn placement(&self) -> Result<&PlacementIndex, PlacementError> {
         match &self.placement {
-            Placement::Cached(app, index) => index
-                .get_or_init(|| app.placement())
+            Placement::Cached(app, revision, index) => index
+                .get_or_init(|| {
+                    let index = app.placement()?;
+                    match acl_revision() == *revision {
+                        true => Ok(index),
+                        false => Err(PlacementError::Changing),
+                    }
+                })
                 .as_deref()
                 .map_err(|err| *err),
             Placement::Loaded(index) => Ok(index),

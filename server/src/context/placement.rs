@@ -160,8 +160,9 @@ impl PlacementIndex {
     }
 }
 
+/// The revision of a configuration file.
 #[derive(Debug, PartialEq, Eq)]
-enum Stamp {
+pub(crate) enum Stamp {
     Untracked,
     Missing,
     /// Writers replace the file, so a new revision has a new inode even within one timestamp tick.
@@ -175,7 +176,7 @@ enum Stamp {
 }
 
 impl Stamp {
-    fn read(path: &Path) -> Self {
+    pub(crate) fn read(path: &Path) -> Self {
         let file = fs::metadata(path).and_then(|meta| {
             Ok(Self::File {
                 dev: meta.dev(),

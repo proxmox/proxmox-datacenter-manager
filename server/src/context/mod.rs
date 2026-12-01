@@ -21,6 +21,7 @@ mod default;
 
 mod placement;
 use placement::PlacementCache;
+pub(crate) use placement::Stamp;
 pub use placement::{Home, PlacementError, PlacementIndex};
 
 static APP: OnceLock<PdmApplication> = OnceLock::new();

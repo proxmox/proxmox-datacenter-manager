@@ -257,12 +257,13 @@ fn ordinary_namespaces_do_not_load_placement() {
     use crate::context::ContextFactory as _;
 
     let mut info = permissions("acl:1:/:user@pdm:ResourceOperator");
-    info.placement = Placement::Cached(Defaults.make_pdm_application().unwrap(), OnceLock::new());
+    let app = Defaults.make_pdm_application().unwrap();
+    info.placement = Placement::Cached(app, Stamp::Untracked, OnceLock::new());
     let user = "user@pdm".parse().unwrap();
     for path in ["system/status", "access/acl", "view/site", "resource", "/"] {
         assert_eq!(info.lookup_privs(&user, &[path]), OPERATOR);
     }
-    let Placement::Cached(_, index) = &info.placement else {
+    let Placement::Cached(_, _, index) = &info.placement else {
         unreachable!();
     };
     assert!(index.get().is_none());

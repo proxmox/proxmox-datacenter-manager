@@ -1,11 +1,15 @@
 use anyhow::{Error, bail};
 use http::{HeaderMap, Method, header::COOKIE};
+use pdm_api_types::remotes::Remote;
 use pdm_api_types::{Authid, PRIV_RESOURCE_AUDIT, PRIV_SYS_AUDIT, RealmRef};
 use proxmox_access_control::{CachedUserInfo, acl};
 use proxmox_auth_api::api::{ApiTicket, AuthContext, Authenticator, LockedTfaConfig};
 use proxmox_auth_api::ticket::Ticket;
 use proxmox_auth_api::{HMACKey, Keyring};
 use proxmox_router::{Permission, check_api_permission};
+use proxmox_section_config::typed::ApiSectionDataEntry;
+use server::acl::Access;
+use server::context::PlacementError;
 
 pub mod common;
 
@@ -45,9 +49,8 @@ impl AuthContext for TicketContext {
 
 #[tokio::test]
 async fn signed_ticket_and_local_privileges_do_not_require_inventory() -> Result<(), Error> {
-    common::test_setup();
-    let factory = common::TestApplication::new();
-    let app = server::context::init_with_factory(&factory)?;
+    let test = common::exclusive_app(common::TestApplication::new);
+    let app = &test.app;
     std::fs::write(
         app.product_config().config_dir().join("folders.cfg"),
         "not a section\n",
@@ -92,5 +95,36 @@ async fn signed_ticket_and_local_privileges_do_not_require_inventory() -> Result
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn placement_is_refused_once_the_acl_file_was_replaced() -> Result<(), Error> {
+    let test = common::exclusive_app(common::TestApplication::new);
+    let app = &test.app;
+    std::fs::write(
+        app.product_config().config_dir().join("folders.cfg"),
+        "folder: site\n",
+    )?;
+    app.remote_config().write(Remote::parse_section_config(
+        "test",
+        "pve: pve\n\tauthid admin@test!pdm\n\tnodes 10.0.0.1\n\ttoken secret\n\tfolder site\n",
+    )?)?;
+    let entries = "acl:1:/access/acl:reader@pdm:Auditor\nacl:1:/folder/site:reader@pdm:Auditor";
+    common::set_acl(entries)?;
+    let reader: Authid = "reader@pdm".parse()?;
+    let access = Access::for_caller(reader.clone(), app)?;
+    let acl_privs = access.privs(&["access", "acl"]);
+    assert_ne!(acl_privs, 0);
+
+    // the same entries in a new file
+    common::set_acl(entries)?;
+    assert_eq!(access.placement().err(), Some(PlacementError::Changing));
+    assert!(!access.may_audit(&["resource", "pve"]));
+    assert_eq!(access.privs(&["access", "acl"]), acl_privs);
+
+    let access = Access::for_caller(reader, app)?;
+    assert!(access.placement().is_ok());
+    assert!(access.may_audit(&["resource", "pve"]));
     Ok(())
 }

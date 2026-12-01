@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Error};
 use pdm_api_types::folders::Folder;
@@ -150,7 +151,11 @@ impl Access {
     }
 }
 
-pub fn init(path: impl AsRef<std::path::Path>) -> Result<(), Error> {
+/// The ACL file, whose revision tells whether a placement read belongs to a loaded ACL.
+static ACL_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn init(path: impl AsRef<Path>) -> Result<(), Error> {
+    let _ = ACL_FILE.set(path.as_ref().join("acl.cfg"));
     proxmox_access_control::init::init_with_acl_write_guard(
         &pdm_api_types::AccessControlConfig,
         path,
