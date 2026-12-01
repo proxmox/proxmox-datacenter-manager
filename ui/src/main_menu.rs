@@ -6,6 +6,7 @@ use yew::virtual_dom::{Key, VComp, VNode};
 
 use pwt::css::{self, Display, FlexFit};
 use pwt::prelude::*;
+use pwt::props::StorageLocation;
 use pwt::state::{NavigationContextExt, Selection};
 use pwt::widget::nav::{Menu, MenuItem, NavigationDrawer};
 use pwt::widget::{Container, Panel, Row, SelectionView, SelectionViewRenderInfo};
@@ -105,13 +106,15 @@ fn folder_menu(
     catalog: &FolderCatalog,
     members: &mut BTreeMap<Option<String>, Menu>,
     content: &mut SelectionView,
+    level: usize,
 ) -> Menu {
     let mut menu = Menu::new();
     let mut sections = Vec::new();
     let collapse = catalog.subfolders(parent).count() > 1
         && catalog.remotes().len() > COLLAPSE_FOLDERS_ABOVE_REMOTES;
     for folder in catalog.subfolders(parent) {
-        let children = folder_menu(Some(folder.path()), catalog, members, content);
+        let child_level = if folder.openable() { level + 1 } else { level };
+        let children = folder_menu(Some(folder.path()), catalog, members, content, child_level);
         if !folder.openable() {
             sections.extend(children.children);
             continue;
@@ -136,10 +139,23 @@ fn folder_menu(
     if let Some(remotes) = members.remove(&parent.map(str::to_owned)) {
         menu.children.extend(remotes.children);
     }
-    // A non-selectable submenu would navigate to its first child on activation.
+    // A non-selectable submenu would navigate to its first child on activation. Render an
+    // inaccessible ancestor as a muted folder row aligned with its visible children, without
+    // section borders.
     if let Some(folder) = parent.and_then(|path| catalog.folder(path)) {
         if !folder.openable() && !menu.children.is_empty() {
-            let mut section = Menu::new().with_section_header(folder.path().to_owned());
+            let indent = format!("width: calc(var(--pwt-nav-menu-icon-font-size) * {level})");
+            let heading = html! {
+                <div
+                    class="pwt-nav-link pwt-align-items-baseline pdm-nav-folder-ancestor"
+                    title={folder.path().to_owned()}
+                >
+                    <span class="pwt-flex-none" style={indent}/>
+                    <i class="fa fa-folder-o pwt-nav-menu-icon pwt-flex-none" aria-hidden="true"/>
+                    <div class="pwt-text-truncate pwt-flex-fill">{folder.path()}</div>
+                </div>
+            };
+            let mut section = Menu::new().with_component(heading);
             section.children.append(&mut menu.children);
             menu = section;
         }
@@ -465,7 +481,7 @@ impl Component for PdmMainMenu {
             );
         }
 
-        let mut remote_submenu = folder_menu(None, catalog, &mut members, &mut content);
+        let mut remote_submenu = folder_menu(None, catalog, &mut members, &mut content, 1);
         if let Some(nav) = ctx.link().nav_context() {
             if let Some(item) = unavailable_folder(&nav.path(), catalog, &mut content) {
                 remote_submenu.add_item(item);
@@ -494,6 +510,7 @@ impl Component for PdmMainMenu {
             .class(css::Flex::None)
             .width(275)
             .router(true)
+            .state_id(StorageLocation::local("PdmMainMenuState"))
             .default_active(self.active.to_string())
             .selection(self.menu_selection.clone())
             .on_select(Callback::from(move |id: Option<Key>| {
@@ -536,6 +553,7 @@ mod tests {
             &catalog,
             &mut Default::default(),
             &mut SelectionView::new(),
+            1,
         );
         assert!(matches!(
             menu.children.as_slice(),
@@ -551,6 +569,7 @@ mod tests {
             &FolderCatalog::default(),
             &mut members,
             &mut SelectionView::new(),
+            1,
         );
         assert!(matches!(
             menu.children.as_slice(),
@@ -570,7 +589,7 @@ mod tests {
             "remotes": [],
         }));
         let mut content = SelectionView::new();
-        let menu = folder_menu(None, &catalog, &mut Default::default(), &mut content);
+        let menu = folder_menu(None, &catalog, &mut Default::default(), &mut content, 1);
         assert!(menu.children.iter().all(|entry| matches!(
             entry,
             MenuEntry::Item(item) if item.submenu.as_ref().is_some_and(|m| m.children.len() == 1)

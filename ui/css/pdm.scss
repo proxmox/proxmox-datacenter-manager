@@ -408,6 +408,12 @@
     display: inline-block;
 }
 
+.pwt-nav-menu .pdm-nav-folder-ancestor {
+    opacity: 0.7;
+    cursor: default;
+    pointer-events: none;
+}
+
 .pwt-nav-menu .pwt-nav-link.active{
     .fa-cdrom:before,
     .fa-memory:before,
