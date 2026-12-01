@@ -105,8 +105,17 @@
 
 .pdm-remote-folder {
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pwt-spacer-1);
     // a margin instead of a space, which the link would underline
-    > .fa { margin-inline-end: var(--pwt-spacer-1); }
+    > a > .fa { margin-inline-end: var(--pwt-spacer-1); }
+    > .pdm-remote-unfiled {
+        color: var(--pwt-color);
+        opacity: .7;
+    }
+    // the move button stays in the background until it is pointed at or focused
+    .pwt-action-icon:not(:hover, :focus-visible) { opacity: .7; }
 }
 
 .pdm-folder-status {

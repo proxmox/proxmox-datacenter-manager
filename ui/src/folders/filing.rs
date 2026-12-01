@@ -20,7 +20,9 @@ use pwt::widget::form::{
     DisplayField, FormContext, ManagedField, ManagedFieldContext, ManagedFieldMaster,
     ManagedFieldScopeExt, ManagedFieldState,
 };
-use pwt::widget::{Container, Fa, FieldPosition, GridPicker, Row, error_message};
+use pwt::widget::{
+    ActionIcon, Container, Fa, FieldPosition, GridPicker, Row, Tooltip, error_message,
+};
 use pwt_macros::widget;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
@@ -28,7 +30,7 @@ use yew::virtual_dom::Key;
 
 use super::manager::{DIALOG_WIDTH, input_panel};
 use super::review::{ReviewProps, Source, add_review, outdated, reviewed_acl_digest};
-use super::{FolderCatalog, Placement};
+use super::{FolderCatalog, Placement, may_move_remote};
 use crate::RemoteListCacheEntry;
 use crate::renderer::{remote_icon, remote_type_short_name};
 
@@ -383,6 +385,72 @@ pub(crate) fn move_dialog(
             {target}
             {done}
         />
+    }
+}
+
+#[derive(Properties, PartialEq)]
+pub(crate) struct RemoteFolderProps {
+    pub remote: AttrValue,
+}
+
+/// The home folder of a remote next to the title of its page: a link to the folder page, named by
+/// the folder and labeled with its path. Who may file the remote can move it from there, also an
+/// unfiled one while there are folders to move it to. Others get nothing for an unfiled remote, or
+/// for one in a folder they may not read.
+#[function_component]
+pub(crate) fn RemoteFolder(props: &RemoteFolderProps) -> Html {
+    let catalog = use_context::<FolderCatalog>().unwrap_or_default();
+    let acl = use_context::<AclContext>();
+    let moving = use_state(|| false);
+    let Some(remote) = catalog.remotes().iter().find(|r| r.id == *props.remote) else {
+        return Html::default();
+    };
+    let home = remote
+        .folder
+        .as_deref()
+        .and_then(|path| catalog.folder(path))
+        .filter(|f| f.openable());
+    let acl = acl.filter(|acl| may_move_remote(&catalog, acl, &remote.id));
+    let location = match (home, remote.folder.is_none(), &acl) {
+        (Some(home), _, _) => Some(html! {
+            <a
+                class="pdm-text-link"
+                href={home.href()}
+                title={home.path().to_owned()}
+                aria-label={home.path().to_owned()}
+            >
+                <i class="fa fa-folder" aria-hidden="true"/>
+                {home.name()}
+            </a>
+        }),
+        // Only show "No folder" for genuinely unfiled remotes, never when a filed remote's home
+        // is absent or hidden from the catalog.
+        (None, true, Some(_)) => {
+            Some(html! { <span class="pdm-remote-unfiled">{tr!("No folder")}</span> })
+        }
+        (None, false, Some(_)) => None,
+        (None, _, None) => return Html::default(),
+    };
+    let action = acl.as_ref().map(|_| {
+        let moving = moving.clone();
+        Tooltip::new(
+            ActionIcon::new("fa fa-share")
+                .tabindex(0)
+                .aria_label(tr!("Move"))
+                .on_activate(move |_| moving.set(true)),
+        )
+        .tip(tr!("Move"))
+    });
+    let dialog = acl.filter(|_| *moving).map(|acl| {
+        let done = Callback::from(move |()| moving.set(false));
+        move_dialog(&catalog, &acl, &remote.id, MoveTarget::Picked, done)
+    });
+    html! {
+        <span class="pdm-remote-folder pwt-font-body-medium">
+            {for location}
+            {for action}
+            {for dialog}
+        </span>
     }
 }
 

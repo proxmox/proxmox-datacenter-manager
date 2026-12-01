@@ -320,37 +320,6 @@ pub(crate) fn FolderPath(props: &PathProps) -> Html {
     html! { {path.unwrap_or_default()} }
 }
 
-#[derive(Properties, PartialEq)]
-pub(crate) struct RemoteFolderProps {
-    pub remote: AttrValue,
-}
-
-/// A link to the page of a remote's home folder, named by the folder and labeled with its path, or
-/// nothing if the remote is unfiled or the caller may not read its folder.
-#[function_component]
-pub(crate) fn RemoteFolder(props: &RemoteFolderProps) -> Html {
-    let catalog = use_context::<FolderCatalog>().unwrap_or_default();
-    let remote = catalog.remotes().iter().find(|r| r.id == *props.remote);
-    let home = remote
-        .and_then(|r| r.folder.as_deref())
-        .and_then(|path| catalog.folder(path))
-        .filter(|f| f.openable());
-    let Some(home) = home else {
-        return Html::default();
-    };
-    html! {
-        <a
-            class="pdm-text-link pdm-remote-folder pwt-font-body-medium"
-            href={home.href()}
-            title={home.path().to_owned()}
-            aria-label={home.path().to_owned()}
-        >
-            <i class="fa fa-folder" aria-hidden="true"/>
-            {home.name()}
-        </a>
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

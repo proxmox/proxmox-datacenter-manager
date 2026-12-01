@@ -54,8 +54,8 @@ use pwt::{
     props::StorageLocation,
     state::NavigationContainer,
     widget::{
-        AlertDialog, Button, Column, Container, MessageBox, MiniScrollMode, TabBarItem, TabPanel,
-        Tooltip,
+        AlertDialog, Button, Column, Container, MessageBox, MiniScrollMode, Row, TabBarItem,
+        TabPanel, Tooltip,
     },
 };
 
@@ -219,19 +219,67 @@ pub(crate) struct DisabledRemoteProps {
     pub remote: AttrValue,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DisabledDialog {
+    Edit,
+    Move,
+}
+
 /// The panel of a disabled remote, which is not queried and so has nothing else to show.
 #[function_component]
 pub(crate) fn DisabledRemote(props: &DisabledRemoteProps) -> Html {
-    let editing = use_state(|| false);
+    let dialog_state = use_state(|| None::<DisabledDialog>);
+    let catalog = use_context::<crate::folders::FolderCatalog>().unwrap_or_default();
     let acl = use_context::<AclContext>();
     let may_edit = acl
         .as_ref()
         .is_some_and(|acl| acl.check_privs(&["resource", &props.remote], PRIV_RESOURCE_MODIFY));
+    let may_move = acl
+        .as_ref()
+        .is_some_and(|acl| crate::folders::may_move_remote(&catalog, acl, &props.remote));
 
-    let dialog = (*editing).then(|| {
-        let editing = editing.clone();
-        edit_remote::EditRemote::new(&props.remote).on_done(move |_| editing.set(false))
-    });
+    let dialog = match (*dialog_state, &acl) {
+        (Some(DisabledDialog::Edit), _) => {
+            let dialog_state = dialog_state.clone();
+            Some(
+                edit_remote::EditRemote::new(&props.remote)
+                    .on_done(move |_| dialog_state.set(None))
+                    .into(),
+            )
+        }
+        (Some(DisabledDialog::Move), Some(acl)) if may_move => {
+            let dialog_state = dialog_state.clone();
+            Some(crate::folders::move_dialog(
+                &catalog,
+                acl,
+                &props.remote,
+                crate::folders::MoveTarget::Picked,
+                Callback::from(move |()| dialog_state.set(None)),
+            ))
+        }
+        _ => None,
+    };
+
+    let actions = Row::new()
+        .gap(2)
+        .with_child(
+            Tooltip::new(
+                Button::new(tr!("Edit"))
+                    .class(ColorScheme::Primary)
+                    .disabled(!may_edit)
+                    .on_activate({
+                        let dialog_state = dialog_state.clone();
+                        move |_| dialog_state.set(Some(DisabledDialog::Edit))
+                    }),
+            )
+            .tip((!may_edit).then(|| tr!("Requires the {0} privilege", "Resource.Modify"))),
+        )
+        .with_optional_child(may_move.then(|| {
+            Button::new(tr!("Move")).on_activate({
+                let dialog_state = dialog_state.clone();
+                move |_| dialog_state.set(Some(DisabledDialog::Move))
+            })
+        }));
 
     Column::new()
         .class(pwt::css::FlexFit)
@@ -243,15 +291,7 @@ pub(crate) fn DisabledRemote(props: &DisabledRemoteProps) -> Html {
             tr!("Remote '{0}' is disabled.", props.remote),
             None,
         )))
-        .with_child(
-            Tooltip::new(
-                Button::new(tr!("Edit"))
-                    .class(ColorScheme::Primary)
-                    .disabled(!may_edit)
-                    .on_activate(move |_| editing.set(true)),
-            )
-            .tip((!may_edit).then(|| tr!("Requires the {0} privilege", "Resource.Modify"))),
-        )
+        .with_child(actions)
         .with_optional_child(dialog)
         .into()
 }

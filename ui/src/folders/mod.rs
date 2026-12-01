@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use pdm_api_types::PRIV_ACCESS_MODIFY;
 use pdm_api_types::folders::{
     FolderListEntry, folder_acl_path, folder_ancestry, folder_name, folder_order, folder_parent,
 };
 use pdm_api_types::remotes::{ListedRemote, RemoteType};
+use pdm_api_types::{PRIV_ACCESS_MODIFY, PRIV_RESOURCE_MODIFY};
 use pdm_client::ConfigDigest;
 use proxmox_yew_comp::AclContext;
 use pwt::prelude::*;
@@ -19,10 +19,12 @@ mod manager;
 mod placement;
 mod review;
 mod summary;
-pub(crate) use filing::{MoveTarget, add_existing_dialog, has_filing_candidates, move_dialog};
+pub(crate) use filing::{
+    MoveTarget, RemoteFolder, add_existing_dialog, has_filing_candidates, move_dialog,
+};
 pub(crate) use inventory::{FolderInventory, FolderUnavailable};
 pub(crate) use manager::FolderManager;
-pub(crate) use placement::{FolderPath, Placement, PlacementField, RemoteFolder};
+pub(crate) use placement::{FolderPath, Placement, PlacementField};
 
 const ROUTE_PREFIX: &str = "folder:";
 
@@ -50,6 +52,13 @@ pub(crate) fn join_path(parent: &str, name: &str) -> String {
 /// Whether `acl` allows filing or moving remotes between folders.
 pub(crate) fn may_file(acl: &AclContext) -> bool {
     acl.check_privs(&["access", "acl"], PRIV_ACCESS_MODIFY)
+}
+
+/// Whether `acl` allows moving `remote` and `catalog` has any folder to move it to or from.
+pub(crate) fn may_move_remote(catalog: &FolderCatalog, acl: &AclContext, remote: &str) -> bool {
+    catalog.folders().next().is_some()
+        && may_file(acl)
+        && acl.check_privs(&["resource", remote], PRIV_RESOURCE_MODIFY)
 }
 
 /// The folder whose page shows a component, which limits its data to that folder's subtree.
