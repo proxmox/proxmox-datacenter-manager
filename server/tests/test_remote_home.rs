@@ -1,5 +1,6 @@
 use anyhow::Error;
 use http::StatusCode;
+use pdm_api_types::ConfigDigest;
 use pdm_api_types::remotes::{DeletableRemoteProperty, Remote, RemoteUpdater};
 use pdm_config::folders;
 use proxmox_router::RpcEnvironment;
@@ -75,6 +76,17 @@ fn filed_remote(app: &PdmApplication) -> Result<(), Error> {
         "pve: onboard\n\tauthid admin@test!pdm\n\tnodes 10.0.0.1\n\ttoken secret\n\tfolder hidden\n\tdisable 1\n",
     )?)?;
     Ok(())
+}
+
+fn home(app: &PdmApplication) -> Result<Option<String>, Error> {
+    Ok(app.remote_config().read()?.0["onboard"].folder.clone())
+}
+
+fn move_to(folder: &str) -> RemoteUpdater {
+    RemoteUpdater {
+        folder: Some(folder.into()),
+        ..Default::default()
+    }
 }
 
 fn entry() -> Remote {
@@ -300,5 +312,113 @@ async fn access_admins_move_a_remote_into_a_nested_folder() -> Result<(), Error>
             "{folder}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn keeping_a_remote_in_its_folder_needs_no_current_review() -> Result<(), Error> {
+    let test = setup()?;
+    let app = &test.app;
+    filed_remote(app)?;
+    set_admin(true);
+    let (_, reviewed) = proxmox_access_control::acl::config()?;
+    common::set_acl(&format!(
+        "{RESOURCE_ADMIN}\nacl:0:/access/acl:{MANAGER}:Administrator\n\
+         acl:1:/folder/hidden:auditor@pdm:ResourceAuditor"
+    ))?;
+    update_remote(
+        "onboard".into(),
+        move_to("hidden"),
+        None,
+        None,
+        Some(reviewed),
+        &mut common::rpcenv_as(MANAGER, app),
+        app.clone(),
+    )?;
+    assert_eq!(home(app)?.as_deref(), Some("hidden"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stale_remote_config_is_reported_before_the_move_checks() -> Result<(), Error> {
+    let test = setup()?;
+    let app = &test.app;
+    filed_remote(app)?;
+    set_admin(false);
+    common::assert_http_error!(
+        update_remote(
+            "onboard".into(),
+            move_to("missing"),
+            None,
+            Some(ConfigDigest::from_slice("stale")),
+            None,
+            &mut common::rpcenv_as(MANAGER, app),
+            app.clone(),
+        ),
+        StatusCode::CONFLICT,
+        "remotes changed since the move was reviewed"
+    );
+    // non-move remote edits keep the generic modification check
+    let err = update_remote(
+        "onboard".into(),
+        RemoteUpdater::default(),
+        None,
+        Some(ConfigDigest::from_slice("stale")),
+        None,
+        &mut common::rpcenv_as(MANAGER, app),
+        app.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("detected modified configuration"),
+        "{err}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_folder_wins_over_clearing_the_folder() -> Result<(), Error> {
+    let test = setup()?;
+    let app = &test.app;
+    std::fs::write(
+        app.product_config().config_dir().join(folders::FILENAME),
+        "folder: hidden\n\nfolder: other\n",
+    )?;
+    filed_remote(app)?;
+    set_admin(true);
+    update_remote(
+        "onboard".into(),
+        move_to("other"),
+        Some(vec![DeletableRemoteProperty::Folder]),
+        None,
+        None,
+        &mut common::rpcenv_as(MANAGER, app),
+        app.clone(),
+    )?;
+    assert_eq!(home(app)?.as_deref(), Some("other"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn corrupt_remote_config_reports_service_unavailable() -> Result<(), Error> {
+    let test = setup()?;
+    let app = &test.app;
+    std::fs::write(
+        app.product_config().config_dir().join("remotes.cfg"),
+        "not a valid section config\n",
+    )?;
+    common::assert_http_error!(
+        update_remote(
+            "onboard".into(),
+            move_to("hidden"),
+            None,
+            None,
+            None,
+            &mut common::rpcenv_as("root@pam", app),
+            app.clone(),
+        ),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "remote configuration unavailable"
+    );
     Ok(())
 }

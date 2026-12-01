@@ -792,8 +792,9 @@ async fn delete_remote_token(remote: &Remote) -> Result<(), Error> {
         permission: &Permission::Privilege(&["resource", "{id}"], PRIV_RESOURCE_MODIFY, false),
     },
 )]
-/// Update an existing managed remote. A move to another folder is refused if the access control
-/// list changed since the one of `acl-digest`, against which the caller reviewed the move.
+/// Update an existing managed remote. A move to another folder is refused with 409 Conflict if the
+/// remote configuration changed since `digest` or the access control list changed since
+/// `acl-digest`, against which the caller reviewed the move.
 pub fn update_remote(
     id: String,
     updater: RemoteUpdater,
@@ -809,30 +810,28 @@ pub fn update_remote(
         }
     }
 
-    let _remote_lock = pdm_config::remotes::lock_remote(&id)?;
-    let locked = LockedPlacement::with_remotes(&app, auth_id(rpcenv)?)?;
-    locked.check(&["resource", &id], PRIV_RESOURCE_MODIFY)?;
-    if updater.folder.is_some()
+    let changes_home = updater.folder.is_some()
         || delete
-            .iter()
-            .flatten()
-            .any(|prop| *prop == DeletableRemoteProperty::Folder)
-    {
-        locked.check_home_change(updater.folder.as_deref())?;
-    }
+            .as_ref()
+            .is_some_and(|props| props.contains(&DeletableRemoteProperty::Folder));
+    let locked = LockedPlacement::changing_remotes(&app, auth_id(rpcenv)?, [id.as_str()])?;
     let (current, config_digest) = locked.remote_config()?;
-    config_digest.detect_modification(digest.as_ref())?;
+    if changes_home {
+        LockedPlacement::check_reviewed(config_digest, digest.as_ref(), "remotes")?;
+    } else {
+        config_digest.detect_modification(digest.as_ref())?;
+    }
 
     let mut remotes = current.clone();
     let entry = remotes
         .get_mut(&id)
         .ok_or_else(|| http_err!(NOT_FOUND, "no such remote {id:?}"))?;
 
-    let old = entry.folder.clone();
+    let mut home = updater.folder.map(Some);
     if let Some(delete) = delete {
         for delete_prop in delete {
             match delete_prop {
-                DeletableRemoteProperty::Folder => entry.folder = None,
+                DeletableRemoteProperty::Folder => home = home.or(Some(None)),
                 DeletableRemoteProperty::WebUrl => {
                     entry.web_url = None;
                 }
@@ -859,26 +858,15 @@ pub fn update_remote(
     if updater.disable.is_some() {
         entry.disable = updater.disable;
     }
-    if updater.folder.is_some() {
-        entry.folder = updater.folder;
-    }
-    let new = entry.folder.clone();
-    // Folder grants are only added under the folder lock held here, so the reviewed changes of
-    // inherited permissions are the ones the move makes. Deleting a user or token removes its
-    // entries under the ACL lock alone, which affects only the deleted auth ID.
-    if let Some(reviewed) = acl_digest.filter(|_| old != new) {
-        if proxmox_access_control::acl::config()?.1 != reviewed {
-            http_bail!(CONFLICT, "permissions changed since the move was reviewed");
+    let moves = match home {
+        Some(folder) => {
+            Some(locked.move_remotes(&mut remotes, folder.as_deref(), acl_digest.as_ref())?)
         }
-    }
+        None => None,
+    };
     pdm_config::remotes::save_config(remotes)?;
-    if old != new {
-        log::info!(
-            "{} moved remote '{id}' from '{}' to '{}'",
-            locked.auth_id(),
-            old.as_deref().unwrap_or("/"),
-            new.as_deref().unwrap_or("/")
-        );
+    if let Some(moves) = moves {
+        moves.log();
     }
     Ok(())
 }

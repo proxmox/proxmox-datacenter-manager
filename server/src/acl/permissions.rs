@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
@@ -5,11 +6,13 @@ use anyhow::Error;
 use proxmox_access_control::acl::{self, AclTree};
 use proxmox_access_control::init::AccessControlConfig as _;
 use proxmox_product_config::ApiLockGuard;
-use proxmox_router::{UserInformation, http_err};
+use proxmox_router::{UserInformation, http_bail, http_err};
 
 use pdm_api_types::folders::folder_is_below;
 use pdm_api_types::remotes::Remote;
-use pdm_api_types::{AccessControlConfig, Authid, ConfigDigest, acl_path_components};
+use pdm_api_types::{
+    AccessControlConfig, Authid, ConfigDigest, PRIV_RESOURCE_MODIFY, acl_path_components,
+};
 use proxmox_section_config::typed::SectionConfigData;
 
 use super::Access;
@@ -261,13 +264,39 @@ impl PlacementPermissions {
     }
 }
 
-/// Serializes a validated folder reference with removal of its destination.
+/// Serializes changes to folder and remote placement against concurrent folder removal, remote
+/// edits, and permission reviews.
 ///
 /// Dereferences to the caller's privileges, evaluated against the locked configuration.
 pub(crate) struct LockedPlacement {
     access: Access,
     folders: ApiLockGuard,
     _remotes: Option<ApiLockGuard>,
+    changing: Vec<(String, ApiLockGuard)>,
+}
+
+/// Remote moves prepared by [`LockedPlacement::move_remotes`], to log once saved.
+pub(crate) struct Moves {
+    caller: Authid,
+    folder: Option<String>,
+    moved: Vec<(String, Option<String>)>,
+}
+
+impl Moves {
+    pub fn is_empty(&self) -> bool {
+        self.moved.is_empty()
+    }
+
+    pub fn log(&self) {
+        let target = self.folder.as_deref().unwrap_or("/");
+        for (id, previous) in &self.moved {
+            log::info!(
+                "{} moved remote '{id}' from '{}' to '{target}'",
+                self.caller,
+                previous.as_deref().unwrap_or("/"),
+            );
+        }
+    }
 }
 
 impl LockedPlacement {
@@ -281,6 +310,49 @@ impl LockedPlacement {
         Self::lock(app, caller, Some(remotes))
     }
 
+    /// Lock changes of the remotes `ids`, then the configuration like [`Self::with_remotes`]. Each
+    /// remote is locked once and in a fixed order, so that callers locking several cannot
+    /// deadlock. Refused unless each remote exists and the caller may modify it.
+    ///
+    /// Blocks while waiting for per-remote and configuration locks; async handlers should call
+    /// this on a blocking thread.
+    pub fn changing_remotes<'a>(
+        app: &PdmApplication,
+        caller: Authid,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, Error> {
+        let ids = BTreeSet::from_iter(ids);
+        // Check existence before creating per-ID lock files so nonexistent IDs leave no
+        // `.remote-<id>.lock` files behind; re-check after taking all locks below.
+        if !ids.is_empty() {
+            let _remotes = app.remote_config().lock()?;
+            let (existing, _) = app.remote_config().read().map_err(|err| {
+                log::error!("remotes.cfg: {err:#}");
+                PlacementError::Remotes
+            })?;
+            for id in &ids {
+                if !existing.contains_key(*id) {
+                    http_bail!(NOT_FOUND, "no such remote '{id}'");
+                }
+            }
+        }
+        let changing = ids
+            .into_iter()
+            .map(|id| Ok((id.to_string(), app.remote_config().lock_remote(id)?)))
+            .collect::<Result<_, Error>>()?;
+        let locked = Self {
+            changing,
+            ..Self::with_remotes(app, caller)?
+        };
+        for (id, _) in &locked.changing {
+            if !locked.remotes()?.contains_key(id) {
+                http_bail!(NOT_FOUND, "no such remote '{id}'");
+            }
+            locked.check(&["resource", id], PRIV_RESOURCE_MODIFY)?;
+        }
+        Ok(locked)
+    }
+
     fn lock(
         app: &PdmApplication,
         caller: Authid,
@@ -291,6 +363,7 @@ impl LockedPlacement {
             access: Access::loaded(caller, app)?,
             folders,
             _remotes: remotes,
+            changing: Vec::new(),
         })
     }
 
@@ -304,6 +377,54 @@ impl LockedPlacement {
             self.require_folder(folder)?;
         }
         Ok(())
+    }
+
+    /// Refuse a move with 409 Conflict if `reviewed` was given and does not match the `current`
+    /// revision of `what`.
+    pub fn check_reviewed(
+        current: &ConfigDigest,
+        reviewed: Option<&ConfigDigest>,
+        what: &str,
+    ) -> Result<(), Error> {
+        if let Some(reviewed) = reviewed {
+            if current != reviewed {
+                http_bail!(CONFLICT, "{what} changed since the move was reviewed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Move the remotes locked for a change into `folder`, or out of their folder with `None`, in
+    /// `remotes` as read under this lock. Refused if a remote moves and the access control list
+    /// changed since `reviewed`, the revision against which the caller reviewed the moves.
+    pub fn move_remotes(
+        &self,
+        remotes: &mut SectionConfigData<Remote>,
+        folder: Option<&str>,
+        reviewed: Option<&ConfigDigest>,
+    ) -> Result<Moves, Error> {
+        self.check_home_change(folder)?;
+        let mut moved = Vec::new();
+        for (id, _) in &self.changing {
+            let Some(entry) = remotes.get_mut(id) else {
+                http_bail!(NOT_FOUND, "no such remote '{id}'");
+            };
+            if entry.folder.as_deref() != folder {
+                let previous = std::mem::replace(&mut entry.folder, folder.map(str::to_string));
+                moved.push((id.clone(), previous));
+            }
+        }
+        // Folder grants are only added under the folder lock held here, so the reviewed changes of
+        // inherited permissions are the ones the moves make. Deleting a user or token removes its
+        // entries under the ACL lock alone, which affects only the deleted auth ID.
+        if !moved.is_empty() {
+            Self::check_reviewed(&acl::config()?.1, reviewed, "permissions")?;
+        }
+        Ok(Moves {
+            caller: self.auth_id().clone(),
+            folder: folder.map(str::to_string),
+            moved,
+        })
     }
 }
 
