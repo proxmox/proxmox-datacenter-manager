@@ -159,7 +159,7 @@ impl PlacementIndex {
 }
 
 /// The revision of a configuration file.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Stamp {
     Untracked,
     Missing,
@@ -190,7 +190,7 @@ impl Stamp {
         }
     }
 
-    fn cacheable(&self) -> bool {
+    pub(crate) fn cacheable(&self) -> bool {
         matches!(self, Self::Missing | Self::File { .. })
     }
 }

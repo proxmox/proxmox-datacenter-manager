@@ -128,3 +128,57 @@ async fn placement_is_refused_once_the_acl_file_was_replaced() -> Result<(), Err
     assert!(access.may_audit(&["resource", "pve"]));
     Ok(())
 }
+
+#[tokio::test]
+async fn acl_cache_reloads_when_replaced_with_same_mtime() -> Result<(), Error> {
+    let test = common::exclusive_app(common::TestApplication::new);
+    let app = &test.app;
+    let acl_path = common::test_setup().join("acl.cfg");
+    let reader: Authid = "reader@pdm".parse()?;
+
+    let grant = "acl:1:/access/acl:reader@pdm:Auditor";
+    common::set_acl(grant)?;
+    let mtime = std::fs::metadata(&acl_path)?.modified()?;
+    assert_ne!(
+        Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
+        0
+    );
+
+    // Replace acl.cfg while restoring the exact mtime, reproducing coarse filesystem timestamp
+    // ticks where consecutive atomic replacements share the same (st_mtime, st_mtime_nsec).
+    let set_acl_same_mtime = |raw: &str| -> Result<(), Error> {
+        common::set_acl(raw)?;
+        std::fs::File::options()
+            .write(true)
+            .open(&acl_path)?
+            .set_modified(mtime)?;
+        assert_eq!(std::fs::metadata(&acl_path)?.modified()?, mtime);
+        Ok(())
+    };
+
+    set_acl_same_mtime("")?;
+    assert_eq!(
+        Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
+        0
+    );
+
+    set_acl_same_mtime(grant)?;
+    assert_ne!(
+        Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
+        0
+    );
+
+    // Removing acl.cfg must also drop cached entries rather than serving the previous tree.
+    std::fs::remove_file(&acl_path)?;
+    assert_eq!(
+        Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
+        0
+    );
+
+    set_acl_same_mtime(grant)?;
+    assert_ne!(
+        Access::for_caller(reader, app)?.privs(&["access", "acl"]),
+        0
+    );
+    Ok(())
+}

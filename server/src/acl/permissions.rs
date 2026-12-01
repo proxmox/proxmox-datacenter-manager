@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::Error;
 use proxmox_access_control::acl::{self, AclTree};
@@ -33,6 +33,33 @@ fn acl_revision() -> Stamp {
         .map_or(Stamp::Untracked, |path| Stamp::read(path))
 }
 
+/// Load the ACL tree, reusing the last parsed copy while the file's revision [`Stamp`] is
+/// unchanged. Keying on device, inode, length, and mtime (plus file absence) avoids stale reads
+/// when `acl.cfg` is replaced or removed within one coarse filesystem timestamp tick.
+fn cached_acl() -> Result<(Stamp, Arc<AclTree>), Error> {
+    static CACHE: RwLock<Option<(Stamp, Arc<AclTree>)>> = RwLock::new(None);
+    let before = acl_revision();
+    if before.cacheable() {
+        if let Some((revision, acl)) = CACHE.read().unwrap().as_ref() {
+            if *revision == before {
+                return Ok((before, Arc::clone(acl)));
+            }
+        }
+    }
+    for _ in 0..3 {
+        let before = acl_revision();
+        let acl = Arc::new(acl::config()?.0);
+        let after = acl_revision();
+        if before == after {
+            if before.cacheable() {
+                *CACHE.write().unwrap() = Some((before.clone(), Arc::clone(&acl)));
+            }
+            return Ok((before, acl));
+        }
+    }
+    Err(PlacementError::Changing.into())
+}
+
 /// One authorization snapshot. Ordinary namespaces need no remote or folder configuration.
 pub struct PlacementPermissions {
     acl: Arc<AclTree>,
@@ -52,9 +79,9 @@ enum Placement {
 
 impl PlacementPermissions {
     pub fn new(app: &PdmApplication) -> Result<Arc<Self>, Error> {
-        let revision = acl_revision();
+        let (revision, acl) = cached_acl()?;
         Ok(Arc::new(Self {
-            acl: acl::cached_config()?,
+            acl,
             placement: Placement::Cached(app.clone(), revision, OnceLock::new()),
         }))
     }
@@ -62,7 +89,7 @@ impl PlacementPermissions {
     pub(super) fn loaded(app: &PdmApplication) -> Result<Arc<Self>, Error> {
         for _ in 0..2 {
             let revision = acl_revision();
-            let acl = acl::cached_config()?;
+            let acl = Arc::new(acl::config()?.0);
             let index = PlacementIndex::load(app.product_config(), app.remote_config());
             if acl_revision() == revision {
                 let placement = Placement::Loaded(Box::new(index));
