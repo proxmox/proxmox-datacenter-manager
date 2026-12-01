@@ -37,7 +37,7 @@ use types::*;
 pub mod types {
     pub use proxmox_access_control::types::{User, UserWithTokens};
 
-    pub use pdm_api_types::remotes::Remote;
+    pub use pdm_api_types::remotes::{ListedRemote, Remote};
     pub use pdm_api_types::{
         AclListItem, Authid, ConfigurationState, NodePowerCommand, RemoteUpid,
     };
@@ -133,7 +133,7 @@ pub struct PveListStoragesFilter {
 
 impl<T: HttpApiClient> PdmClient<T> {
     /// List the remotes, optionally limited to a folder subtree.
-    pub async fn list_remotes(&self, folder: Option<&str>) -> Result<Vec<Remote>, Error> {
+    pub async fn list_remotes(&self, folder: Option<&str>) -> Result<Vec<ListedRemote>, Error> {
         let path = ApiPathBuilder::new("/api2/extjs/remotes/remote")
             .maybe_arg("folder", &folder)
             .build();

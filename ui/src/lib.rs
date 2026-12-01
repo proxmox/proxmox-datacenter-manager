@@ -4,7 +4,7 @@ use gloo_utils::format::JsValueSerdeExt;
 use gloo_utils::window;
 use js_sys::{Array, JsString, Object};
 use pdm_api_types::remote_updates::RemoteUpdateSummary;
-use pdm_api_types::remotes::RemoteType;
+use pdm_api_types::remotes::{ListedRemote, RemoteType};
 use pdm_api_types::resource::AsResourceView;
 use pdm_api_types::subscription::PdmSubscriptionInfo;
 use proxmox_deb_version::Version;
@@ -117,17 +117,17 @@ pub fn shown_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct RemoteList(Vec<pdm_client::types::Remote>);
+pub struct RemoteList(Vec<ListedRemote>);
 
-impl From<Vec<pdm_client::types::Remote>> for RemoteList {
-    fn from(mut value: Vec<pdm_client::types::Remote>) -> Self {
+impl From<Vec<ListedRemote>> for RemoteList {
+    fn from(mut value: Vec<ListedRemote>) -> Self {
         value.retain(|remote| !remote.is_disabled());
         Self(value)
     }
 }
 
 impl std::ops::Deref for RemoteList {
-    type Target = [pdm_client::types::Remote];
+    type Target = [ListedRemote];
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -168,7 +168,7 @@ pub(crate) fn get_remote<C: yew::Component>(
 ) -> Option<pdm_client::types::Remote> {
     for remote in get_remote_list(link)?.iter() {
         if remote.id == id {
-            return Some(remote.clone());
+            return Some(remote.remote.clone());
         }
     }
 

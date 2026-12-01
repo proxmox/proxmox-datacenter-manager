@@ -4,7 +4,7 @@ use std::rc::Rc;
 use pdm_api_types::folders::{
     FolderListEntry, folder_acl_path, folder_ancestry, folder_name, folder_order, folder_parent,
 };
-use pdm_api_types::remotes::{Remote, RemoteType};
+use pdm_api_types::remotes::{ListedRemote, RemoteType};
 use pdm_client::ConfigDigest;
 use pwt::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ impl CatalogData {
     pub fn new(
         folders: Vec<FolderListEntry>,
         digest: Option<ConfigDigest>,
-        remotes: &[Remote],
+        remotes: &[ListedRemote],
     ) -> Self {
         let remotes = remotes
             .iter()

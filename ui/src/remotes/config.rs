@@ -14,7 +14,7 @@ use crate::remotes::remove_remote::RemoveRemote;
 use crate::remotes::{remote_status_display, updates};
 
 use pdm_api_types::folders::folder_relative;
-use pdm_api_types::remotes::{Remote, RemoteStatusSummary};
+use pdm_api_types::remotes::{ListedRemote, Remote, RemoteStatusSummary};
 use pdm_api_types::resource::RemoteStatus;
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY};
 use proxmox_yew_comp::AclContext;
@@ -124,7 +124,7 @@ pub enum Msg {
     RemoveItem(bool),
     /// The loaded remotes and their status.
     Loaded(
-        Result<Vec<Remote>, String>,
+        Result<Vec<ListedRemote>, String>,
         Result<Vec<RemoteStatusSummary>, String>,
     ),
     UpdateAcl(AclContext),
@@ -282,9 +282,9 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                         self.store.write().set_data(
                             remotes
                                 .into_iter()
-                                .map(|remote| RemoteEntry {
-                                    status: status.remove(&remote.id),
-                                    remote,
+                                .map(|entry| RemoteEntry {
+                                    status: status.remove(&entry.id),
+                                    remote: entry.remote,
                                 })
                                 .collect(),
                         );

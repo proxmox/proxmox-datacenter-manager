@@ -20,7 +20,7 @@ use proxmox_yew_comp::{
 };
 
 use pdm_api_types::folders::FolderListEntry;
-use pdm_api_types::remotes::Remote;
+use pdm_api_types::remotes::ListedRemote;
 use pdm_api_types::views::ViewConfig;
 use pdm_ui::folders::{CatalogCache, CatalogData, CatalogProvider, CatalogStatus, FolderCatalog};
 use pdm_ui::{
@@ -28,7 +28,7 @@ use pdm_ui::{
     ViewListContext, check_pdm_subscription, pdm_subscription_alert,
 };
 
-type MsgRemoteList = Result<Vec<Remote>, proxmox_client::Error>;
+type MsgRemoteList = Result<Vec<ListedRemote>, proxmox_client::Error>;
 type MsgFolderList =
     Result<(Vec<FolderListEntry>, Option<pdm_client::ConfigDigest>), proxmox_client::Error>;
 type MsgViewList = Result<Vec<String>, Error>;
