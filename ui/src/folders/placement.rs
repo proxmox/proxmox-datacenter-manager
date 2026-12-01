@@ -64,6 +64,7 @@ impl Placement {
             kind: self,
             catalog: catalog.clone(),
             object: None,
+            preset: None,
             editable: admin,
             sees_all: admin,
             large: false,
@@ -127,6 +128,8 @@ pub(crate) struct PlacementField {
     catalog: FolderCatalog,
     /// The placed object when editing one, `None` while creating it.
     object: Option<String>,
+    /// The folder a new object starts in.
+    preset: Option<String>,
     editable: bool,
     sees_all: bool,
     large: bool,
@@ -136,6 +139,12 @@ impl PlacementField {
     /// Edit the placement of the existing object `id`.
     pub(crate) fn object(mut self, id: impl Into<String>) -> Self {
         self.object = Some(id.into());
+        self
+    }
+
+    /// Start a new object in `folder`, for a dialog opened from the page of that folder.
+    pub(crate) fn preset(mut self, folder: Option<String>) -> Self {
+        self.preset = folder;
         self
     }
 
@@ -200,6 +209,7 @@ impl PlacementField {
             Combobox::new()
                 .items(choices.into())
                 .name(kind.field_name())
+                .default(self.preset.clone().map(AttrValue::from))
                 .placeholder(kind.empty())
                 .render_value(move |key: &AttrValue| match key.as_str() {
                     "" => kind.empty().into(),

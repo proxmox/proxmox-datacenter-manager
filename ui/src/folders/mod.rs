@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use pdm_api_types::PRIV_ACCESS_MODIFY;
 use pdm_api_types::folders::{
     FolderListEntry, folder_acl_path, folder_ancestry, folder_name, folder_order, folder_parent,
 };
 use pdm_api_types::remotes::{ListedRemote, RemoteType};
 use pdm_client::ConfigDigest;
+use proxmox_yew_comp::AclContext;
 use pwt::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +43,11 @@ pub(crate) fn join_path(parent: &str, name: &str) -> String {
         "" => name.to_owned(),
         parent => format!("{parent}/{name}"),
     }
+}
+
+/// Whether `acl` allows filing or moving remotes between folders.
+pub(crate) fn may_file(acl: &AclContext) -> bool {
+    acl.check_privs(&["access", "acl"], PRIV_ACCESS_MODIFY)
 }
 
 /// The folder whose page shows a component, which limits its data to that folder's subtree.

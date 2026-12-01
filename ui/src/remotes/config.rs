@@ -40,7 +40,7 @@ use proxmox_yew_comp::{
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
-use crate::folders::FolderCatalog;
+use crate::folders::{FolderCatalog, may_file};
 use crate::renderer::{empty_state, remote_icon};
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
@@ -325,9 +325,12 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             self.acl_context
                 .check_privs(&["resource", id], PRIV_RESOURCE_AUDIT)
         });
-        let can_remove_home = self
-            .acl_context
-            .check_privs(&["access", "acl"], pdm_api_types::PRIV_ACCESS_MODIFY)
+        let may_file = may_file(&self.acl_context);
+        // a remote added on a folder page is filed in that folder
+        let add_requires = (!may_add_or_remove)
+            .then_some("Resource.Modify")
+            .or_else(|| (self.folder.is_some() && !may_file).then_some("Access.Modify"));
+        let can_remove_home = may_file
             || !self.selection.selected_key().is_some_and(|key| {
                 self.store
                     .read()
@@ -353,7 +356,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 Tooltip::new(
                     MenuButton::new(tr!("Add"))
                         .show_arrow(true)
-                        .disabled(!may_add_or_remove)
+                        .disabled(add_requires.is_some())
                         .menu(
                             Menu::new()
                                 .with_item(
@@ -372,10 +375,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                                 ),
                         ),
                 )
-                .tip(
-                    (!may_add_or_remove)
-                        .then(|| tr!("Requires the {0} privilege", "Resource.Modify")),
-                ),
+                .tip(add_requires.map(|privilege| tr!("Requires the {0} privilege", privilege))),
             );
             toolbar.add_spacer();
             toolbar.add_child(

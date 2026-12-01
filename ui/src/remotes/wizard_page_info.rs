@@ -14,18 +14,17 @@ use pwt::{
     prelude::*,
     widget::{
         Column, Container, InputPanel, Row,
-        form::{Field, FormContext, FormContextObserver, InputType, RadioButton},
+        form::{Field, FormContext, FormContextObserver, Hidden, InputType, RadioButton},
     },
 };
 
-use pdm_api_types::PRIV_ACCESS_MODIFY;
 use pdm_api_types::remotes::{NodeUrl, REMOTE_ID_SCHEMA, Remote, RemoteType};
 
 use pwt_macros::builder;
 
 use super::connection_attempt::{ConnectionAttempt, attempt_mask, failure_notice};
 use super::wizard_page_connect::ConnectParams;
-use crate::folders::{FolderCatalog, Placement};
+use crate::folders::{FolderCatalog, FolderScope, Placement, may_file};
 use crate::{get_nodename, widget::RemoteRealmSelector};
 
 #[derive(Clone, PartialEq, Properties)]
@@ -62,6 +61,8 @@ pub struct PdmWizardPageInfo {
     scan_id: usize,
     acl: Option<AclContext>,
     catalog: FolderCatalog,
+    /// The folder page the wizard was opened from, which is where the new remote starts.
+    folder: Option<String>,
     _acl_handle: Option<ContextHandle<AclContext>>,
     _catalog_handle: Option<ContextHandle<FolderCatalog>>,
 }
@@ -271,6 +272,7 @@ impl Component for PdmWizardPageInfo {
             scan_id: 0,
             acl,
             catalog: catalog.unwrap_or_default(),
+            folder: FolderScope::of(ctx.link()),
             _acl_handle,
             _catalog_handle,
         }
@@ -470,13 +472,19 @@ impl Component for PdmWizardPageInfo {
                 "",
                 Field::new().name("authid").required(true),
             );
-        if let Some(acl) = &self.acl {
-            // only access administrators may file a remote
-            if acl.check_privs(&["access", "acl"], PRIV_ACCESS_MODIFY) {
-                Placement::RemoteHome
-                    .field(&self.catalog, acl)
-                    .add_to(&mut input_panel, &props.info.form_ctx);
-            }
+        if let Some(acl) = self.acl.as_ref().filter(|acl| may_file(acl)) {
+            Placement::RemoteHome
+                .field(&self.catalog, acl)
+                .preset(self.folder.clone())
+                .add_to(&mut input_panel, &props.info.form_ctx);
+        } else if let Some(folder) = &self.folder {
+            // Keep the folder preset if filing permission disappears while the folder-page wizard
+            // is open, so the server refuses the request instead of creating an unfiled remote.
+            input_panel.add_custom_child(
+                Hidden::new()
+                    .name("folder")
+                    .default(serde_json::Value::String(folder.clone())),
+            );
         }
         let content = Column::new()
             .class(FlexFit)
