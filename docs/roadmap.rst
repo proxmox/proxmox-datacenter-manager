@@ -68,12 +68,14 @@ Release History
 Proxmox Datacenter Manager 1.2
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+**Released 02. December 2026**
+
 -  Based on Debian Trixie (13.8)
 -  Latest 7.0 Kernel as stable default
 -  Kernel 7.3 as option
 -  ZFS 2.4
 
-.. _features_highlights:
+.. _features_highlights_1.2:
 
 Features (Highlights)
 ^^^^^^^^^^^^^^^^^^^^^
@@ -88,8 +90,11 @@ Features (Highlights)
 
       Each folder provides a dedicated overview page summarizing its remotes, nodes, guests,
       resource usage, and datastores alongside scoped **Guests**, **Remotes**, **Tasks**,
-      **Updates**, and **Firewall** tabs, Markdown **Notes**, and **Permissions**. Saved views can
-      also be scoped to a folder subtree with ``source-folder``.
+      **Updates**, and **Firewall** tabs, Markdown **Notes**, and **Permissions**. From a folder
+      page, administrators can add subfolders, file multiple existing remotes in one all-or-nothing
+      batch with a permission review grouped by source folder, or add a new remote with the folder
+      pre-selected; remotes can also be moved or unfiled directly from remote lists and remote page
+      titles. Saved views can be scoped to a folder subtree with ``source-folder``.
 
       Instead of maintaining permissions remote by remote, administrators can delegate access per
       folder on ``/folder/<path>`` (such as ``/folder/vienna/test``), propagating to subfolders
@@ -104,17 +109,19 @@ Features (Highlights)
       Administrators can open a virtual machine's graphical console (**noVNC**) or serial console
       (**xterm.js**) from the **Console** tab, while containers open directly in **xterm.js**. To
       keep a console visible while working elsewhere, it can also open in a separate window from
-      **More Actions** or a guest's right-click menu.
+      **More Actions**, a guest's right-click menu, or the inline **Open in New Window** button.
+      Inline virtual machine consoles reconnect automatically on the new node after a live
+      migration, and container terminals reopen when a stopped container starts again.
 
       Console access requires ``Sys.Console`` on the guest and Proxmox VE 9.1 or newer on its node.
-      Templates have no console.
+      ``xterm.js`` is offered only for virtual machines with a serial port, and templates have no
+      console.
 
 -  Bulk guest actions and basic guest configuration.
 
-      From the guest list, a remote, a node, or a view, administrators can use **Bulk Actions** to
-      filter and select items without pre-selecting anything. Depending on the guest state, you can
-      start or shut down guests, hibernate running virtual machines, or migrate guests to another
-      node on the same remote.
+      **Bulk Actions** in the guest list, a remote, a node, or a view lets administrators filter
+      and select guests without pre-selecting anything, then start or shut down guests, hibernate
+      running virtual machines, or migrate guests to another node of the same remote.
 
       For individual guests, **Config** allows changing common settings such as name, CPU, memory,
       startup settings, and protection, while showing pending changes that can be reverted until the
@@ -127,10 +134,9 @@ Features (Highlights)
       also be reviewed grouped by source package before an upgrade.
 
       On the Proxmox Datacenter Manager host, **Access Log** lets administrators filter or follow
-      API requests and count failures by
-      client or user without opening a shell.
+      API requests and count failures by client or user without opening a shell.
 
--  New dashboard widgets, widget options, and running migrations on the map.
+-  New dashboard widgets, expanded leaderboards, and running migrations on the map.
 
       The default dashboard now includes **Remote Updates**, and new widgets cover cluster and
       node status: **Nodes Needing Attention** flags offline nodes, HA maintenance or fencing
@@ -143,7 +149,7 @@ Features (Highlights)
       can be previewed without narrowing the dashboard. The map can display a running migration
       between two remotes when both locations are known and visible.
 
--  Ceph maintenance actions and Proxmox Backup Server datastore health.
+-  Ceph maintenance actions and Proxmox Backup Server datastore health and browsing.
 
       Administrators can set or clear global OSD flags such as ``noout`` and mark OSDs in or out,
       even if an OSD's own node is down through another online member. These actions require
@@ -163,142 +169,108 @@ Features (Highlights)
       With Proxmox VE 9.3 or newer, the list identifies remotes with the same cluster ID, and once
       that ID is known the add-remote wizard refuses to add the cluster again under another address.
 
-.. _changelog_overview:
+.. _changelog_overview_1.2:
 
 Changelog Overview
 ^^^^^^^^^^^^^^^^^^
 
-.. _enhancements_in_the_web_interface_gui:
+.. _enhancements_in_the_web_interface_gui_1.2:
 
 Enhancements in the Web Interface (GUI)
 '''''''''''''''''''''''''''''''''''''''
+
 - Group filed remotes below their folders in the navigation tree, link a remote's page title to its
   folder, add **Remotes > Folders** to manage folders, and add folder pages with a summary of
   remotes, nodes, guests, resource usage, and datastores alongside scoped **Guests**, **Remotes**,
-  **Tasks**, **Updates**, **Firewall**, Markdown **Notes**, and **Permissions** tabs.
-- Allow filing a remote when adding or editing it, showing changed inherited **Folder Permissions**
-  and affected views and requiring confirmation when permissions change. Offer folder paths in the
-  permission path picker and **Source Folder** in the view editor.
+  **Tasks**, **Updates**, **Firewall**, Markdown **Notes**, and **Permissions** tabs. Remember
+  expanded and collapsed folder states in the navigation tree across reloads, and display
+  inaccessible ancestor folders cleanly without section borders.
+- Streamline filing and moving remotes: add **Add > Existing Remotes** on a folder's **Remotes**
+  tab to file multiple remotes in one all-or-nothing request with a permission review grouped by
+  source folder, preset the current folder when adding a new remote from a folder page, offer add
+  actions directly in the empty-folder view, add **Add Subfolder** to folder page headers, move
+  remotes from remote lists and remote page titles (including disabled remote panels) instead of
+  the edit dialog, and split **Remove** on folder pages into **Remove from Folder** and **Remove
+  from Datacenter Manager**. Offer folder paths in the permission path picker and **Source Folder**
+  in the view editor.
+- Use consistent icons across the navigation tree, remote lists, trees, and page titles to
+  distinguish Proxmox VE clusters, standalone Proxmox VE nodes, and Proxmox Backup Server remotes.
 - Show remote links, type, version, node count, folder, and status (including collection errors) to
-  all users under **Remotes > Configuration**, while showing **Auth ID** and **Add**, **Edit**, and
-  **Remove** controls only to users with ``Resource.Modify``.
-- Show the same power and console menus in the guest list and a remote's resource tree, and add an
-  **Open Shell** action to Proxmox VE node rows (requiring ``Sys.Console`` on the node).
-- Add **Reconnect** and **Open in New Window** buttons to inline consoles, offer ``xterm.js`` only
-  for virtual machines with a serial port (while VM row menus open **noVNC** directly),
-  automatically reconnect inline VM consoles after a live migration, and reopen container terminals
-  when a stopped container starts again.
+  all users under **Remotes > Configuration**, while showing **Auth ID** and write actions only to
+  users with the required privileges. Wrap narrow remote panel headers so long remote IDs are not
+  truncated.
+- Show the same power and console menus in the guest list and a remote's resource tree, allow hard
+  stopping Proxmox VE guests, and add an **Open Shell** action to Proxmox VE node rows (requiring
+  ``Sys.Console`` on the node).
+- Add a **Console** tab per remote guest alongside **Reconnect** and **Open in New Window**
+  buttons, offer ``xterm.js`` only for virtual machines with a serial port (while VM row menus open
+  **noVNC** directly), automatically reconnect inline VM consoles after a live migration, reopen
+  container terminals when a stopped container starts again, and improve remote terminal connection
+  error messages.
 - Allow editing guest tags and notes, editing Proxmox VE node notes, and viewing tasks per guest or
-  node. Show up to two guest tags in lists before collapsing the rest, and apply bulk action tag
-  filters while typing with tag suggestions.
-- Show guest locks, node HA maintenance status, and container memory and swap in the correct units.
+  node. Show up to two guest tags directly after the guest name in lists and resource trees before
+  collapsing the rest, and apply bulk action tag filters while typing with tag suggestions.
+- Display more options and respect the correct default values for Proxmox VE guest configurations,
+  show guest locks, show node HA maintenance status in trees, node selectors, and node titles, and
+  display container memory and swap in the correct units.
+- In the migration dialog, omit the source node from the target list and clear the target endpoint
+  when switching to another remote.
 - Add **Nodes Needing Attention** and **Task List** widgets, and allow ranking running guests by
-  network and disk I/O rates in leaderboards. Allow switching leaderboard charts from a heatmap to
-  a line, area, or bar graph, open **Widget Options** in a dialog, and allow adding a comment to a
-  view.
+  memory, network, and disk I/O rates and storages or datastores by usage in leaderboards. Allow
+  switching leaderboard charts from a heatmap to a line, area, or bar graph, open **Widget
+  Options** in a dialog, allow adding a comment to a view, and show a dedicated empty dashboard
+  state when no remotes are configured.
 - Show warnings and running migrations on the map, load map locations immediately in the layout
   editor, and allow turning off night shading. A short migration or one whose destination cannot be
   identified may not appear.
 - Rework the Proxmox Backup Server datastore **Content** tab into a single multi-namespace tree
-  showing backup time, size, encryption, owner, comments, snapshot files, verification states
-  matching Proxmox Backup Server (rolled up per group and namespace), and a filter.
+  showing backup time, size, encryption, owner, sortable comments, snapshot files, verification
+  states matching Proxmox Backup Server (rolled up per group and namespace), and a filter.
 - Show a **New version** notice with a **Reload UI** button in the top bar when a newer web
   interface package is installed while the page is open.
 - Show installed packages and kernels in **Package Versions** and allow opening a shell on the
-  remote node. Refresh installed node versions when opening or reloading the remotes list, and
+  remote node. Refresh installed node versions when opening or reloading the remotes list, show an
+  unknown update status when fetching updates failed, allow reviewing pending changelogs and APT
+  update history for both the host and remote nodes, avoid hangs when sorting remote updates, and
   report unreachable nodes separately in the certificate check summary.
+- Add an **Access Log** tab and **APT History** view to the host administration panel, display the
+  current host uptime (`issue 7932 <https://bugzilla.proxmox.com/show_bug.cgi?id=7932>`__), add
+  priority, unit, and identifier filters to the host's structured **System Log** with reboot
+  markers, and show the progress of remote scanning and TLS probing in the add-remote wizard.
 - Add settings for the APT proxy, metrics interval, and task retention under **Configuration >
   Options** (see :ref:`node_options`). Reducing remote task retention permanently removes the older
   history.
-- Add **Change Password** to the user menu for ``pam`` and ``pdm`` accounts.
-- Add priority and systemd unit filters to the host's **System Log** and mark host reboots.
+- Add **Change Password** to the user menu for ``pam`` and ``pdm`` accounts, allow editing the
+  default ``pam`` and ``pdm`` realms and overriding the default username, disable removing
+  ``root@pam``, ask for confirmation before removing users or realms, and improve user panel email
+  validation, field grouping, and locale-independent expiry inputs.
+- Improve the automated installation UI: validate CIDRs with netmasks, email addresses, and future
+  token expiry dates, mark regenerating token secrets as dangerous, avoid unnecessary scrollbars on
+  token secret fields, and let panels shrink cleanly with narrower windows.
+- Filter ACME DNS plugins by their human-readable names instead of ID (`issue 7963
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7963>`__), use the correct validation delay maximum
+  for ACME plugins (`issue 7959 <https://bugzilla.proxmox.com/show_bug.cgi?id=7959>`__), and show
+  interface-specific tooltips in network configuration (`issue 7426
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7426>`__).
 - Keep guest and node task lists current when returning to them or closing the task viewer, and
   display the final log lines and error in the task viewer once a task finishes.
 - Hide or disable actions without the required privileges (evaluating folder-inherited permissions
   without per-object requests), keep tooltips explaining why guest and bulk actions are unavailable
   readable, check the task's guest or node before offering task log links, and clear cached data on
   logout.
-- Show memory, storage, and CPU gauges as unavailable instead of 0% in views without node or storage
-  capacity, keep the guest config toolbar visible while scrolling, and preserve table sort order
-  across reloads and status banners.
-- Improve dark-mode contrast, navigation in narrow windows, and Firefox submenu scrolling.
-- Add a “Shell” tab per remote guest that allows access to the guests console.
-- Multiple improvements for the auto installation UI.
-
-      Add missing keys and avoid unnecessary log lines, remove unnecessary height property to avoid
-      a scroll bar on token secret fields and mark regenerating token secrets as dangerous.
-
-      A CIDR without a netmask is now reject and auto installation configs are more thoroughly
-      validate in the UI.
-
-      A token expiry that is in the past or is malformed is now rejected, email schema checks are
-      kept in place.
-
-- In the migrate dialog do not show the source node as a target node and clear the target endpoint
-  if a different remote is selected.
-- Vertically center gauge charts.
-- Add a structured log view that allows filtering by severity, unit, and identifier.
-- Show a special empty dashboard state when no remotes are configured.
-- Improve the contrast of visited links in the documentation.
-- Show an “unknown” update status for remotes were fetching updates failed.
-- Show the progress of remote scanning and TLS probing requests in the wizzard for adding remotes.
-- Render the tags of a guest directly after their name in a remote's resource tree.
--  Show the HA maintenance mode status of a node in the Proxmox VE and resource tree, in node
-  selectors, and the title of the node panel.
-- Sort Proxmox VE node's memory column by usage and not size.
-- Avoid an issue where sorting remote updates could leave the web UI unresponsive.
-- Better error message for remote terminal connections.
-- Add a tab for the access log to the administration panel.
-- The administration panel now has a panel showing the APT history.
-- Show the changelog for pending local updates.
-- Allow reviewing the changelog of pending remote updates and the update history of remote nodes.
-- Request a confirmation before removing users.
-- Disable the remove button for the ``root@pam`` user.
-- Allow editing of the default ``pam`` and ``pdm`` realms.
-- Allow overriding the default username.
-- Display correct tooltips depending on the interface type in the network configuration UI (`issue
-  7426 <https://bugzilla.proxmox.com/show_bug.cgi?id=7426>`__).
-- Ask for confirmation before removing a realm and check which buttons to enable before enabling
-  buttons in the realm view.
-- Several improvements for the user panel.
-
-      Such as stating the consequences more clearly when removing one, validating the email address,
-      more intuitive grouping of fields, and switching the expiry to a date and a time field, which
-      are independent of the locale.
-
-- Filter ACME DNS plugins by their human-readable names instead of its ID (`issue 7963
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7963>`__).
-- Use correct validation delay maximum for ACME plugins (`issue 7959
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7959>`__).
-- Display the current uptime for a Proxmox Datacenter Manager Host (`issue 7932
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7932>`__).
-- Fix an issue when scrolling submenus in Firefox (`issue 8057
+- Adjust remote overview summaries for local storage, weighted host CPU usage, and guest templates,
+  sort Proxmox VE node memory columns by usage rather than total size, show memory, storage, and
+  CPU gauges as unavailable instead of 0% in views without capacity, align wrapping dashboard
+  gauges, highlight unreachable-remote guest notices, keep the guest config toolbar visible while
+  scrolling, and preserve table sort order across reloads and status banners.
+- Improve dark-mode contrast, visited documentation link contrast, navigation in narrow windows,
+  and Firefox submenu scrolling (`issue 8057
   <https://bugzilla.proxmox.com/show_bug.cgi?id=8057>`__).
-- Users can change their own password via an entry in the top navigation bar's menu button.
-- Display more options and respect the correct default values for Proxmox VE guest configurations.
-- Adjusted how the remote overview computes the summary, counts local storage for nodes, weighs the
-  host CPU usage and counts guest templates.
-- Guests of Proxmox VE remotes can now be hard stopped.
-- The list of remotes now shows a status per remote.
-- New leader boards show guest memory and storage usage.
-- Add translations for Greek, Irish, Lao, Bengali, and Mongolian.
-- Update translations, among others:
+- Add translations for Bengali, Greek, Irish, Lao, and Mongolian, and update translations for
+  Brazilian Portuguese, Czech, French, Georgian, German, Italian, Japanese, Korean, Polish,
+  Simplified Chinese, Spanish, Swedish, Traditional Chinese, and others.
 
-   -  Czech
-   -  Brazilian Portuguese
-   -  French
-   -  Georgia
-   -  German
-   -  Italian
-   -  Japanese
-   -  Korean
-   -  Polish
-   -  Simplified Chinese
-   -  Spanish
-   -  Swedish
-   -  Traditional Chinese
-
-.. _resource_management:
+.. _resource_management_1.2:
 
 Resource Management
 '''''''''''''''''''
@@ -313,6 +285,9 @@ Resource Management
   per-view read access when listing views so ``NoAccess`` hides a view from the list as well.
 - Allow stopping a guest stuck in shutdown by aborting its shutdown task first. This option requires
   Proxmox VE 8.2 or newer and is not available for HA-managed guests.
+- Support bulk guest actions on ``pve-manager`` 9.0.13 or newer, and setting the parallel job limit
+  on 9.1.2 or newer. Bulk shutdown enables **Force Stop** by default so guests missing the timeout
+  are stopped forcibly; HA-managed guests follow their own shutdown rules.
 - Check per-object privileges across resource lists, search, status counts, rankings, firewall
   status, and task lists, so a grant on a single guest also lists it, and add the ``NoAccess`` role
   to revoke inherited access on specific paths. Audited child resources also appear in the Proxmox
@@ -331,16 +306,13 @@ Resource Management
   in the cluster list.
 - Show datastore status in trees and searches, and flag snapshot verifications over 30 days old. An
   unmounted removable datastore is not treated as a remote warning.
-- Add API endpoints to allow proxying ``termproxy`` and ``vncwebsocket`` to remote guests.
-- Drop metric collection datapoints that are in the future.
-- Improve remote updates fetching and caching.
-- Avoid waiting for a free slot in the metric collection queue when a best-effort trigger was
-  called.
-- Allow configuring VLANs and bonds for auto installation answers.
-- Add endpoints for querying the changelog of remote updates.
-- Fail appropriately when applying an SDN configuration by rolling back if possible.
+- Add API endpoints for proxying ``termproxy`` and ``vncwebsocket`` to remote guests, querying
+  remote update changelogs, and configuring VLANs and bonds in automated installation answers.
+- Drop future-dated metric collection datapoints, avoid waiting for a free slot in the metric
+  collection queue on best-effort triggers, improve remote update fetching and caching, and roll
+  back pending SDN changes on a remote if applying them fails.
 
-.. _remotes_management:
+.. _remotes_management_1.2:
 
 Remotes Management
 ''''''''''''''''''
@@ -349,52 +321,39 @@ Remotes Management
   ``folders.cfg(5)`` manual page), addressed by path (for example ``vienna/test``) with permission
   paths under ``/folder/<path>``. Managing folders, or filing, moving, unfiling, adding, or
   removing a filed remote (including disabled remotes), requires ``Access.Modify`` on
-  ``/access/acl`` in addition to remote configuration rights. Because a folder's path is its ACL
-  path, folders cannot be moved or renamed in place.
+  ``/access/acl`` in addition to remote configuration rights. Support moving up to 256 existing
+  remotes into a folder in a single all-or-nothing folder update guarded by review digests. Because
+  a folder's path is its ACL path, folders cannot be moved or renamed in place.
 - Allow rebooting or shutting down a remote node with ``Sys.PowerManagement`` on the Proxmox VE
   node or the Proxmox Backup Server remote. Proxmox Datacenter Manager cannot start the node again.
 - Track metric collection per Proxmox VE node so temporarily unreachable nodes backfill up to 35
   minutes of missed history once they return, including nodes with lagging clocks, while isolating
   per-series RRD write failures and throttling incomplete backfill retries.
 - Pin console proxy setup and websocket connections to the same remote node so consoles keep working
-  after cluster endpoint failover.
+  after cluster endpoint failover, and fix permission checks for remote console access (`issue 7795
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7795>`__).
 - Return the last known resources or a collection error when a remote is slow, rather than waiting
-  for the connection to time out.
+  for the connection to time out, and avoid stalling indefinitely on unresponsive requests.
 - List guests and tasks from reachable Proxmox VE nodes even when another cluster node is offline.
-- Refresh a remote's cached task list as soon as the task viewer observes a running task end, and
-  avoid listing finished tasks twice while an earlier task is still running.
-- Allow retrying failed checks in the add-remote wizard, and check existing Proxmox Backup Server
-  tokens during scans.
+- Improve remote task caching: poll known active tasks every 30 seconds instead of every 5 minutes,
+  refresh the cached task list as soon as the task viewer observes a running task end, fix missed
+  tasks in the remote task overview (`issue 7639
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7639>`__), avoid listing finished tasks twice while
+  an earlier task is still running, align new archive timestamps to UTC midnight, include archive
+  paths in error logs, and automatically repair corrupt archives when applying the journal.
+- Lock remote configuration per remote instead of always locking the entire configuration, time out
+  probing, scanning, and token creation requests after three minutes, allow retrying failed checks
+  in the add-remote wizard, improve TLS fingerprint detection, validate existing Proxmox Backup
+  Server tokens during scans, and clean up created tokens if assigning ACLs fails.
 - Apply replacement API tokens immediately, avoid resending actions such as migrations after a
   timeout, and report the timeout when a retried request gets no answer in time.
 - Refresh update status per node. Observed package index updates trigger a fresh check on Proxmox
   VE; on Proxmox Backup Server this applies to updates started through Proxmox Datacenter Manager.
 - Report failed Proxmox Backup Server subscription checks and avoid counting a remote twice.
-- Remove cached data and ACL entries when removing a remote so a reused ID does not inherit them.
-- Improve task caching for remotes.
+- Remove cached data, task fetching state, and ACL entries when removing a remote so a reused ID
+  does not inherit them.
 
-      Add missing cut-offs for Proxmox Backup Server remotes, avoid adding duplicate notices about
-      applying the task cache journal, and always align the timestamp for new files to UTC midnight.
-      Log lines now include the archive file path in their error log messages.
-
-      Corruptions of archive files are repaired automatically when applying the journal, compressing
-      now, after a read access. Handle potentially duplicated archive files after they have been
-      compressed.
-
-- Fixed an issue that would miss certain tasks in the remote task overview (`issue 7639
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7639>`__).
-- Poll known active tasks every thirty seconds instead of only every 5 minutes.
-- Fixed permission checking for remote console access (`issue 7795
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7795>`__).
-- Check whether a provided token was valid when adding a Proxmox Backup Server remote.
-- Improve TLS fingerprint detection when adding remotes.
-- Lock remotes config per remote instead of always locking the entire config.
-- Time out probing and scanning request after three minutes.
-- Avoid stalling indefinitely on certain requests.
-- Time out requests that create tokens when adding a remote.
--  Detect if assigning ACLs to a token failed and clean up the token when adding remotes.
-
-.. _backend_improvements:
+.. _backend_improvements_1.2:
 
 Backend Improvements
 ''''''''''''''''''''
@@ -403,164 +362,90 @@ Backend Improvements
   firewall API endpoints, project effective permissions for browser sessions, recheck authorization
   after remote node discovery for guest actions, configuration edits, migrations, bulk actions, and
   consoles, and scrub ACL entries and notes when a folder is removed.
-- Add **Access Log** request and statistics endpoints on the Proxmox Datacenter Manager host,
-  requiring ``System.Audit`` on ``/system/log``.
+- Add **Access Log** request and statistics endpoints on the Proxmox Datacenter Manager host
+  (requiring ``System.Audit`` on ``/system/log``), plus API endpoints for host **APT History**,
+  pending local updates, transactions, installed packages, remote status overview, Proxmox Backup
+  Server resource listing, guest/node power actions, basic guest configuration and notes, Ceph OSD
+  actions, and user password changes with confirmation.
 - Apply metric collection interval changes immediately instead of waiting for the previously
-  scheduled run.
-- Report the installed web interface version via the API for open browser sessions, and offer a
-  scoped kernel version comparison in the remote updates summary.
+  scheduled run, prefetch pending update changelogs in the daily update task, and create
+  ``/run/reboot-required`` when an update installs a newer kernel.
+- Report the installed web interface version via the API for open browser sessions, report whether
+  each Proxmox VE remote is a cluster in the remote list, and offer a scoped kernel version
+  comparison in the remote updates summary.
 - Allow reading Proxmox Datacenter Manager host notes with ``System.Audit`` on ``/system/notes``
   instead of requiring ``System.Audit`` on ``/system``.
 - Support management bonds and VLAN tags in prepared installer answers, report when the installer is
-  too old for an answer, and check network and disk settings before installation.
-- Add a ``/run/reboot-required`` file to allow detecting whether an update requires a reboot to run
-  a new kernel version.
-- Improve fallback and retry behavior on failed remote connections.
-- Add timeout handling for remote PBS clients.
-- Always get fresh subscription info when updating the subscription status.
+  too old for an answer, validate automated installation configurations before issuing tokens, fix
+  setting the ``ARC Maximum Size`` key during automated installations (`issue 7682
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7682>`__), and ship a systemd link drop-in
+  (``MACAddressPolicy=none``) so bonds inherit their first slave's MAC address.
+- Improve fallback, retry, timeout, and offline back-off behavior for remote connections (always
+  keeping the last remaining node polled regularly), always fetch fresh subscription status before
+  updating enterprise repository access, ignore nodes with unknown subscription levels, clear the
+  unreachable state of single-node remotes, and provide clearer remote and Ceph error messages.
+- Improve metric database reliability, avoid accidentally replacing a remote's metric history,
+  preserve recorded metrics across restarts, use only available storage data for usage summaries,
+  and accept both the node name and ``localhost`` in the RRD data endpoint.
+- Track start and shutdown tasks for Proxmox VE VMs, allow filtering tasks by node and guest,
+  avoid dropping tracked tasks on transient polling errors, omit running tasks when filtering for
+  errors, recover damaged remote task archives, and fix a race condition in task log rotation
+  (`issue 6267 <https://bugzilla.proxmox.com/show_bug.cgi?id=6267>`__) and appending to rotated log
+  files.
+- Harden authentication and authorization: reject empty LDAP bind passwords (`PSA-2026-00118-1
+  <https://forum.proxmox.com/threads/proxmox-datacenter-manager-security-advisories.179160/post-877005>`__),
+  ensure only the privileged API daemon can read token secrets (`PSA-2026-00096-1
+  <https://forum.proxmox.com/threads/proxmox-datacenter-manager-security-advisories.179160/post-875383>`__),
+  restrict access to authentication and API logs, require ``Access.Modify`` to sync realms,
+  require ``System.Modify`` for ACME terms of service, add explicit permission checks for RRD data,
+  firewall status, and user ACL entries, prevent superuser tokens from disabling TFA, respect
+  Proxmox VE cluster token policies, and prevent view-only users from querying underlying remote
+  subscription keys.
+- Allow editing the default ``pam`` and ``pdm`` realms, allow removing users of deleted realms,
+  log changed user properties and properly escape special usernames during LDAP sync, improve
+  OpenID authorization URL logging (`issue 7135
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7135>`__), and allow users from non-PAM realms to
+  open the host shell with ``Sys.Console`` on ``/system`` and valid PAM login credentials.
+- Fix ACME HTTP certificate ordering (`issue 7166
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7166>`__), report the active TLS certificate
+  filename, report single-node firewall status correctly and refuse firewall status for non-Proxmox
+  VE remotes, move SDN status endpoints under the Proxmox VE API subtree, and validate network
+  interface comments.
 
-      This avoids an issue where a Proxmox Datacenter Manager host seemingly fulfilled the
-      requirements for enterprise support but updates from the enterprise repository failed.
-
-- Add a back off mechanism for remotes and nodes that are offline.
-
-      Nodes will now be queried less often if they have been offline for a while. The last remaining
-      node is always queried regularly, though, to avoid a Proxmox Datacenter Manager instance
-      taking an inordinate amount of time to recover from a network outage.
-
-- Avoid counting the subscription of a remote that was added more than once multiple times.
-
-- Fix an issue that would never clear the unreachable state of single node remotes, such as Proxmox
-  Backup Server remotes and clarify log messages.
-- Enable editing of ``pam`` and ``pdm`` relams.
-- Reject empty LDAP and Active Directory passwords, and restrict access to authentication and API
-  logs.
-- Allow users from non-PAM realms to open the host shell with ``Sys.Console`` on ``/system`` and
-  valid PAM login credentials on the host.
-
-      After opening the console a login will still be necessary, so a PAM account is still necessary
-      to issue commands.
-
-- Report the correct filename of the TLS certificate that is currently being used.
-- Improve logging when getting an OpenID realm's authorization URL (`issue 7135
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7135>`__).
-- Add explicit permission checking for retrieving RRD data points.
-- Fixed an issue when checking permissions of the firewall status endpoint.
-- Do not report running tasks when a filter to show only tasks in error state is provided.
-- Require the ``Access.Modify`` privilege for syncing realms.
-- Require ``System.Modify`` for looking up the terms of service of an ACME provider.
-- Fixed an issue where a daemon could append to an already rotate log file.
-- Only create auto installation tokens if the matching configuration is valid.
-- Detect version mismatches between the options used in an auto installation configuration and an
-  installer trying to request it. Also add a new failure state if they do not match.
-- Respect the token policy of a given Proxmox VE host when creating a new token.
-- Add endpoints for querying the access logs and its statistics.
-- A new API endpoint allow querying the APT history of a Proxmox Datacenter Manager host.
-- Create endpoints for pending local updates, transactions and installed packages.
-- Prefetch the changelogs of pending updates in the daily-update task.
-- Improve handling of views in search terms and when processing permissions.
-
-      The view search term is now handled like the API parameter by the same name.
-
-      If a user has access to a view, but not the underlying remotes directly, the subscription keys
-      of such remotes can now no longer be queried by the user.
-
-- When syncing an LDAP realm, log which properties of the user have changed.
-- Properly escape usernames with special characters when resolving a user via LDAP.
-- Improve reliability and resiliency of the database used to store local and remote metrics
-- Ignore nodes with an unknown subscription level when determining a remotes subscription status.
-- Avoid missing usage information for storages by only using storage information in available state.
-- The backend now also tracks start and shutdown taks for Proxmox VE remotes' VMs.
--  Report the firewall status of a single node correctly when the default is being used and refuse
-  reporting the firewall status for non-Proxmox VE remotes.
-
-- Reject empty bind passwords for LDAP realms (`PSA-2026-00118-1
-  <https://forum.proxmox.com/threads/proxmox-datacenter-manager-security-advisories.179160/post-877005>`__)
-- Require the correct permissions for querying and modifying a users ACL entries.
-- The tokens of a super user account (``root@pam``) can no longer disable TFA.
-- Fix race condition in task log rotation (`issue 6267
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=6267>`__).
-- Fixed an issue that prohibited from using "ARC Maximum Size" key during automated installations
-  (`issue 7682 <https://bugzilla.proxmox.com/show_bug.cgi?id=7682>`__).
--  Fixed issues that would cause ACME certificate ordering via HTTP to fail (`issue 7166
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7166>`__).
--  Ensure only the privileged API daemon can read the token secrets file (`PSA-2026-00096-1
-  <https://forum.proxmox.com/threads/proxmox-datacenter-manager-security-advisories.179160/post-875383>`__)
-- Fix an issue where a remote's metric history data was possibly entirely replaced on accident.
-- Fix an issue where tracked tasks were dropped on transient failures during polling.
-- Fix an issue where errors that occured while the subscription of a Proxmox Backup Server remote
-  was modified weren't properly reported.
-- Move SDN status endpoints under Proxmox VE API sub-tree.
-- The ACl entries, cached API data and task fetching state of a remote is now also removed when the
-  remote itself is removed.
-- Ceph requests now provide more detailed error messages about what went wrong.
-- Make the handling of the enterprise repository access more robust.
-- The RRD data endpoint now accepts the node's name as well as the value ``localhost`` as the
-  ``node`` parameter.
-- Provide more useful error messages when requests to a remote fail.
-- Users of a realm that has been previously deleted can now be removed.
-- A new endpoint allows changing the password of a user while requiring password confirmation.
-- Add an endpoint for showing an overview of the status of all remotes.
-- Allow listing the resources of a PBS remote.
-- Allow filtering the task list by node and guest.
-- Add API endpoints for rebooting and shutting down remotes and guests. Guests can also be reset or
-  suspended.
-- Basic settings, tags and the nodes of guests, as well as, the notes of nodes of PVE remotes can
-  now be configured via the API.
-- Allow changing global OSD flags and marking OSDs as in or out.
-- Validate network interface comments and preserve recorded metrics across restarts.
-- Recover damaged remote task archives and avoid losing long-running tasks from history.
-
-.. _command_line_interface_enhancements:
+.. _command_line_interface_enhancements_1.2:
 
 Command Line Interface Enhancements
 '''''''''''''''''''''''''''''''''''
 
-- Add ``folder`` (``list``, ``show``, ``add``, ``update``, ``delete``) to
-  ``proxmox-datacenter-manager-client``, add ``--folder`` filtering to ``remote list``,
-  ``remote status``, ``resources``, ``task list``, and ``updates summary``, and add ``remote show``
-  plus ``remote update --folder`` / ``--delete folder`` to both
+- Add ``folder`` (``list``, ``show``, ``add``, ``update``, including ``--remotes`` for all-or-nothing
+  bulk filing, and ``delete``) to ``proxmox-datacenter-manager-client``, add ``--folder`` filtering
+  to ``remote list``, ``remote status``, ``resources``, ``task list``, and ``updates summary``, and
+  add ``remote show`` plus ``remote update --folder`` / ``--delete folder`` to both
   ``proxmox-datacenter-manager-client`` and ``proxmox-datacenter-manager-admin``.
 - Add cross-remote ``task list``, plus ``task status``, ``task log`` (with ``--follow`` to wait for
-  the result), and ``task stop`` to ``proxmox-datacenter-manager-client``.
+  the result), and ``task stop`` to ``proxmox-datacenter-manager-client``, and fix detecting local
+  tasks started via API tokens as remote tasks.
 - Add ``remote status``, ``updates summary --view <view>``, ``updates refresh``, and ``resources``
-  filtering by type, view, or search term to ``proxmox-datacenter-manager-client``.
-- Add ``pve bulk`` for guests by ID or tag, ``pve qemu set`` and ``pve lxc set`` for guest settings,
-  and ``reboot`` and ``shutdown`` for ``pve node`` and ``pbs node``.
-- Support IPv6 hosts and certificate verification by fingerprint in
-  ``proxmox-datacenter-manager-client``, and print prompts to standard error to keep JSON output
-  clean.
-- Add host ``task list``, ``task log``, and ``task stop``, ``node show`` and ``node update``, and
-  ``cert info`` and ``cert update`` commands to ``proxmox-datacenter-manager-admin``.
-- Allow querying the guests of multiple remotes at once.
-- Allow managing certificates via the CLI.
-- Add ``ethtool`` output to system report (`issue 7187
-  <https://bugzilla.proxmox.com/show_bug.cgi?id=7187>`__).
--  Report installed version instead of the candidate version from the APT cache (`issue 7746
+  filtering across multiple remotes by type, view, or search term to
+  ``proxmox-datacenter-manager-client``.
+- Add ``pve bulk`` for guests by ID or tag, ``pve qemu set`` and ``pve lxc set`` for guest settings
+  and notes, ``user passwd`` for password changes, and ``reboot`` and ``shutdown`` for ``pve node``
+  and ``pbs node``.
+- Add host ``task list``, ``task log``, and ``task stop``, ``node show`` and ``node update`` (for
+  global settings such as HTTP proxy and metric collection interval), and ``cert info`` and
+  ``cert update`` commands to ``proxmox-datacenter-manager-admin``.
+- Add ``ethtool`` output to system reports (`issue 7187
+  <https://bugzilla.proxmox.com/show_bug.cgi?id=7187>`__) and report the installed package version
+  instead of the APT candidate version (`issue 7746
   <https://bugzilla.proxmox.com/show_bug.cgi?id=7746>`__).
-- Add a new sub command that allows changing a user's password.
-- Fix an issue where the UPID of a local task started via token was detected as a remote task.
-- Several minor usability improvements to the command line interface, among them:
+- Improve CLI usability: print prompts and notices to standard error to keep JSON output clean,
+  accept IPv6 host addresses, verify remote certificates against provided fingerprint options or
+  environment variables, respect output format options more widely, return appropriate exit codes
+  for guest tasks, avoid duplicate error messages or panicking on closed output pipes, avoid saving
+  the server across sessions when overridden by an environment variable, and show a clear notice on
+  how to log in again when a ticket expires.
 
-      Such as printing prompts and notices to stderr, accepting IPv6 addresses for hosts, and
-      returning appropriate exit codes for guest tasks.
-
-      The output format option is now respected more widely and verify the certificate of a remote
-      against provided fingerprint options as well (such as via a command line parameter or via an
-      environment variable).
-
-      Error messages are no longer printed twice, don't remember the server between sessions if it
-      should be overwritten by an environment variable, and avoid panicing when the output pipe
-      closes.
-
-      When a command fails due to a ticket being expired, the error message now is not a generic
-      error message but a notice on how to log in again.
-
-- Allow showing the update summary for remotes and refreshing it.
-- Add a subcommand to query the status of all remotes.
-- The admin command line can now configure global Proxmox Datacenter Settings such as the HTTP
-  Proxy and the metric collection interval.
-- The configuration and notes of Proxmox VE nodes and guests can now be adjusted.
+.. _known_issues_breaking_changes_1.2:
 
 Known Issues & Breaking Changes
 '''''''''''''''''''''''''''''''
@@ -590,6 +475,14 @@ Known Issues & Breaking Changes
 - Remote API timeouts now return HTTP 504. A connection failure or rejected remote credentials
   return HTTP 502.
 - Use the Proxmox VE remote endpoints for node SDN status. The duplicate host endpoints are gone.
+- Installing the new ``/usr/lib/systemd/network/99-default.link.d/pdm-mac-address-policy.conf``
+  drop-in switches bond interfaces without an explicit ``hwaddress`` from a systemd-generated MAC
+  address to inheriting their first slave's MAC address on the next reboot. Existing bonded
+  Proxmox Datacenter Manager 1.0 or 1.1 hosts that rely on DHCP reservations or MAC-based switch
+  ACLs should either set ``hwaddress`` explicitly in ``/etc/network/interfaces`` or update their
+  DHCP/switch configuration accordingly.
+
+.. _proxmox_datacenter_manager_1.1:
 
 Proxmox Datacenter Manager 1.1
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
