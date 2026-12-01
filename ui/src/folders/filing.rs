@@ -462,6 +462,10 @@ struct PickerSelection {
 }
 
 impl PickerSelection {
+    fn is_empty(&self) -> bool {
+        self.picked.is_empty()
+    }
+
     fn contains(&self, id: &str) -> bool {
         self.picked.contains(id)
     }
@@ -657,6 +661,12 @@ impl ManagedField for RemotePickerField {
     }
 
     fn view(&self, ctx: &ManagedFieldContext<Self>) -> Html {
+        // an empty selection only keeps the dialog from adding, one that is refused says why
+        let refused = self
+            .result
+            .as_ref()
+            .err()
+            .filter(|_| !self.picked.is_empty());
         // Keep the filter input mounted even if a refresh reduces candidates to <= 10 so an active
         // filter can always be cleared, and prevent Enter in that input from submitting the dialog.
         Container::new()
@@ -684,6 +694,7 @@ impl ManagedField for RemotePickerField {
                 .selection(self.selection.clone())
                 .on_filter_change(ctx.link().callback(|_| PickerMsg::FilterChanged)),
             )
+            .with_optional_child(refused.map(|reason| error_message(reason)))
             .into()
     }
 }
