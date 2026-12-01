@@ -252,6 +252,13 @@
     }
 }
 
+// Filing existing remotes. The list to pick from scrolls on its own, while a long review scrolls
+// with the form of the dialog, whose actions stay in view. A value shown as text starts where the
+// text of the fields and of the review starts.
+.pdm-remote-picker { max-height: min(17rem, 35vh); }
+
+.pdm-filing-value { padding-inline-start: calc(var(--pwt-spacer-2) + 1px); }
+
 .pdm-guest-config {
     container-type: size;
 

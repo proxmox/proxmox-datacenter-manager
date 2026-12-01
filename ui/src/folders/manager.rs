@@ -24,10 +24,10 @@ use super::review::grant_line;
 use super::{CatalogFolder, FolderCatalog, Placement, join_path};
 
 const FOLDERS_URL: &str = "/config/folders";
-const DIALOG_WIDTH: &str = "min(52rem, 95vw)";
+pub(super) const DIALOG_WIDTH: &str = "min(52rem, 95vw)";
 
 /// The form of the folder dialogs, with labels of a fixed width as in the other placement dialogs.
-fn input_panel() -> InputPanel {
+pub(super) fn input_panel() -> InputPanel {
     InputPanel::new()
         .padding(4)
         .width("auto")

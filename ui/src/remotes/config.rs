@@ -40,7 +40,7 @@ use proxmox_yew_comp::{
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
-use crate::folders::{FolderCatalog, may_file};
+use crate::folders::{FolderCatalog, add_existing_dialog, may_file};
 use crate::renderer::{empty_state, remote_icon, remote_type_short_name};
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
@@ -113,6 +113,7 @@ impl RemoteConfigPanel {
 #[derive(PartialEq)]
 pub enum ViewState {
     Add(RemoteType),
+    AddExisting,
     Edit,
     Remove,
     CheckCertificate,
@@ -326,10 +327,6 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .check_privs(&["resource", id], PRIV_RESOURCE_AUDIT)
         });
         let may_file = may_file(&self.acl_context);
-        // a remote added on a folder page is filed in that folder
-        let add_requires = (!may_add_or_remove)
-            .then_some("Resource.Modify")
-            .or_else(|| (self.folder.is_some() && !may_file).then_some("Access.Modify"));
         let can_remove_home = may_file
             || !self.selection.selected_key().is_some_and(|key| {
                 self.store
@@ -337,7 +334,8 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     .lookup_record(&key)
                     .is_some_and(|e| e.remote.folder.is_some())
             });
-        let show_writes = self.shows_configuration();
+        let in_folder = self.folder.is_some();
+        let show_writes = self.shows_configuration() || (in_folder && may_file);
         let has_details = self.selection.selected_key().is_some_and(|key| {
             let store = self.store.read();
             store
@@ -352,28 +350,44 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             .class("pwt-overflow-hidden")
             .class("pwt-border-bottom");
         if show_writes {
+            let mut menu = Menu::new();
+            if in_folder {
+                menu.add_item(
+                    MenuItem::new(tr!("Existing Remotes"))
+                        .icon_class("fa fa-sign-in")
+                        .on_select(link.change_view_callback(|_| Some(ViewState::AddExisting))),
+                );
+                menu.add_separator();
+            }
+            for (ty, name) in [
+                (RemoteType::Pve, "Proxmox VE"),
+                (RemoteType::Pbs, "Proxmox Backup Server"),
+            ] {
+                let label = if in_folder {
+                    new_remote_label(ty)
+                } else {
+                    name.into()
+                };
+                menu.add_item(
+                    MenuItem::new(label)
+                        .icon_class(format!("fa fa-{}", remote_icon(ty, false)))
+                        .disabled(in_folder && !may_add_or_remove)
+                        .on_select(link.change_view_callback(move |_| Some(ViewState::Add(ty)))),
+                );
+            }
+            // A folder page files what it adds, be it an existing or a new remote, so adding
+            // there needs the privilege to file remotes.
+            let add_requires = if in_folder {
+                (!may_file).then_some("Access.Modify")
+            } else {
+                (!may_add_or_remove).then_some("Resource.Modify")
+            };
             toolbar.add_child(
                 Tooltip::new(
                     MenuButton::new(tr!("Add"))
                         .show_arrow(true)
                         .disabled(add_requires.is_some())
-                        .menu(
-                            Menu::new()
-                                .with_item(
-                                    MenuItem::new("Proxmox VE")
-                                        .icon_class("fa fa-building")
-                                        .on_select(link.change_view_callback(|_| {
-                                            Some(ViewState::Add(RemoteType::Pve))
-                                        })),
-                                )
-                                .with_item(
-                                    MenuItem::new("Proxmox Backup Server")
-                                        .icon_class("fa fa-floppy-o")
-                                        .on_select(link.change_view_callback(|_| {
-                                            Some(ViewState::Add(RemoteType::Pbs))
-                                        })),
-                                ),
-                        ),
+                        .menu(menu),
                 )
                 .tip(add_requires.map(|privilege| tr!("Requires the {0} privilege", privilege))),
             );
@@ -475,6 +489,10 @@ impl LoadableComponent for PbsRemoteConfigPanel {
     ) -> Option<Html> {
         match view_state {
             ViewState::Add(ty) => Some(self.create_add_dialog(ctx, *ty)),
+            ViewState::AddExisting => self.folder.as_deref().map(|folder| {
+                let done = ctx.link().change_view_callback(|_| None);
+                add_existing_dialog(&self.catalog, &self.acl_context, folder, done)
+            }),
             ViewState::Edit => self
                 .selection
                 .selected_key()
@@ -569,6 +587,14 @@ impl PbsRemoteConfigPanel {
                 link.change_view(None);
             }))
             .into()
+    }
+}
+
+/// The action that adds a new remote on a folder page, which can add existing remotes as well.
+fn new_remote_label(ty: RemoteType) -> String {
+    match ty {
+        RemoteType::Pve => tr!("New {0} Remote", "Proxmox VE"),
+        RemoteType::Pbs => tr!("New {0} Remote", "Proxmox Backup Server"),
     }
 }
 

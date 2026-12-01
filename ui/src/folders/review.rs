@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use pdm_api_types::folders::folder_acl_path;
 use pdm_api_types::{AclListItem, PRIV_ACCESS_AUDIT, PRIV_RESOURCE_AUDIT, ROLE_NAME_NO_ACCESS};
+use pdm_client::ConfigDigest;
 use proxmox_yew_comp::AclContext;
 use pwt::AsyncAbortGuard;
 use pwt::css::{AlignItems, Display};
@@ -62,6 +63,12 @@ pub(super) fn add_review(
         .disabled(!active)
         .default(Value::String(String::new()));
     panel.add_custom_child_with_options(position(), false, true, digest);
+}
+
+/// The ACL revision that the review loaded into `form`, if any.
+pub(super) fn reviewed_acl_digest(form: &FormContext) -> Option<ConfigDigest> {
+    let digest = form.read().get_field_text(ACL_DIGEST);
+    (!digest.is_empty()).then(|| digest.into())
 }
 
 /// Whether the server refused a move because the permissions or the remotes changed since the
