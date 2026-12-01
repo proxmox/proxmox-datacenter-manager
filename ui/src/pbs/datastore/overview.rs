@@ -312,7 +312,7 @@ fn render_estimated_full(store: &PbsDatastoreResource, now: i64) -> String {
     let Some(full_date) = store.estimated_full_date else {
         return tr!("Not enough data");
     };
-    let remaining = full_date - now;
+    let remaining = full_date.saturating_sub(now);
     if remaining <= 0 {
         tr!("Never")
     } else {
@@ -397,6 +397,12 @@ mod tests {
             ..full.clone()
         };
         assert_eq!(render_estimated_full(&flat, now), "Never");
+
+        let far_past = PbsDatastoreResource {
+            estimated_full_date: Some(i64::MIN),
+            ..flat
+        };
+        assert_eq!(render_estimated_full(&far_past, now), "Never");
 
         // as cached by older versions
         let cached = PbsDatastoreResource {
