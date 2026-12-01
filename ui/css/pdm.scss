@@ -242,7 +242,14 @@
     grid-template-columns: subgrid;
     // the columns of the form, with the values where the text of its fields starts
     column-gap: 0;
+    max-height: none;
     dd { padding-inline-start: calc(var(--pwt-spacer-2) + 1px); }
+    // remotes from several folders: a hairline starts the section of each folder
+    > .pdm-review-section {
+        margin-top: var(--pwt-spacer-1);
+        padding-top: var(--pwt-spacer-3);
+        border-top: 1px solid var(--pwt-color-border);
+    }
 }
 
 .pdm-guest-config {

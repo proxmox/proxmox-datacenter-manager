@@ -1,5 +1,4 @@
 use anyhow::Error;
-use pdm_api_types::PRIV_ACCESS_MODIFY;
 use pdm_api_types::folders::MAX_FOLDER_DEPTH;
 use proxmox_client::ApiResponseData;
 use proxmox_yew_comp::AclContext;
@@ -9,17 +8,13 @@ use pwt::widget::form::{Combobox, FormContext, Hidden};
 use pwt::widget::{FieldPosition, InputPanel};
 use serde_json::Value;
 
-use super::FolderCatalog;
-use super::review::MoveReview;
+use super::review::{ACL_DIGEST, RELOAD, ReviewProps, Source, add_review, reload_review};
+use super::{FolderCatalog, may_file};
 
 // A redacted placement and an unset one can have identical config responses. Clearing either
 // requires a separate choice, not just saving another field in the dialog.
 const KEEP: &str = ":unchanged";
 const ORIGINAL: &str = "original-placement";
-/// The revision of the permissions that the review of a move shows.
-pub(super) const ACL_DIGEST: &str = "acl-digest";
-/// Counts the reloads of the review that the server asked for.
-const RELOAD: &str = "review-reload";
 
 /// What a placement field places, which decides the name of its form field and the folders it
 /// offers. The field of a remote's home or a View's source is the config property, the parent of a
@@ -59,7 +54,7 @@ impl Placement {
     /// The field for this placement in a dialog. Access administrators may change any placement
     /// and see every folder.
     pub(crate) fn field(self, catalog: &FolderCatalog, acl: &AclContext) -> PlacementField {
-        let admin = acl.check_privs(&["access", "acl"], PRIV_ACCESS_MODIFY);
+        let admin = may_file(acl);
         PlacementField {
             kind: self,
             catalog: catalog.clone(),
@@ -250,34 +245,34 @@ impl PlacementField {
         if !self.reviewed() {
             return;
         }
-        let (old, new, _) = self.choice(form);
+        let (folder, new, _) = self.choice(form);
+        let sources = vec![Source {
+            folder,
+            remotes: self.object.iter().cloned().collect(),
+        }];
         let active = self.moves(form);
-        let reload = form.read().get_field_text(RELOAD);
-        let review = html! { <MoveReview key="placement-review" {old} {new} {active} {reload} /> };
-        panel.add_custom_child_with_options(self.position(), false, !active, review);
-        for (key, name, submit) in [
-            ("review-reload", RELOAD, false),
-            ("acl-digest", ACL_DIGEST, true),
-        ] {
-            let field = Hidden::new().key(key).name(name).submit(submit);
-            panel.add_custom_child_with_options(self.position(), false, true, field);
-        }
+        let reload = form.read().get_field_text(RELOAD).parse().unwrap_or(0);
+        let review = yew::props!(ReviewProps {
+            sources,
+            new,
+            active,
+            reload,
+        });
+        add_review(panel, || self.position(), review);
+        let reload_field = Hidden::new()
+            .key("review-reload")
+            .name(RELOAD)
+            .submit(false)
+            .disabled(!active)
+            .default(Value::String(String::new()));
+        panel.add_custom_child_with_options(self.position(), false, true, reload_field);
     }
 
     /// Show the review again with the current permissions, after the server refused a move
     /// because they changed since the review loaded them.
     pub(crate) fn reload_review(&self, form: &FormContext, err: &Error) {
-        let conflict = err.chain().any(|cause| {
-            matches!(
-                cause.downcast_ref(),
-                Some(proxmox_client::Error::Api(status, _)) if *status == http::StatusCode::CONFLICT
-            )
-        });
-        if self.moves(form) && conflict {
-            let mut form = form.write();
-            let reload = form.get_field_text(RELOAD).parse::<u64>().unwrap_or(0) + 1;
-            form.set_field_value(RELOAD, reload.to_string().into());
-            form.set_field_value(ACL_DIGEST, "".into());
+        if self.moves(form) {
+            reload_review(form, err);
         }
     }
 

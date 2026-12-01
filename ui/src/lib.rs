@@ -155,6 +155,18 @@ pub struct RemoteListCacheEntry {
     pub cluster: bool,
 }
 
+impl From<&ListedRemote> for RemoteListCacheEntry {
+    fn from(remote: &ListedRemote) -> Self {
+        Self {
+            id: remote.id.clone(),
+            ty: remote.ty,
+            folder: remote.folder.clone(),
+            disabled: remote.is_disabled(),
+            cluster: is_cluster(remote),
+        }
+    }
+}
+
 /// Get the global remote list if loaded
 pub(crate) fn get_remote_list<C: yew::Component>(link: &yew::html::Scope<C>) -> Option<RemoteList> {
     let (list, _) = link.context(yew::Callback::from(|_: RemoteList| {}))?;

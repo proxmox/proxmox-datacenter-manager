@@ -72,6 +72,14 @@ pub fn remote_icon(ty: RemoteType, cluster: bool) -> &'static str {
     }
 }
 
+/// The short product name of a remote type, as shown in compact Type columns.
+pub fn remote_type_short_name(ty: RemoteType) -> &'static str {
+    match ty {
+        RemoteType::Pve => "PVE",
+        RemoteType::Pbs => "PBS",
+    }
+}
+
 pub fn render_resource_icon(resource: impl AsResourceView) -> Fa {
     let class = match resource.as_resource_view() {
         ResourceView::PveStorage(_) => "database",

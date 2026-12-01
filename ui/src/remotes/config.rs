@@ -41,7 +41,7 @@ use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
 use crate::folders::{FolderCatalog, may_file};
-use crate::renderer::{empty_state, remote_icon};
+use crate::renderer::{empty_state, remote_icon, remote_type_short_name};
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
 /// Reload interval, so that the status and the time since the last collection stay current.
@@ -624,10 +624,7 @@ fn remote_list_columns(
         DataTableColumn::new(tr!("Type"))
             .width("5rem")
             // the short product names, as in "Add PVE Remote" on the dashboard
-            .render(|item: &RemoteEntry| match item.remote.ty {
-                RemoteType::Pve => html! { "PVE" },
-                RemoteType::Pbs => html! { "PBS" },
-            })
+            .render(|item: &RemoteEntry| html! { {remote_type_short_name(item.remote.ty)} })
             .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.ty.cmp(&b.remote.ty))
             .into(),
         DataTableColumn::new(tr!("Version"))

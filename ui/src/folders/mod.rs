@@ -77,16 +77,7 @@ impl CatalogData {
         digest: Option<ConfigDigest>,
         remotes: &[ListedRemote],
     ) -> Self {
-        let remotes = remotes
-            .iter()
-            .map(|r| RemoteListCacheEntry {
-                id: r.id.clone(),
-                ty: r.ty,
-                folder: r.folder.clone(),
-                disabled: r.is_disabled(),
-                cluster: crate::is_cluster(r),
-            })
-            .collect();
+        let remotes = remotes.iter().map(RemoteListCacheEntry::from).collect();
         Self {
             folders,
             digest,
@@ -320,6 +311,13 @@ impl FolderCatalog {
         self.index.digest.as_ref()
     }
 
+    /// Whether the catalog is server-confirmed and carries the folder digest that only access
+    /// administrators receive, ensuring its folder tree is complete and its remote homes were not
+    /// redacted for lack of `Access.Modify`.
+    pub fn is_complete(&self) -> bool {
+        self.is_ready() && self.digest().is_some()
+    }
+
     /// The direct subfolders of `parent`, or the top-level folders, by name.
     pub fn subfolders(&self, parent: Option<&str>) -> impl Iterator<Item = &CatalogFolder> {
         self.index
@@ -480,5 +478,22 @@ mod tests {
         );
         assert_eq!(join_path("", "eu"), "eu");
         assert_eq!(join_path("eu", "at"), "eu/at");
+    }
+
+    #[test]
+    fn redacted_catalog_without_digest_is_not_complete() {
+        let pre_admin = test_catalog(json!({
+            "folders": [{"folder": "eu", "ancestor-only": false}],
+            "remotes": [{"id": "pve-a", "ty": "pve"}],
+        }));
+        assert!(pre_admin.is_ready());
+        assert!(!pre_admin.is_complete());
+
+        let admin = test_catalog(json!({
+            "folders": [{"folder": "eu", "ancestor-only": false}],
+            "digest": "abc123",
+            "remotes": [{"id": "pve-a", "ty": "pve"}],
+        }));
+        assert!(admin.is_complete());
     }
 }
