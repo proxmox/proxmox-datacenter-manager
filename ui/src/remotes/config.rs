@@ -40,6 +40,7 @@ use proxmox_yew_comp::{
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
+use crate::folders::FolderCatalog;
 use crate::renderer::empty_state;
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
@@ -127,7 +128,7 @@ pub enum Msg {
         Result<Vec<RemoteStatusSummary>, String>,
     ),
     UpdateAcl(AclContext),
-    UpdateCatalog(crate::folders::FolderCatalog),
+    UpdateCatalog(FolderCatalog),
 }
 
 pub struct PbsRemoteConfigPanel {
@@ -142,9 +143,12 @@ pub struct PbsRemoteConfigPanel {
     status_error: Option<String>,
     /// The folder page that shows the list, which limits it to the folder's subtree.
     folder: Option<String>,
+    catalog: FolderCatalog,
+    /// Whether the columns include the configuration, see [`Self::shows_configuration`].
+    columns_show_configuration: bool,
     acl_context: AclContext,
     _acl_context_handle: ContextHandle<AclContext>,
-    _catalog_handle: ContextHandle<crate::folders::FolderCatalog>,
+    _catalog_handle: ContextHandle<FolderCatalog>,
 }
 
 pwt::impl_deref_mut_property!(
@@ -197,7 +201,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             .context(ctx.link().callback(Msg::UpdateCatalog))
             .expect("no folder catalog");
         let folder = crate::folders::FolderScope::of(ctx.link());
-        let remote_list_columns = remote_list_columns(ctx, &catalog, folder.as_deref());
+        let remote_list_columns = remote_list_columns(ctx, &catalog, folder.as_deref(), false);
 
         let (acl_context, _acl_context_handle) = ctx
             .link()
@@ -210,6 +214,8 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             selection,
             remote_list_columns,
             folder,
+            catalog,
+            columns_show_configuration: false,
             _catalog_handle,
             load_error: None,
             loaded: false,
@@ -238,13 +244,15 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             Msg::RemoveItem(v) => {
                 if let Some(key) = self.selection.selected_key() {
                     let link = ctx.link().clone();
+                    let catalog = self.catalog.clone();
                     self.spawn(async move {
-                        if let Err(err) = delete_item(key, v).await {
-                            link.show_error(
+                        match delete_item(key, v).await {
+                            Ok(()) => catalog.refresh(),
+                            Err(err) => link.show_error(
                                 tr!("Unable to delete item"),
                                 crate::error_text(&err),
                                 true,
-                            );
+                            ),
                         }
                         link.send_reload();
                     })
@@ -283,15 +291,17 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     }
                     Err(err) => self.load_error = Some(err),
                 }
+                self.update_columns(ctx, false);
                 true
             }
             Msg::UpdateCatalog(catalog) => {
-                self.remote_list_columns =
-                    remote_list_columns(ctx, &catalog, self.folder.as_deref());
+                self.catalog = catalog;
+                self.update_columns(ctx, true);
                 true
             }
             Msg::UpdateAcl(acl_context) => {
                 self.acl_context = acl_context;
+                self.update_columns(ctx, false);
                 true
             }
         }
@@ -322,14 +332,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     .lookup_record(&key)
                     .is_some_and(|e| e.remote.folder.is_some())
             });
-        let show_writes = self.folder.is_none()
-            || may_add_or_remove
-            || self
-                .store
-                .read()
-                .data()
-                .iter()
-                .any(|e| may_edit_remote(&self.acl_context, &e.remote.id));
+        let show_writes = self.shows_configuration();
         let has_details = self.selection.selected_key().is_some_and(|key| {
             let store = self.store.read();
             store
@@ -340,10 +343,11 @@ impl LoadableComponent for PbsRemoteConfigPanel {
             (selected.is_some() && !allowed).then(|| tr!("Requires the {0} privilege", privilege))
         };
 
-        let toolbar = Toolbar::new()
+        let mut toolbar = Toolbar::new()
             .class("pwt-overflow-hidden")
-            .class("pwt-border-bottom")
-            .with_optional_child(show_writes.then(|| {
+            .class("pwt-border-bottom");
+        if show_writes {
+            toolbar.add_child(
                 Tooltip::new(
                     MenuButton::new(tr!("Add"))
                         .show_arrow(true)
@@ -369,18 +373,18 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .tip(
                     (!may_add_or_remove)
                         .then(|| tr!("Requires the {0} privilege", "Resource.Modify")),
-                )
-            }))
-            .with_spacer()
-            .with_optional_child(show_writes.then(|| {
+                ),
+            );
+            toolbar.add_spacer();
+            toolbar.add_child(
                 Tooltip::new(
                     Button::new(tr!("Edit"))
                         .disabled(!may_edit)
                         .on_activate(link.change_view_callback(|_| Some(ViewState::Edit))),
                 )
-                .tip(blocked(may_edit, "Resource.Modify"))
-            }))
-            .with_optional_child(show_writes.then(|| {
+                .tip(blocked(may_edit, "Resource.Modify")),
+            );
+            toolbar.add_child(
                 Tooltip::new(
                     Button::new(tr!("Remove"))
                         .disabled(selected.is_none() || !may_add_or_remove || !can_remove_home)
@@ -389,8 +393,10 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .tip(
                     blocked(may_add_or_remove, "Resource.Modify")
                         .or_else(|| blocked(can_remove_home, "Access.Modify")),
-                )
-            }))
+                ),
+            );
+        }
+        let toolbar = toolbar
             .with_child(
                 Tooltip::new(
                     Button::new(tr!("Check Certificate"))
@@ -445,7 +451,8 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                     );
                     empty_state("server", tr!("No remotes available"), hint)
                 } else {
-                    DataTable::new(columns, self.store.clone())
+                    DataTable::new(Rc::clone(&columns), self.store.clone())
+                        .key(columns_key(&columns))
                         .class(pwt::css::FlexFit)
                         .selection(self.selection.clone())
                         .on_row_dblclick(move |event: &mut DataTableMouseEvent| {
@@ -497,12 +504,34 @@ impl LoadableComponent for PbsRemoteConfigPanel {
 }
 
 impl PbsRemoteConfigPanel {
+    /// Whether to show what only who may change a remote needs: the credentials and the actions
+    /// that change the configuration.
+    fn shows_configuration(&self) -> bool {
+        self.acl_context
+            .check_privs(&["resource"], PRIV_RESOURCE_MODIFY)
+            || self
+                .store
+                .read()
+                .data()
+                .iter()
+                .any(|e| may_edit_remote(&self.acl_context, &e.remote.id))
+    }
+
+    fn update_columns(&mut self, ctx: &LoadableComponentContext<Self>, force: bool) {
+        let configuration = self.shows_configuration();
+        if force || configuration != self.columns_show_configuration {
+            self.columns_show_configuration = configuration;
+            self.remote_list_columns =
+                remote_list_columns(ctx, &self.catalog, self.folder.as_deref(), configuration);
+        }
+    }
+
     fn create_add_dialog(
         &self,
         ctx: &LoadableComponentContext<Self>,
         remote_type: RemoteType,
     ) -> Html {
-        let catalog = crate::folders::FolderCatalog::get(ctx.link());
+        let catalog = self.catalog.clone();
         super::AddWizard::new(remote_type)
             .on_close(ctx.link().change_view_callback(|_| None))
             .on_submit(move |data| {
@@ -553,25 +582,48 @@ impl From<RemoteConfigPanel> for VNode {
     }
 }
 
+/// The column names, as the key of the table. A mounted table keeps the column widths it measured
+/// when its columns change, which leaves the last column of the rows empty.
+fn columns_key(columns: &[DataTableHeader<RemoteEntry>]) -> Key {
+    let names: Vec<&str> = columns
+        .iter()
+        .map(|header| match header {
+            DataTableHeader::Single(column) => column.name.as_str(),
+            DataTableHeader::Group(group) => group.name.as_str(),
+        })
+        .collect();
+    Key::from(names.join("\n"))
+}
+
+/// The columns for everyone, with the credentials before the status for who may change a remote.
 fn remote_list_columns(
     ctx: &LoadableComponentContext<PbsRemoteConfigPanel>,
-    catalog: &crate::folders::FolderCatalog,
+    catalog: &FolderCatalog,
     folder: Option<&str>,
+    configuration: bool,
 ) -> Rc<Vec<DataTableHeader<RemoteEntry>>> {
     let link = ctx.link().clone();
     let mut columns = vec![
-        DataTableColumn::new(tr!("Remote ID"))
-            .width("200px")
+        DataTableColumn::new(tr!("Remote"))
+            .width("minmax(10rem, 16rem)")
             .render(|item: &RemoteEntry| {
-                html! {
-                    &item.remote.id
-                }
+                let icon = match item.remote.ty {
+                    RemoteType::Pve => "building",
+                    RemoteType::Pbs => "floppy-o",
+                };
+                let href = format!("#/remote-{}", item.remote.id);
+                Row::new()
+                    .gap(2)
+                    .class(pwt::css::AlignItems::Center)
+                    .with_child(Fa::new(icon).fixed_width())
+                    .with_child(html! { <a class="pdm-text-link" {href}>{&item.remote.id}</a> })
+                    .into()
             })
             .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.id.cmp(&b.remote.id))
             .sort_order(true)
             .into(),
         DataTableColumn::new(tr!("Type"))
-            .width("60px")
+            .width("5rem")
             // the short product names, as in "Add PVE Remote" on the dashboard
             .render(|item: &RemoteEntry| match item.remote.ty {
                 RemoteType::Pve => html! { "PVE" },
@@ -579,28 +631,8 @@ fn remote_list_columns(
             })
             .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.ty.cmp(&b.remote.ty))
             .into(),
-        DataTableColumn::new(tr!("Connection"))
-            .width("140px")
-            .render({
-                let link = link.clone();
-                move |item: &RemoteEntry| match &item.status {
-                    // a disabled remote is not queried, so it has no status of its own
-                    _ if item.remote.is_disabled() => {
-                        render_connection(Fa::new("ban"), tr!("Disabled"), None)
-                    }
-                    Some(status) => {
-                        let key = Key::from(item.remote.id.clone());
-                        let on_details = link
-                            .change_view_callback(move |_| Some(ViewState::Details(key.clone())));
-                        render_status(status, on_details)
-                    }
-                    None => html! {},
-                }
-            })
-            .sorter(|a: &RemoteEntry, b: &RemoteEntry| status_severity(a).cmp(&status_severity(b)))
-            .into(),
         DataTableColumn::new(tr!("Version"))
-            .width("110px")
+            .width("minmax(6rem, 8rem)")
             .render({
                 let link = link.clone();
                 move |item: &RemoteEntry| match &item.status {
@@ -620,6 +652,27 @@ fn remote_list_columns(
                 },
             )
             .into(),
+        DataTableColumn::new(tr!("Nodes"))
+            .width("minmax(5rem, 8rem)")
+            .render(|item: &RemoteEntry| {
+                let nodes = &item.remote.nodes;
+                let count = nodes.len() as u64;
+                let mut tip = Column::new();
+                tip.add_children(nodes.iter().map(|n| {
+                    let text = match n.fingerprint.clone() {
+                        Some(fp) => format!("{} ({fp})", n.hostname),
+                        None => n.hostname.to_string(),
+                    };
+                    html! {<div>{text}</div>}
+                }));
+                Tooltip::new(tr!("{n} node" | "{n} nodes" % count))
+                    .rich_tip(tip)
+                    .into()
+            })
+            .sorter(|a: &RemoteEntry, b: &RemoteEntry| {
+                a.remote.nodes.len().cmp(&b.remote.nodes.len())
+            })
+            .into(),
         DataTableColumn::new(tr!("Last Collection"))
             .width("140px")
             .hidden(true)
@@ -636,59 +689,63 @@ fn remote_list_columns(
                 last_collection(a).cmp(&last_collection(b))
             })
             .into(),
-        DataTableColumn::new(tr!("Auth ID"))
-            .width("minmax(200px, 1fr)")
-            .render(|item: &RemoteEntry| {
-                html! {
-                    &item.remote.authid
-                }
-            })
-            .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.authid.cmp(&b.remote.authid))
-            .into(),
-        DataTableColumn::new(tr!("Nodes"))
-            .flex(2)
-            .render(|item: &RemoteEntry| {
-                let item = &item.remote;
-                if item.nodes.is_empty() {
-                    html! {tr!("None")}
-                } else {
-                    let nodes = item
-                        .nodes
-                        .iter()
-                        .map(|n| n.hostname.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let mut tip = Column::new();
-                    tip.add_children(item.nodes.iter().map(|n| {
-                        let text = match n.fingerprint.clone() {
-                            Some(fp) => format!("{} ({fp})", n.hostname),
-                            None => n.hostname.to_string(),
-                        };
-                        html! {<div>{text}</div>}
-                    }));
-                    Tooltip::new(nodes).rich_tip(tip).into()
-                }
-            })
-            .into(),
     ];
+    if configuration {
+        columns.push(
+            DataTableColumn::new(tr!("Auth ID"))
+                .width("minmax(10rem, 18rem)")
+                .render(|item: &RemoteEntry| html! { &item.remote.authid })
+                .sorter(|a: &RemoteEntry, b: &RemoteEntry| a.remote.authid.cmp(&b.remote.authid))
+                .into(),
+        );
+    }
+    columns.push(
+        // the status keeps room for its reason while the other columns shrink to their minimum
+        DataTableColumn::new(tr!("Status"))
+            .width("minmax(16rem, 1fr)")
+            .render(move |item: &RemoteEntry| match &item.status {
+                // a disabled remote is not queried, so it has no status of its own
+                _ if item.remote.is_disabled() => {
+                    render_connection(Fa::new("ban"), tr!("Disabled"), None)
+                }
+                Some(status) => {
+                    let key = Key::from(item.remote.id.clone());
+                    let on_details =
+                        link.change_view_callback(move |_| Some(ViewState::Details(key.clone())));
+                    render_status(status, on_details)
+                }
+                None => html! {},
+            })
+            .sorter(|a: &RemoteEntry, b: &RemoteEntry| status_severity(a).cmp(&status_severity(b)))
+            .into(),
+    );
     if catalog.subfolders(folder).next().is_some() {
         let scope = folder.map(str::to_owned);
         let catalog = catalog.clone();
         columns.insert(
-            1,
+            2,
             DataTableColumn::new(tr!("Folder"))
-                .width("12rem")
+                .width("minmax(8rem, 14rem)")
                 .render(move |entry: &RemoteEntry| {
                     let home = entry.remote.folder.as_deref();
-                    home.and_then(|path| catalog.folder(path))
-                        .filter(|f| f.openable())
-                        .and_then(|f| match &scope {
-                            None => Some(f.path().to_owned()),
-                            // the path below the folder of the page, empty for a remote in it
-                            Some(scope) => folder_relative(scope, f.path()).map(str::to_owned),
-                        })
-                        .unwrap_or_default()
-                        .into()
+                    let Some(home) = home.and_then(|path: &str| catalog.folder(path)) else {
+                        return Html::default();
+                    };
+                    // the path below the folder of the page, empty for a remote filed in it
+                    let path = match &scope {
+                        None => home.path(),
+                        Some(scope) => match folder_relative(scope, home.path()) {
+                            Some(below) => below,
+                            None => return Html::default(),
+                        },
+                    };
+                    if home.openable() && !path.is_empty() {
+                        let href = home.href();
+                        let title = home.path().to_owned();
+                        html! { <a class="pdm-text-link" {href} {title}>{path}</a> }
+                    } else {
+                        Html::default()
+                    }
                 })
                 .into(),
         );
@@ -700,6 +757,11 @@ fn remote_list_columns(
 /// details of any state open from the toolbar.
 fn render_status(status: &RemoteStatusSummary, on_details: Callback<()>) -> Html {
     let (icon, text) = remote_status_display(&status.status);
+    // the reason says more than the state, the column has room for it
+    let text = match &status.collection.error {
+        Some(error) if status.status != RemoteStatus::Good => error.clone(),
+        _ => text,
+    };
     let label = match status.same_cluster.len() {
         0 if status.status == RemoteStatus::Good => None,
         0 => Some(tr!("Details")),
@@ -729,6 +791,8 @@ fn render_connection(icon: Fa, text: String, details: Option<(String, Callback<(
         .with_child(
             Container::new()
                 .class(pwt::css::Flex::Fill)
+                .class("pwt-text-truncate")
+                .attribute("title", text.clone())
                 .with_child(text),
         )
         .with_child(action)

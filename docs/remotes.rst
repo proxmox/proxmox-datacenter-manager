@@ -54,10 +54,12 @@ tasks is kept for seven days. Both can be changed, see :ref:`node_options`.
 Remote Status
 -------------
 
-The list of remotes under "Remotes > Configuration" shows the connection status and the version of
-each remote next to its configuration. The list refreshes every 30 seconds.
+The list of remotes under "Remotes > Configuration" shows each remote with a link to its page, its
+type, version, number of nodes, and status, and the folder of filed remotes if folders exist. The
+list refreshes every 30 seconds. With ``Resource.Modify`` on ``/resource`` or on a listed remote,
+it also shows the **Auth ID** of each remote and the **Add**, **Edit**, and **Remove** buttons.
 
-* **Connection**: Whether Proxmox Datacenter Manager can collect metrics from the remote and reach
+* **Status**: Whether Proxmox Datacenter Manager can collect metrics from the remote and reach
   its configured endpoints. This differs from the status on the dashboard, which reflects problems
   within the remote, like offline cluster nodes.
 
@@ -67,7 +69,8 @@ each remote next to its configuration. The list refreshes every 30 seconds.
     endpoints.
   * ``Failed``: The last metric collection failed, or none of the endpoints is reachable. The
     endpoints of Proxmox VE remotes are checked about once a minute, so an unreachable remote shows
-    up before the next collection fails.
+    up before the next collection fails. If the collection failed, the column shows its error
+    instead.
   * ``Unknown``: No metrics have been collected from the remote yet.
   * ``Disabled``: The remote is disabled, so no background checks or metric collections run.
 
