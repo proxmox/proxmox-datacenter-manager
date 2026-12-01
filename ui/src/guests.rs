@@ -22,7 +22,7 @@ use proxmox_yew_comp::utils::format_duration_human;
 use proxmox_yew_comp::{
     AclContext, BulkGuestAction, LoadableComponent, LoadableComponentContext,
     LoadableComponentMaster, LoadableComponentScope, LoadableComponentScopeExt,
-    LoadableComponentState, bulk_guest_action_menu, rrd_value_renderer,
+    LoadableComponentState, rrd_value_renderer,
 };
 
 use pwt::css::{AlignItems, ColorScheme, FlexFit, JustifyContent};
@@ -541,7 +541,7 @@ impl LoadableComponent for GuestPanelComp {
             .then(|| tr!("Migration requires a remote with at least two nodes"));
         let bulk_menu = {
             let guests = self.store.read();
-            bulk_guest_action_menu(link.callback(Msg::Bulk), |action| {
+            crate::pve::bulk_action_menu(link.callback(Msg::Bulk), |action| {
                 bulk_action_disabled_reason(
                     &self.acl_context,
                     guests.data(),

@@ -11,7 +11,7 @@ use yew::{
 use proxmox_yew_comp::{
     AclContext, BulkGuestAction, LoadableComponent, LoadableComponentContext,
     LoadableComponentMaster, LoadableComponentScope, LoadableComponentScopeExt,
-    LoadableComponentState, bulk_guest_action_menu,
+    LoadableComponentState,
 };
 use pwt::css::{AlignItems, FlexFit, FontStyle, JustifyContent};
 use pwt::props::{ContainerBuilder, CssBorderBuilder, ExtractPrimaryKey, WidgetBuilder};
@@ -782,7 +782,7 @@ fn bulk_actions_button(
         .aria_label(label.clone())
         .tabindex(-1)
         .disabled(offline)
-        .menu(bulk_guest_action_menu(
+        .menu(super::bulk_action_menu(
             move |action| link.send_message(Msg::Bulk(action, node.clone())),
             |action| bulk_action_disabled_reason(acl, guests, action, migrate_extra),
         ));

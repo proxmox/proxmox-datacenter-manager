@@ -22,7 +22,7 @@ use pdm_api_types::subscription::PdmSubscriptionInfo;
 use crate::LoadResult;
 use crate::dashboard::view::{EditingMessage, LayoutEditState};
 use crate::pve::action_tooltip;
-use proxmox_yew_comp::{BulkGuestAction, bulk_guest_action_menu};
+use proxmox_yew_comp::BulkGuestAction;
 
 #[widget(comp=PdmDashboardStatusRow)]
 #[derive(Properties, PartialEq, Clone)]
@@ -244,7 +244,7 @@ impl Component for PdmDashboardStatusRow {
                     let button = MenuButton::new(tr!("Bulk Actions"))
                         .icon_class("fa fa-ellipsis-v")
                         .disabled(props.bulk_actions_disabled.is_some())
-                        .menu(bulk_guest_action_menu(
+                        .menu(crate::pve::bulk_action_menu(
                             on_bulk_action.clone(),
                             move |action| match action {
                                 BulkGuestAction::Migrate => migrate_disabled.clone(),

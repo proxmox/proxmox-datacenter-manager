@@ -280,10 +280,7 @@ pub(crate) fn console_unavailable_reason(
     node: &str,
 ) -> Option<String> {
     if !may_open {
-        Some(tr!(
-            "The console requires the {0} privilege.",
-            "Sys.Console"
-        ))
+        Some(tr!("Requires the {0} privilege", "Sys.Console"))
     } else if pve_manager_version.is_some_and(|version| version < &Version::new("9.1.0", None)) {
         Some(tr!(
             "The console requires Proxmox VE {0} or newer on node '{1}'.",

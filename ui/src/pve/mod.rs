@@ -21,8 +21,8 @@ use pwt::widget::{
 };
 
 use proxmox_yew_comp::{
-    AclContext, LoadableComponent, LoadableComponentContext, LoadableComponentMaster,
-    LoadableComponentScopeExt, LoadableComponentState,
+    AclContext, BulkGuestAction, LoadableComponent, LoadableComponentContext,
+    LoadableComponentMaster, LoadableComponentScopeExt, LoadableComponentState,
 };
 
 use proxmox_client::Error;
@@ -401,6 +401,24 @@ fn menu_entry(mut item: MenuItem, tip: impl IntoIterator<Item = String>) -> Menu
         item.text = html! {<span title={tip.join("\n")}>{item.text}</span>};
     }
     item.into()
+}
+
+/// The bulk action menu. A disabled action tells why in a tooltip that stays readable, like the
+/// actions of a single guest.
+pub(crate) fn bulk_action_menu(
+    on_action: impl Into<Callback<BulkGuestAction>>,
+    disabled_reason: impl Fn(BulkGuestAction) -> Option<String>,
+) -> Menu {
+    let on_action = on_action.into();
+    Menu::new().items(BulkGuestAction::ALL.into_iter().map(|action| {
+        let reason = disabled_reason(action);
+        let on_action = on_action.clone();
+        let item = MenuItem::new(action.title())
+            .icon_class(action.icon_class())
+            .disabled(reason.is_some())
+            .on_select(move |_| on_action.emit(action));
+        menu_entry(item, reason)
+    }))
 }
 
 /// Wraps an action icon with its label as accessible name and tooltip, adding the reason to the
@@ -1518,7 +1536,7 @@ mod tests {
         );
         assert_eq!(
             reason(&vm, false, Some(&supported)).as_deref(),
-            Some("The console requires the Sys.Console privilege.")
+            Some("Requires the Sys.Console privilege")
         );
         assert_eq!(
             reason(&vm, true, Some(&old)).as_deref(),
