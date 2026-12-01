@@ -401,6 +401,9 @@ impl SnapshotListComp {
                 .into(),
             DataTableColumn::new(tr!("Comment"))
                 .width("minmax(140px, 1fr)")
+                .sorter(|a: &SnapshotTreeEntry, b: &SnapshotTreeEntry| {
+                    sort_key(a, a.comment()).cmp(&sort_key(b, b.comment()))
+                })
                 .render_cell(render_comment)
                 .into(),
             DataTableColumn::new(tr!("Backup Time"))
