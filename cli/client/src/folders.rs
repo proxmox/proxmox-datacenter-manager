@@ -1,5 +1,7 @@
-use anyhow::Error;
-use pdm_api_types::folders::{DeletableFolderProperty, FOLDER_PATH_SCHEMA, Folder, FolderUpdater};
+use anyhow::{Error, bail};
+use pdm_api_types::folders::{
+    DeletableFolderProperty, FOLDER_PATH_SCHEMA, FOLDER_REMOTES_SCHEMA, Folder, FolderUpdater,
+};
 use proxmox_config_digest::PROXMOX_CONFIG_DIGEST_SCHEMA;
 use proxmox_router::cli::{
     CliCommand, CliCommandMap, CommandLineInterface, OutputFormat, format_and_print_result,
@@ -165,6 +167,10 @@ async fn add_folder(folder: Folder, digest: Option<String>) -> Result<(), Error>
                     type: DeletableFolderProperty,
                 },
             },
+            remotes: {
+                schema: FOLDER_REMOTES_SCHEMA,
+                optional: true,
+            },
             digest: {
                 schema: PROXMOX_CONFIG_DIGEST_SCHEMA,
                 optional: true,
@@ -172,21 +178,35 @@ async fn add_folder(folder: Folder, digest: Option<String>) -> Result<(), Error>
         }
     }
 )]
-/// Change the comment of a folder.
+/// Change the comment of a folder, or move remotes into it.
 async fn update_folder(
     folder: String,
     updater: FolderUpdater,
     delete: Option<Vec<DeletableFolderProperty>>,
+    remotes: Option<Vec<String>>,
     digest: Option<String>,
 ) -> Result<(), Error> {
-    Ok(client()?
-        .update_folder(
-            &folder,
-            &updater,
-            delete.as_deref().unwrap_or_default(),
-            digest.map(Into::into),
-        )
-        .await?)
+    let remotes = remotes.unwrap_or_default();
+    let delete = delete.unwrap_or_default();
+    if remotes.is_empty() {
+        Ok(client()?
+            .update_folder(&folder, &updater, &delete, digest.map(Into::into))
+            .await?)
+    } else {
+        if updater.comment.is_some() || !delete.is_empty() || digest.is_some() {
+            bail!("cannot update folder properties and move remotes in the same request");
+        }
+        Ok(client()?
+            .file_remotes(
+                &folder,
+                pdm_client::FileRemotes {
+                    remotes: &remotes,
+                    acl_digest: None,
+                    remotes_digest: None,
+                },
+            )
+            .await?)
+    }
 }
 
 #[api(
@@ -215,7 +235,8 @@ mod tests {
     use serde_json::json;
     use std::future::{Ready, ready};
 
-    struct FolderApi;
+    /// Answers a folder read and expects an update with the given parameters.
+    struct FolderApi(serde_json::Value);
 
     impl HttpApiClient for FolderApi {
         type Body = ();
@@ -238,10 +259,7 @@ mod tests {
                 }
                 http::Method::PUT => {
                     assert_eq!(path, "/api2/extjs/config/folders");
-                    assert_eq!(
-                        serde_json::to_value(params.unwrap()).unwrap(),
-                        json!({"folder": "europe/west", "digest":"abc", "comment":"new"})
-                    );
+                    assert_eq!(serde_json::to_value(params.unwrap()).unwrap(), self.0);
                     json!({"success":true, "data":null})
                 }
                 _ => panic!("unexpected method {method}"),
@@ -265,7 +283,9 @@ mod tests {
 
     #[tokio::test]
     async fn pass_the_displayed_revision_back_to_update() -> Result<(), Error> {
-        let client = pdm_client::PdmClient(FolderApi);
+        let client = pdm_client::PdmClient(FolderApi(
+            json!({"folder": "europe/west", "digest":"abc", "comment":"new"}),
+        ));
         let (folder, digest) = client.read_folder("europe/west").await?;
         let output = json_result(&folder, digest, true)?;
         let updater = FolderUpdater {
@@ -277,6 +297,27 @@ mod tests {
                 &updater,
                 &[],
                 Some(output["digest"].as_str().unwrap().to_string().into()),
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn moving_remotes_in_is_one_update() -> Result<(), Error> {
+        let client = pdm_client::PdmClient(FolderApi(json!({
+            "folder": "europe/west",
+            "remotes": ["pve-a", "pve-b"],
+            "acl-digest": "rev",
+            "remotes-digest": "rem-rev",
+        })));
+        client
+            .file_remotes(
+                "europe/west",
+                pdm_client::FileRemotes {
+                    remotes: &["pve-a".into(), "pve-b".into()],
+                    acl_digest: Some("rev".to_string().into()),
+                    remotes_digest: Some("rem-rev".to_string().into()),
+                },
             )
             .await?;
         Ok(())

@@ -31,6 +31,7 @@ use proxmox_client::{ApiPathBuilder, Error, HttpApiClient};
 use proxmox_rrd_api_types::{RrdMode, RrdTimeframe};
 
 mod folders;
+pub use folders::FileRemotes;
 
 use types::*;
 /// For convenience we reexport all the api types the client uses.
@@ -132,12 +133,20 @@ pub struct PveListStoragesFilter {
 }
 
 impl<T: HttpApiClient> PdmClient<T> {
-    /// List the remotes, optionally limited to a folder subtree.
-    pub async fn list_remotes(&self, folder: Option<&str>) -> Result<Vec<ListedRemote>, Error> {
+    /// List the remotes, optionally limited to a folder subtree, returning the config revision.
+    pub async fn list_remotes_with_digest(
+        &self,
+        folder: Option<&str>,
+    ) -> Result<(Vec<ListedRemote>, Option<ConfigDigest>), Error> {
         let path = ApiPathBuilder::new("/api2/extjs/remotes/remote")
             .maybe_arg("folder", &folder)
             .build();
-        Ok(self.0.get(&path).await?.expect_json()?.data)
+        decode_with_digest(self.0.get(&path).await?)
+    }
+
+    /// List the remotes, optionally limited to a folder subtree.
+    pub async fn list_remotes(&self, folder: Option<&str>) -> Result<Vec<ListedRemote>, Error> {
+        Ok(self.list_remotes_with_digest(folder).await?.0)
     }
 
     pub async fn add_remote(

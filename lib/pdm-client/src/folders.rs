@@ -5,6 +5,14 @@ use super::{ConfigDigest, PdmClient, decode_with_digest, request_params};
 
 const FOLDERS: &str = "/api2/extjs/config/folders";
 
+/// Parameters for moving existing remotes into a folder.
+#[derive(Clone, Debug)]
+pub struct FileRemotes<'a> {
+    pub remotes: &'a [String],
+    pub acl_digest: Option<ConfigDigest>,
+    pub remotes_digest: Option<ConfigDigest>,
+}
+
 impl<T: HttpApiClient> PdmClient<T> {
     pub async fn list_folders(
         &self,
@@ -49,6 +57,23 @@ impl<T: HttpApiClient> PdmClient<T> {
         }
         if let Some(digest) = digest {
             params["digest"] = digest.into();
+        }
+        self.0.put(FOLDERS, &params).await?.nodata()
+    }
+
+    /// Move `filing.remotes` into `folder`, all or none. `acl_digest` guards against concurrent
+    /// ACL changes and `remotes_digest` guards against concurrent remote placement changes since
+    /// review.
+    pub async fn file_remotes(&self, folder: &str, filing: FileRemotes<'_>) -> Result<(), Error> {
+        let mut params = serde_json::json!({
+            "folder": folder,
+            "remotes": filing.remotes,
+        });
+        if let Some(digest) = filing.acl_digest {
+            params["acl-digest"] = digest.into();
+        }
+        if let Some(digest) = filing.remotes_digest {
+            params["remotes-digest"] = digest.into();
         }
         self.0.put(FOLDERS, &params).await?.nodata()
     }
