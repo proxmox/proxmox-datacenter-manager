@@ -80,6 +80,19 @@
     }
 }
 
+// The header of a remote page. Its tools move below the title where they leave it no room, so
+// that only a title longer than the panel is cut. The title takes the room of its line before the
+// spacer of the panel does, which is where its home folder goes.
+.pdm-remote-header {
+    flex-wrap: wrap;
+    row-gap: var(--pwt-spacer-1);
+    > .pwt-panel-header-text {
+        flex: 1000 1 min-content;
+        min-width: 0;
+    }
+    > :last-child { margin-inline-start: auto; }
+}
+
 // The title of a remote page and its home folder, which moves below the title when both do not
 // fit in one line, so that neither shrinks for the other.
 .pdm-remote-title {

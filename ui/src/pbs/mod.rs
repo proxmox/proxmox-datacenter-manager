@@ -224,6 +224,41 @@ impl LoadableComponent for PbsRemoteComp {
             )
             .into();
 
+        // one tool, so that both buttons stay together where the title leaves them no room
+        let tools = Row::new()
+            .gap(1)
+            .with_child(
+                Button::new(tr!("Open Web UI"))
+                    .icon_class("fa fa-external-link")
+                    .on_activate({
+                        let link = ctx.link().clone();
+                        let remote = ctx.props().remote.clone();
+                        move |_| {
+                            if let Some(url) = get_deep_url(&link, &remote, None, "") {
+                                let _ = window().open_with_url(&url.href());
+                            }
+                        }
+                    }),
+            )
+            .with_child(
+                Tooltip::new(
+                    Button::new(tr!("Open Shell"))
+                        .icon_class("fa fa-terminal")
+                        .disabled(!may_open_shell)
+                        .on_activate({
+                            let remote = ctx.props().remote.clone();
+                            move |_| {
+                                XTermJs::open_xterm_js_viewer(
+                                    ConsoleType::RemotePbsLoginShell(remote.clone()),
+                                    SHELL_NODE,
+                                    false,
+                                )
+                            }
+                        }),
+                )
+                .tip((!may_open_shell).then(|| tr!("Requires the {0} privilege", "Sys.Console"))),
+            );
+
         NavigationContainer::new()
             .with_child(
                 Container::new()
@@ -235,46 +270,10 @@ impl LoadableComponent for PbsRemoteComp {
                             .border(true)
                             .class(FlexFit)
                             .title(title.clone())
+                            .header_class("pdm-remote-header")
                             .style("flex", "1 1 0")
                             .max_width(500)
-                            .with_tool(
-                                Button::new(tr!("Open Web UI"))
-                                    .icon_class("fa fa-external-link")
-                                    .on_activate({
-                                        let link = ctx.link().clone();
-                                        let remote = ctx.props().remote.clone();
-                                        move |_| {
-                                            if let Some(url) =
-                                                get_deep_url(&link, &remote, None, "")
-                                            {
-                                                let _ = window().open_with_url(&url.href());
-                                            }
-                                        }
-                                    }),
-                            )
-                            .with_tool(
-                                Tooltip::new(
-                                    Button::new(tr!("Open Shell"))
-                                        .icon_class("fa fa-terminal")
-                                        .disabled(!may_open_shell)
-                                        .on_activate({
-                                            let remote = ctx.props().remote.clone();
-                                            move |_| {
-                                                XTermJs::open_xterm_js_viewer(
-                                                    ConsoleType::RemotePbsLoginShell(
-                                                        remote.clone(),
-                                                    ),
-                                                    SHELL_NODE,
-                                                    false,
-                                                )
-                                            }
-                                        }),
-                                )
-                                .tip(
-                                    (!may_open_shell)
-                                        .then(|| tr!("Requires the {0} privilege", "Sys.Console")),
-                                ),
-                            )
+                            .with_tool(tools)
                             .with_child(
                                 Column::new()
                                     .padding(4)

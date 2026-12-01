@@ -1187,6 +1187,7 @@ impl LoadableComponent for PveRemoteComp {
                         .class(FlexFit)
                         .border(true)
                         .title(title)
+                        .header_class("pdm-remote-header")
                         .with_tool(
                             Button::new(tr!("Open Web UI"))
                                 .icon_class("fa fa-external-link")
