@@ -92,7 +92,11 @@ fn render_subscription_status(subs: &[RemoteSubscriptions]) -> Row {
                 .class(AlignItems::Center)
                 .class(TextAlign::Center)
                 .with_child(html! {<h1 class="pwt-font-headline-medium">{title}</h1>})
-                .with_child(Container::new().with_child(msg)),
+                .with_child(
+                    Container::new()
+                        .class("pwt-font-body-medium")
+                        .with_child(msg),
+                ),
         )
 }
 

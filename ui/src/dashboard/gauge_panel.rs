@@ -138,7 +138,7 @@ pub fn create_gauge_panel(
                 html! {<>
                     {graphic}
                     {for subtitle.map(Html::from)}
-                    {Container::new().padding_top(1).with_child(value)}
+                    {Container::new().class("pwt-font-body-medium").padding_top(1).with_child(value)}
                 </>}
             };
 
