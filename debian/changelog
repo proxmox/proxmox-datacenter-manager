@@ -1,3 +1,59 @@
+proxmox-datacenter-manager (1.1.16) trixie; urgency=medium
+
+  * folders: introduce remote folders to organize larger fleets into a
+    hierarchy directly in Proxmox Datacenter Manager (for example by region,
+    site, environment, or team) without changing anything on the remotes, and
+    delegate access per folder instead of remote by remote:
+    - folders can be nested up to three levels deep and are identified by
+      path such as europe/austria/vienna or vienna/test; names may repeat
+      under different parents, and each remote belongs to at most one folder.
+    - the folder path is also its permission path below /folder (for example
+      /folder/europe/austria): roles granted there apply to the remotes filed
+      in that folder and its subfolders, while a more specific entry,
+      including NoAccess, still takes precedence.
+    - filing, moving, unfiling, adding, or removing a filed remote requires
+      Access.Modify on /access/acl in addition to remote configuration
+      rights, as it changes who inherits access to the remote.
+    - folders carry an optional comment and Markdown notes, and are managed
+      under Remotes > Folders, with the client's "folder" command, or through
+      /config/folders, see folders.cfg(5).
+
+  * views: support folder-scoped views and enforce per-view access checks:
+    - optionally limit a view to the remotes of one folder and its
+      subfolders via source-folder.
+    - check read access on each view when listing views, so a NoAccess entry
+      on a specific view hides it from the list as well as from direct reads.
+
+  * api: accept a folder filter for remotes, remote status, resources
+    (including the "folder:" search category), tasks, update summaries and
+    the firewall status.
+
+  * access control: add finer-grained guest power roles and tighten
+    authorization checks across actions and listings:
+    - separate the Resource.PowerManagement privilege for starting, shutting
+      down, rebooting and stopping guests from Resource.Manage, and add the
+      ResourceAuditor and ResourceOperator roles, so operators can control
+      guest power without console, snapshot, or configuration privileges.
+      Existing roles keep their privileges.
+    - recheck the caller's privileges after discovering the guest's node for
+      guest actions, configuration changes, bulk actions, migrations and
+      console connections, so a concurrent folder move or ACL change cannot
+      bypass a revoked grant.
+    - list guests and other resources in the cluster resource list for users
+      with audit privileges on just those resources.
+    - check the remote-wide audit privilege consistently for SDN listings.
+
+  * cli: add "remote show" and "remote update --folder" / "--delete folder"
+    to both proxmox-datacenter-manager-client and
+    proxmox-datacenter-manager-admin, and add the "folder" commands plus a
+    --folder option for remote, task, resource and update summary listings to
+    proxmox-datacenter-manager-client.
+
+  * docs: update the 1.2 release notes and roadmap for remote folders,
+    delegated access control, and changes through 1.1.16.
+
+ -- Proxmox Support Team <support@proxmox.com>  Tue, 01 Dec 2026 09:15:34 +0100
+
 proxmox-datacenter-manager (1.1.15) trixie; urgency=medium
 
   * metric collection:
