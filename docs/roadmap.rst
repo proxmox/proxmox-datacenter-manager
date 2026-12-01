@@ -10,13 +10,10 @@ feedback.
 
 * **Resource organization and access control:**
 
-  - Folders as a first-class hierarchical entity: each remote has a single home folder, and access
-    can be delegated per folder.
   - Tags as a flat labeling scheme, independent of the folder hierarchy, where a resource can carry
     several tags.
-  - A finer-grained ACL schema: Resource\* roles that separate managing a resource from modifying
-    its definition, folders acting as ACL anchors, and closing the remaining cross-cluster
-    delegation gaps.
+  - Additional finer-grained ``Resource*`` roles (such as separating resource management from
+    modifying resource definitions) and closing the remaining cross-cluster delegation gaps.
 
 * **Guest and resource management:**
 
@@ -82,6 +79,27 @@ Proxmox Datacenter Manager 1.2
 
 Features (Highlights)
 ^^^^^^^^^^^^^^^^^^^^^
+
+-  Remote folders and delegated access control.
+
+      Folders introduce hierarchical organization for larger fleets directly in Proxmox Datacenter
+      Manager, without changing anything on the remotes themselves. Administrators can group
+      remotes up to three levels deep by region, site, environment, or team (for example
+      ``europe/austria/vienna`` or ``vienna/test``, with repeating names allowed under different
+      parents), with each remote filed in at most one folder.
+
+      Each folder provides a dedicated overview page summarizing its remotes, nodes, guests,
+      resource usage, and datastores alongside scoped **Guests**, **Remotes**, **Tasks**,
+      **Updates**, and **Firewall** tabs, Markdown **Notes**, and **Permissions**. Saved views can
+      also be scoped to a folder subtree with ``source-folder``.
+
+      Instead of maintaining permissions remote by remote, administrators can delegate access per
+      folder on ``/folder/<path>`` (such as ``/folder/vienna/test``), propagating to subfolders
+      and filed remotes while more specific grants or the new ``NoAccess`` role still take
+      precedence. A new ``Resource.PowerManagement`` privilege separates guest start, shutdown,
+      reboot, and stop from ``Resource.Manage``, enabling the ``ResourceAuditor`` and
+      ``ResourceOperator`` roles so operators can control guest power without console, snapshot,
+      or configuration access.
 
 -  Console access to remote guests.
 
@@ -158,11 +176,22 @@ Changelog Overview
 Enhancements in the Web Interface (GUI)
 '''''''''''''''''''''''''''''''''''''''
 
+- Group filed remotes below their folders in the navigation tree, link a remote's page title to its
+  folder, add **Remotes > Folders** to manage folders, and add folder pages with a summary of
+  remotes, nodes, guests, resource usage, and datastores alongside scoped **Guests**, **Remotes**,
+  **Tasks**, **Updates**, **Firewall**, Markdown **Notes**, and **Permissions** tabs.
+- Allow filing a remote when adding or editing it, showing changed inherited **Folder Permissions**
+  and affected views and requiring confirmation when permissions change. Offer folder paths in the
+  permission path picker and **Source Folder** in the view editor.
+- Show remote links, type, version, node count, folder, and status (including collection errors) to
+  all users under **Remotes > Configuration**, while showing **Auth ID** and **Add**, **Edit**, and
+  **Remove** controls only to users with ``Resource.Modify``.
 - Show the same power and console menus in the guest list and a remote's resource tree, and add an
   **Open Shell** action to Proxmox VE node rows (requiring ``Sys.Console`` on the node).
 - Add **Reconnect** and **Open in New Window** buttons to inline consoles, offer ``xterm.js`` only
-  for virtual machines with a serial port, automatically reconnect inline VM consoles after a live
-  migration, and reopen container terminals when a stopped container starts again.
+  for virtual machines with a serial port (while VM row menus open **noVNC** directly),
+  automatically reconnect inline VM consoles after a live migration, and reopen container terminals
+  when a stopped container starts again.
 - Allow editing guest tags and notes, editing Proxmox VE node notes, and viewing tasks per guest or
   node. Show up to two guest tags in lists before collapsing the rest, and apply bulk action tag
   filters while typing with tag suggestions.
@@ -189,7 +218,10 @@ Enhancements in the Web Interface (GUI)
   Options** (see :ref:`node_options`). Reducing remote task retention permanently removes the older
   history.
 - Add **Change Password** to the user menu for ``pam`` and ``pdm`` accounts.
-- Hide or disable actions without the required privileges and clear cached data on logout.
+- Hide or disable actions without the required privileges (evaluating folder-inherited permissions
+  without per-object requests), keep tooltips explaining why guest and bulk actions are unavailable
+  readable, check the task's guest or node before offering task log links, and clear cached data on
+  logout.
 - Show memory, storage, and CPU gauges as unavailable instead of 0% in views without node or storage
   capacity, keep the guest config toolbar visible while scrolling, and preserve table sort order
   across reloads and status banners.
@@ -201,9 +233,17 @@ Enhancements in the Web Interface (GUI)
 Resource Management
 '''''''''''''''''''
 
+- Separate basic guest power actions (start, shutdown, reboot, stop, and bulk start or shutdown)
+  under ``Resource.PowerManagement`` from ``Resource.Manage`` (reset, pause, hibernate, resume,
+  snapshots, and stopping remote tasks), and add the ``ResourceAuditor`` and ``ResourceOperator``
+  roles.
+- Allow restricting a saved view to a folder and its subfolders via ``source-folder``, and check
+  per-view read access when listing views so ``NoAccess`` hides a view from the list as well.
 - Check per-object privileges across resource lists, search, status counts, rankings, firewall
   status, and task lists, so a grant on a single guest also lists it, and add the ``NoAccess`` role
-  to revoke inherited access on specific paths.
+  to revoke inherited access on specific paths. Audited child resources also appear in the Proxmox
+  VE cluster resource list without audit permission on the entire remote, while SDN lists remain
+  gated on remote-level audit.
 - Allow rebooting guests and resetting, pausing, or hibernating virtual machines. Hibernation is not
   available for HA-managed guests.
 - Allow stopping a guest stuck in shutdown by aborting its shutdown task first. This option requires
@@ -214,8 +254,9 @@ Resource Management
 - Require ``Resource.Modify`` on the guest to edit guest settings, ``System.Modify`` on the remote
   for VM start/shutdown order and for registered or cluster-restricted guest tags, and
   ``Resource.Modify`` on the remote for other tag changes.
-- Support searching by ``node:``, ``tag:``, ``pool:``, ``lock:``, or ``ha:``. Category names ignore
-  case while view IDs remain case-sensitive; view filters accept nested pools and tags with ``+``.
+- Support searching by ``folder:``, ``node:``, ``tag:``, ``pool:``, ``lock:``, or ``ha:``. Category
+  names ignore case while view IDs and folder paths remain case-sensitive; view filters accept
+  nested pools and tags with ``+``.
 - Allow users with ``Resource.Audit`` on a guest to list and follow its power, migration,
   configuration, and snapshot tasks across nodes of its remote via the API and client CLI.
 - Allow limiting Ceph clusters and remote update summaries to a view, and match Proxmox Backup
@@ -229,6 +270,12 @@ Resource Management
 Remotes Management
 ''''''''''''''''''
 
+- Organize remotes into folders up to three levels deep in ``folders.cfg`` (with a
+  ``folders.cfg(5)`` manual page), addressed by path (for example ``vienna/test``) with permission
+  paths under ``/folder/<path>``. Managing folders, or filing, moving, unfiling, adding, or
+  removing a filed remote (including disabled remotes), requires ``Access.Modify`` on
+  ``/access/acl`` in addition to remote configuration rights. Because a folder's path is its ACL
+  path, folders cannot be moved or renamed in place.
 - Allow rebooting or shutting down a remote node with ``Sys.PowerManagement`` on the Proxmox VE
   node or the Proxmox Backup Server remote. Proxmox Datacenter Manager cannot start the node again.
 - Track metric collection per Proxmox VE node so temporarily unreachable nodes backfill up to 35
@@ -255,6 +302,10 @@ Remotes Management
 Backend Improvements
 ''''''''''''''''''''
 
+- Accept a ``folder`` filter across remote, remote status, resource, task, update summary, and
+  firewall API endpoints, project effective permissions for browser sessions, recheck authorization
+  after remote node discovery for guest actions, configuration edits, migrations, bulk actions, and
+  consoles, and scrub ACL entries and notes when a folder is removed.
 - Add **Access Log** request and statistics endpoints on the Proxmox Datacenter Manager host,
   requiring ``System.Audit`` on ``/system/log``.
 - Apply metric collection interval changes immediately instead of waiting for the previously
@@ -278,6 +329,11 @@ Backend Improvements
 Command Line Interface Enhancements
 '''''''''''''''''''''''''''''''''''
 
+- Add ``folder`` (``list``, ``show``, ``add``, ``update``, ``delete``) to
+  ``proxmox-datacenter-manager-client``, add ``--folder`` filtering to ``remote list``,
+  ``remote status``, ``resources``, ``task list``, and ``updates summary``, and add ``remote show``
+  plus ``remote update --folder`` / ``--delete folder`` to both
+  ``proxmox-datacenter-manager-client`` and ``proxmox-datacenter-manager-admin``.
 - Add cross-remote ``task list``, plus ``task status``, ``task log`` (with ``--follow`` to wait for
   the result), and ``task stop`` to ``proxmox-datacenter-manager-client``.
 - Add ``remote status``, ``updates summary --view <view>``, ``updates refresh``, and ``resources``
@@ -295,6 +351,10 @@ Command Line Interface Enhancements
 Known Issues & Breaking Changes
 '''''''''''''''''''''''''''''''
 
+- Starting, shutting down, rebooting, and stopping guests now check ``Resource.PowerManagement``
+  instead of ``Resource.Manage``; existing built-in roles keep their permissions.
+- A remote whose ``folder`` entry in ``remotes.cfg`` refers to a missing folder is inaccessible to
+  all users except ``root@pam`` until corrected.
 - Non-propagating grants on a remote (``/resource/{id}``) no longer cover the guests, nodes,
   storages, or datastores of that remote; enable propagation or grant access on the child paths.
   Subscription status and node locations also check per-remote privileges.
