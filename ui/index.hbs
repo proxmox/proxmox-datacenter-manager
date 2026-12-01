@@ -36,7 +36,7 @@
             );
             // set correct type to allow using faster WebAssembly.instantiateStreaming
             decompressedResponse.headers.set("Content-Type", "application/wasm");
-            init(decompressedResponse);
+            init({ module_or_path: decompressedResponse });
        </script>
    </body>
 </html>
