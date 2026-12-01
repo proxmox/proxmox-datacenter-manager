@@ -74,7 +74,7 @@ impl Component for PdmRemoveRemote {
         let content = Column::new()
             .gap(2)
             .with_child(tr!(
-                "Are you sure you want to remove remote '{0}'?",
+                "Are you sure you want to remove remote '{0}' from Datacenter Manager?",
                 props.remote
             ))
             .with_child(

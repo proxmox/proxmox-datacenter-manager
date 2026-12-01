@@ -40,7 +40,7 @@ use proxmox_yew_comp::{
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
-use crate::folders::{FolderCatalog, add_existing_dialog, may_file, move_dialog};
+use crate::folders::{FolderCatalog, MoveTarget, add_existing_dialog, may_file, move_dialog};
 use crate::renderer::{empty_state, remote_icon, remote_type_short_name};
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
@@ -114,7 +114,8 @@ impl RemoteConfigPanel {
 pub enum ViewState {
     Add(RemoteType),
     AddExisting,
-    Move,
+    /// Move the selected remote to another folder, or out of its folder.
+    Move(MoveTarget),
     Edit,
     Remove,
     CheckCertificate,
@@ -401,29 +402,52 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 )
                 .tip(blocked(may_edit, "Resource.Modify")),
             );
+            let may_move = may_edit && may_file;
             // moving needs a folder to move to, or to leave
             if self.catalog.folders().next().is_some() {
-                let may_move = may_edit && may_file;
                 toolbar.add_child(
-                    Tooltip::new(
-                        Button::new(tr!("Move"))
-                            .disabled(!may_move)
-                            .on_activate(link.change_view_callback(|_| Some(ViewState::Move))),
-                    )
+                    Tooltip::new(Button::new(tr!("Move")).disabled(!may_move).on_activate(
+                        link.change_view_callback(|_| Some(ViewState::Move(MoveTarget::Picked))),
+                    ))
                     .tip(
                         blocked(may_edit, "Resource.Modify")
                             .or_else(|| blocked(may_file, "Access.Modify")),
                     ),
                 );
             }
+            let may_remove = may_add_or_remove && can_remove_home;
+            // In the list of a folder, removing a remote can also mean taking it out of the
+            // folder, so the user picks which one.
+            let (remove, may_remove_any): (Html, bool) = if in_folder {
+                let menu = Menu::new()
+                    .with_item(
+                        MenuItem::new(tr!("Remove from Folder"))
+                            .icon_class("fa fa-folder-o")
+                            .disabled(!may_move)
+                            .on_select(link.change_view_callback(|_| {
+                                Some(ViewState::Move(MoveTarget::NoFolder))
+                            })),
+                    )
+                    .with_item(
+                        MenuItem::new(tr!("Remove from Datacenter Manager"))
+                            .icon_class("fa fa-trash-o")
+                            .disabled(!may_remove)
+                            .on_select(link.change_view_callback(|_| Some(ViewState::Remove))),
+                    );
+                let button = MenuButton::new(tr!("Remove"))
+                    .show_arrow(true)
+                    .disabled(selected.is_none() || !(may_move || may_remove))
+                    .menu(menu);
+                (button.into(), may_edit || may_add_or_remove)
+            } else {
+                let button = Button::new(tr!("Remove"))
+                    .disabled(selected.is_none() || !may_remove)
+                    .on_activate(link.change_view_callback(|_| Some(ViewState::Remove)));
+                (button.into(), may_add_or_remove)
+            };
             toolbar.add_child(
-                Tooltip::new(
-                    Button::new(tr!("Remove"))
-                        .disabled(selected.is_none() || !may_add_or_remove || !can_remove_home)
-                        .on_activate(link.change_view_callback(|_| Some(ViewState::Remove))),
-                )
-                .tip(
-                    blocked(may_add_or_remove, "Resource.Modify")
+                Tooltip::new(remove).tip(
+                    blocked(may_remove_any, "Resource.Modify")
                         .or_else(|| blocked(can_remove_home, "Access.Modify")),
                 ),
             );
@@ -513,9 +537,9 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .selection
                 .selected_key()
                 .map(|key| self.create_edit_dialog(ctx, key)),
-            ViewState::Move => self.selection.selected_key().map(|key| {
+            ViewState::Move(target) => self.selection.selected_key().map(|key| {
                 let done = ctx.link().change_view_callback(|_| None);
-                move_dialog(&self.catalog, &self.acl_context, &key, done)
+                move_dialog(&self.catalog, &self.acl_context, &key, *target, done)
             }),
             ViewState::Remove => self
                 .selection

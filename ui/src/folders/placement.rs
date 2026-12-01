@@ -60,6 +60,7 @@ impl Placement {
             catalog: catalog.clone(),
             object: None,
             preset: None,
+            fixed: None,
             editable: admin,
             sees_all: admin,
             large: false,
@@ -125,6 +126,8 @@ pub(crate) struct PlacementField {
     object: Option<String>,
     /// The folder a new object starts in.
     preset: Option<String>,
+    /// The placement that the dialog gives the object, instead of a choice.
+    fixed: Option<String>,
     editable: bool,
     sees_all: bool,
     large: bool,
@@ -140,6 +143,12 @@ impl PlacementField {
     /// Start a new object in `folder`, for a dialog opened from the page of that folder.
     pub(crate) fn preset(mut self, folder: Option<String>) -> Self {
         self.preset = folder;
+        self
+    }
+
+    /// Move the object to `target`, an empty one being no folder, without a field to choose it.
+    pub(crate) fn fixed(mut self, target: impl Into<String>) -> Self {
+        self.fixed = Some(target.into());
         self
     }
 
@@ -169,7 +178,10 @@ impl PlacementField {
     /// The original and the chosen placement in `form`, and whether they differ.
     fn choice(&self, form: &FormContext) -> (String, String, bool) {
         let original = form.read().get_field_text(ORIGINAL);
-        let new = form.read().get_field_text(self.kind.field_name());
+        let new = match &self.fixed {
+            Some(target) => target.clone(),
+            None => form.read().get_field_text(self.kind.field_name()),
+        };
         let changed = original != new && new != KEEP;
         (original, new, changed)
     }
@@ -187,6 +199,29 @@ impl PlacementField {
     }
 
     pub(crate) fn add_to(&self, panel: &mut InputPanel, form: &FormContext) {
+        if self.fixed.is_none() {
+            self.add_choice_to(panel, form);
+        }
+        if let Some(indicator) = self.catalog.indicator() {
+            let indicator = html! { <span key="placement-status">{indicator}</span> };
+            panel.add_custom_child_with_options(self.position(), false, false, indicator);
+        }
+        if self.object.is_none() {
+            return;
+        }
+        // hidden children take no row, so the form keeps its spacing
+        panel.add_custom_child_with_options(
+            self.position(),
+            false,
+            true,
+            Hidden::new()
+                .key("placement-original")
+                .name(ORIGINAL)
+                .submit(false),
+        );
+    }
+
+    fn add_choice_to(&self, panel: &mut InputPanel, form: &FormContext) {
         let kind = self.kind;
         let (original, _, changed) = self.choice(form);
         let mut choices = kind.destinations(&self.catalog);
@@ -219,23 +254,6 @@ impl PlacementField {
                 })
                 .submit_empty(self.object.is_some())
                 .disabled(!self.editable || (!fresh && !changed)),
-        );
-        if let Some(indicator) = self.catalog.indicator() {
-            let indicator = html! { <span key="placement-status">{indicator}</span> };
-            panel.add_custom_child_with_options(self.position(), false, false, indicator);
-        }
-        if self.object.is_none() {
-            return;
-        }
-        // hidden children take no row, so the form keeps its spacing
-        panel.add_custom_child_with_options(
-            self.position(),
-            false,
-            true,
-            Hidden::new()
-                .key("placement-original")
-                .name(ORIGINAL)
-                .submit(false),
         );
     }
 
@@ -270,12 +288,17 @@ impl PlacementField {
     pub(crate) fn update(
         &self,
         form: &FormContext,
-        data: Value,
+        mut data: Value,
         deletable: &[&str],
     ) -> Result<Value, Error> {
         let original = form.read().get_field_text(ORIGINAL);
-        let changed =
-            self.editable && form.read().is_field_dirty(self.kind.field_name()) == Some(true);
+        let name = self.kind.field_name();
+        if let Some(target) = &self.fixed {
+            // without a field, the target takes its place in the data
+            data[name] = target.as_str().into();
+        }
+        let changed = self.editable
+            && (self.fixed.is_some() || form.read().is_field_dirty(name) == Some(true));
         anyhow::ensure!(
             !changed || self.catalog.is_ready(),
             tr!("Folder list not available")

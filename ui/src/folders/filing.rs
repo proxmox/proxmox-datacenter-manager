@@ -269,11 +269,20 @@ pub(crate) fn add_existing_dialog(
     }
 }
 
+/// Where a move dialog takes its remote.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum MoveTarget {
+    /// To the folder that the user picks, or out of its folder.
+    Picked,
+    /// Out of its folder.
+    NoFolder,
+}
 #[derive(Properties, PartialEq)]
 struct MoveDialogProps {
     catalog: FolderCatalog,
     acl: AclContext,
     remote: AttrValue,
+    target: MoveTarget,
     done: Callback<()>,
 }
 
@@ -285,6 +294,10 @@ fn MoveDialog(props: &MoveDialogProps) -> Html {
     let home = Placement::RemoteHome
         .field(&props.catalog, &props.acl)
         .object(props.remote.as_str());
+    let (home, title, submit) = match props.target {
+        MoveTarget::Picked => (home, tr!("Move Remote"), tr!("Move")),
+        MoveTarget::NoFolder => (home.fixed(""), tr!("Remove from Folder"), tr!("Remove")),
+    };
     let url = format!(
         "/remotes/remote/{}",
         percent_encode_component(props.remote.as_str())
@@ -297,11 +310,12 @@ fn MoveDialog(props: &MoveDialogProps) -> Html {
     let notice_for_submit = notice.clone();
     let reload_for_submit = reload_gen.clone();
 
-    EditWindow::new(tr!("Move Remote"))
+    EditWindow::new(title)
         .key(format!("move-{}", *reload_gen))
         .width(DIALOG_WIDTH)
-        .submit_text(tr!("Move"))
-        .edit(true)
+        .submit_text(submit)
+        // a picked folder needs to differ from the current one, a fixed target is the change
+        .edit(props.target == MoveTarget::Picked)
         .on_done(props.done.clone())
         .loader((
             move |url| for_load.clone().load(url),
@@ -341,11 +355,12 @@ fn MoveDialog(props: &MoveDialogProps) -> Html {
         .into()
 }
 
-/// The dialog that moves `remote` to another folder, or out of its folder.
+/// The dialog that moves `remote` to `target`.
 pub(crate) fn move_dialog(
     catalog: &FolderCatalog,
     acl: &AclContext,
     remote: &str,
+    target: MoveTarget,
     done: Callback<()>,
 ) -> Html {
     html! {
@@ -353,6 +368,7 @@ pub(crate) fn move_dialog(
             catalog={catalog.clone()}
             acl={acl.clone()}
             remote={AttrValue::from(remote.to_owned())}
+            {target}
             {done}
         />
     }
