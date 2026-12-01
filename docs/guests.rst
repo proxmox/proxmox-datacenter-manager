@@ -203,7 +203,7 @@ Templates have no power actions. The other icons are:
 * **More Actions**: a menu with the other power actions that the status of the
   guest allows, in the order of the "Shutdown" menu of a guest in Proxmox VE,
   followed by Console, Snapshots, and Open in PVE UI. For containers, the power
-  actions are limited to Reboot and Stop, and Console offers only xterm.js.
+  actions are limited to Reboot and Stop.
 
   * **Reboot**: shut down a running guest and start it again, which applies
     pending configuration changes.
@@ -225,10 +225,10 @@ Templates have no power actions. The other icons are:
     or failed state. This is like pressing the reset button of a computer and
     may cause data loss.
   * **Console (noVNC)** / **Console (xterm.js)**: open the console of the
-    guest in a new browser window (virtual machines offer both noVNC and
-    xterm.js; containers offer only xterm.js). Disabled for templates, without
-    ``Sys.Console`` on the guest, and in the resource tree of a remote when the
-    guest's node runs a ``pve-manager`` version older than ``9.1``.
+    guest in a new browser window, noVNC for virtual machines and xterm.js for
+    containers. Disabled for templates, without ``Sys.Console`` on the guest,
+    and in the resource tree of a remote when the guest's node runs a
+    ``pve-manager`` version older than ``9.1``.
   * **Snapshots**: open the snapshot management dialog for the guest (see
     below).
   * **Open in PVE UI**: open the guest in the backing Proxmox VE web interface

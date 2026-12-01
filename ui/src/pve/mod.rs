@@ -643,12 +643,11 @@ impl<'a> GuestRowActions<'a> {
     }
 }
 
+/// The consoles of a guest in the row menus. The xterm.js console of a VM needs a serial port,
+/// which the resource lists do not tell, so VMs only offer noVNC there.
 fn console_menu_specs(guest: &ResourceView) -> Vec<(String, &'static str, bool)> {
     match guest {
-        ResourceView::PveQemu(_) => vec![
-            (tr!("Console (noVNC)"), "fa fa-fw fa-desktop", true),
-            (tr!("Console (xterm.js)"), "fa fa-fw fa-terminal", false),
-        ],
+        ResourceView::PveQemu(_) => vec![(tr!("Console (noVNC)"), "fa fa-fw fa-desktop", true)],
         ResourceView::PveLxc(_) => {
             vec![(tr!("Console (xterm.js)"), "fa fa-fw fa-terminal", false)]
         }
@@ -1501,13 +1500,7 @@ mod tests {
             .into_iter()
             .map(|(label, _, novnc)| (label, novnc))
             .collect();
-        assert_eq!(
-            vm_entries,
-            vec![
-                ("Console (noVNC)".to_string(), true),
-                ("Console (xterm.js)".to_string(), false),
-            ]
-        );
+        assert_eq!(vm_entries, vec![("Console (noVNC)".to_string(), true)]);
 
         let ct = lxc("running");
         let ct_entries: Vec<_> = console_menu_specs(&ct.as_resource_view())
