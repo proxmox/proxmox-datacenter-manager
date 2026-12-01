@@ -28,6 +28,7 @@ mod node;
 mod snapshot_list;
 pub use snapshot_list::SnapshotList;
 
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{
     PbsDatastoreResource, PbsDatastoreStatus, PbsNodeResource, Resource, ResourceView,
 };
@@ -37,6 +38,7 @@ use crate::folders::RemoteFolder;
 use crate::pbs::node::PbsNodePanel;
 use crate::pbs::tree::PbsTree;
 use crate::remotes::RemoteCertCheck;
+use crate::renderer::remote_icon;
 use crate::{get_deep_url, get_remote, pdm_client};
 
 #[derive(Debug, Eq, PartialEq, Properties)]
@@ -209,7 +211,7 @@ impl LoadableComponent for PbsRemoteComp {
         let title: Html = Row::new()
             .gap(2)
             .class(AlignItems::Baseline)
-            .with_child(Fa::new("server"))
+            .with_child(Fa::new(remote_icon(RemoteType::Pbs, false)))
             .with_child(
                 Container::new()
                     .class("pdm-remote-title")

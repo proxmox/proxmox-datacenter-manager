@@ -5,9 +5,11 @@ use std::str::FromStr;
 
 use anyhow::{Error, anyhow};
 use pwt::widget::{Column, error_message};
+use yew::html::Scope;
 use yew::virtual_dom::{Key, VNode};
 use yew::{Callback, Component, Context, Html, Properties};
 
+use pdm_api_types::remotes::RemoteType;
 use pdm_client::types::{ListController, ListVnet, ListZone, SdnObjectState};
 use pwt::css;
 use pwt::props::{ContainerBuilder, ExtractPrimaryKey, WidgetBuilder};
@@ -19,6 +21,7 @@ use pwt::widget::data_table::{
 use pwt::widget::{Fa, Row};
 use pwt_macros::widget;
 
+use crate::renderer::remote_icon;
 use crate::sdn::evpn::EvpnRouteTarget;
 use crate::sdn::evpn::evpn_panel::DetailPanel;
 
@@ -349,19 +352,27 @@ fn default_sorter(a: &RemoteTreeEntry, b: &RemoteTreeEntry) -> Ordering {
 }
 
 impl RemoteTreeComponent {
-    fn columns(store: TreeStore<RemoteTreeEntry>) -> Rc<Vec<DataTableHeader<RemoteTreeEntry>>> {
+    fn columns(
+        link: Scope<Self>,
+        store: TreeStore<RemoteTreeEntry>,
+    ) -> Rc<Vec<DataTableHeader<RemoteTreeEntry>>> {
         Rc::new(vec![
             DataTableColumn::new(tr!("Name"))
                 .tree_column(store)
                 .sorter(name_remote_sorter)
-                .render(|item: &RemoteTreeEntry| {
+                .render(move |item: &RemoteTreeEntry| {
                     let name = item.name();
 
                     name.map(|name| {
                         let mut row = Row::new().class(css::AlignItems::Baseline).gap(2);
 
                         row = match item {
-                            RemoteTreeEntry::Remote(_) => row.with_child(Fa::new("server")),
+                            RemoteTreeEntry::Remote(remote) => {
+                                row.with_child(Fa::new(remote_icon(
+                                    RemoteType::Pve,
+                                    crate::remote_is_cluster(&link, &remote.id),
+                                )))
+                            }
                             RemoteTreeEntry::Zone(_) => row.with_child(Fa::new("th")),
                             _ => row,
                         };
@@ -418,7 +429,7 @@ impl Component for RemoteTreeComponent {
 
     fn create(ctx: &Context<Self>) -> Self {
         let store = TreeStore::new().view_root(false);
-        let columns = Self::columns(store.clone());
+        let columns = Self::columns(ctx.link().clone(), store.clone());
 
         let on_select = ctx.props().on_select.clone();
         let selection_store = store.clone();

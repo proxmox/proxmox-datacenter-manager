@@ -7,7 +7,7 @@
 //! deep link into the originating remote's web UI. It is surfaced as a
 //! top-level entry in the main menu.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -39,6 +39,7 @@ use pwt::widget::form::Field;
 use pwt::widget::menu::MenuButton;
 use pwt::widget::{Button, Column, Container, Fa, Row, SegmentedButton, Toolbar, Tooltip, Trigger};
 
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{AsResourceView, RemoteResources, Resource};
 use pdm_api_types::{PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MODIFY, RemoteUpid};
 use pdm_search::SearchTerm;
@@ -51,7 +52,9 @@ use crate::pve::{
     ConfirmGuestAction, GuestInfo, GuestRowActions, GuestType, PowerAction, PowerActionExt,
     blocked_reason,
 };
-use crate::renderer::{empty_state, render_resource_name, render_status_icon, render_tree_column};
+use crate::renderer::{
+    empty_state, remote_icon, render_resource_name, render_status_icon, render_tree_column,
+};
 use crate::{
     get_deep_url, navigate_to,
     widget::{BulkActionWindow, MigrateWindow, SnapshotWindow, bulk_action_disabled_reason},
@@ -226,7 +229,11 @@ impl GuestEntry {
 enum GuestTreeNode {
     Root,
     /// A remote group header, with the number of its guests that match the filter.
-    Remote(String, usize),
+    Remote {
+        name: String,
+        matching: usize,
+        cluster: bool,
+    },
     Guest(GuestEntry),
 }
 
@@ -234,7 +241,7 @@ impl ExtractPrimaryKey for GuestTreeNode {
     fn extract_key(&self) -> Key {
         match self {
             GuestTreeNode::Root => Key::from("__root__"),
-            GuestTreeNode::Remote(name, _) => Key::from(format!("remote/{name}")),
+            GuestTreeNode::Remote { name, .. } => Key::from(format!("remote/{name}")),
             GuestTreeNode::Guest(entry) => entry.key(),
         }
     }
@@ -295,8 +302,8 @@ pub struct GuestPanelComp {
     /// Number of remotes seen in the last load, to tell "no remotes" apart from
     /// "remotes present, but no guests" in the empty state.
     remote_count: usize,
-    /// Whether at least one remote has two or more nodes so intra-cluster migration is possible.
-    has_migratable_remote: bool,
+    /// The remotes with two or more nodes, between which intra-cluster migration is possible.
+    cluster_remotes: BTreeSet<String>,
     /// Remotes that could not be queried, surfaced as a non-blocking banner.
     failed_remotes: Vec<String>,
     /// The folder page that shows the list, which limits it to the folder's subtree.
@@ -329,7 +336,7 @@ impl GuestPanelComp {
                 .set_filter(move |node: &GuestTreeNode| match node {
                     GuestTreeNode::Guest(entry) => guest_matches(entry, &terms),
                     // the groups count the matching guests
-                    GuestTreeNode::Remote(_, count) => *count > 0,
+                    GuestTreeNode::Remote { matching, .. } => *matching > 0,
                     GuestTreeNode::Root => true,
                 });
         }
@@ -345,6 +352,7 @@ impl GuestPanelComp {
         let tree = build_guest_tree(
             self.store.read().data(),
             &self.filter_terms(),
+            &self.cluster_remotes,
             !self.tree_built,
         );
         self.tree_store.write().update_root_tree(tree);
@@ -379,7 +387,7 @@ impl LoadableComponent for GuestPanelComp {
             view_mode: PersistentState::new(StorageLocation::local("VirtualGuestsViewMode")),
             tree_built: false,
             remote_count: 0,
-            has_migratable_remote: false,
+            cluster_remotes: BTreeSet::new(),
             failed_remotes: Vec::new(),
             folder: crate::folders::FolderScope::of(ctx.link()),
             acl_context,
@@ -418,7 +426,10 @@ impl LoadableComponent for GuestPanelComp {
                         }
                     }
                 }
-                self.has_migratable_remote = node_counts.values().any(|&count| count >= 2);
+                self.cluster_remotes = node_counts
+                    .into_iter()
+                    .filter_map(|(remote, count)| (count >= 2).then_some(remote))
+                    .collect();
                 self.failed_remotes = failed;
                 // the filter is kept across set_data
                 self.store.set_data(entries);
@@ -540,7 +551,9 @@ impl LoadableComponent for GuestPanelComp {
         let flat_active = mode == ViewMode::Flat;
         let tree_active = mode == ViewMode::Tree;
         let empty = total == 0;
-        let migrate_extra = (!self.has_migratable_remote)
+        let migrate_extra = self
+            .cluster_remotes
+            .is_empty()
             .then(|| tr!("Migration requires a remote with at least two nodes"));
         let bulk_menu = {
             let guests = self.store.read();
@@ -837,6 +850,7 @@ fn failed_remotes_banner(failed: &[String]) -> Html {
 fn build_guest_tree(
     entries: &[GuestEntry],
     terms: &[SearchTerm],
+    cluster_remotes: &BTreeSet<String>,
     expand: bool,
 ) -> KeyedSlabTree<GuestTreeNode> {
     let mut by_remote: BTreeMap<String, Vec<GuestEntry>> = BTreeMap::new();
@@ -855,7 +869,12 @@ fn build_guest_tree(
             .iter()
             .filter(|guest| guest_matches(guest, terms))
             .count();
-        let mut remote_node = root.append(GuestTreeNode::Remote(remote, matching));
+        let cluster = cluster_remotes.contains(&remote);
+        let mut remote_node = root.append(GuestTreeNode::Remote {
+            name: remote,
+            matching,
+            cluster,
+        });
         if expand {
             remote_node.set_expanded(true);
         }
@@ -1078,9 +1097,15 @@ fn tree_columns(
             .tree_column(store)
             .render(|node: &GuestTreeNode| match node {
                 GuestTreeNode::Guest(entry) => guest_label(entry),
-                GuestTreeNode::Remote(name, count) => {
-                    render_tree_column(Fa::new("server").into(), format!("{name} ({count})")).into()
-                }
+                GuestTreeNode::Remote {
+                    name,
+                    matching,
+                    cluster,
+                } => render_tree_column(
+                    Fa::new(remote_icon(RemoteType::Pve, *cluster)).into(),
+                    format!("{name} ({matching})"),
+                )
+                .into(),
                 GuestTreeNode::Root => html! {},
             })
             .into(),

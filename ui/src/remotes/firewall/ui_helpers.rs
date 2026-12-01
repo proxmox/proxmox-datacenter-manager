@@ -1,4 +1,5 @@
 use pdm_api_types::firewall::{FirewallStatus, GuestKind, RuleStat};
+use pdm_api_types::remotes::RemoteType;
 use pwt::css::{AlignItems, FontColor};
 use pwt::prelude::*;
 use pwt::tr;
@@ -9,6 +10,7 @@ use proxmox_yew_comp::configuration::pve::FirewallRulesPanel;
 use proxmox_yew_comp::form::pve::PveGuestType;
 
 use super::types::TreeEntry;
+use crate::renderer::remote_icon;
 
 pub fn render_firewall_status(status: &FirewallStatus, masked: bool) -> Html {
     if status.enabled {
@@ -65,12 +67,15 @@ pub struct PanelConfig {
 }
 
 impl PanelConfig {
-    pub fn for_remote(remote: &str) -> Self {
+    pub fn for_remote(remote: &str, cluster: bool) -> Self {
         let rules = FirewallRulesPanel::cluster_firewall()
             .remote(remote.to_string())
             .readonly(true);
         Self {
-            title: create_panel_title("server", tr!("Cluster Firewall - {}", remote)),
+            title: create_panel_title(
+                remote_icon(RemoteType::Pve, cluster),
+                tr!("Cluster Firewall - {}", remote),
+            ),
             content: rules.into(),
         }
     }
@@ -129,7 +134,9 @@ impl PanelConfig {
 
     pub fn from_entry(entry: &TreeEntry) -> Self {
         match entry {
-            TreeEntry::Remote(remote_entry) => Self::for_remote(&remote_entry.name),
+            TreeEntry::Remote(remote_entry) => {
+                Self::for_remote(&remote_entry.name, remote_entry.cluster)
+            }
             TreeEntry::Node(node_entry) => Self::for_node(&node_entry.remote, &node_entry.name),
             TreeEntry::Guest(guest, kind) => {
                 let guest_type = match *kind {

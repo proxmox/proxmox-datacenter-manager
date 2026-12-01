@@ -38,8 +38,10 @@ fn create_loading_tree() -> pwt::state::SlabTree<TreeEntry> {
     tree
 }
 
+/// Builds the tree, `is_cluster` tells whether a remote whose nodes are unknown is a cluster.
 fn build_tree_from_remotes(
     mut remote_statuses: Vec<RemoteFirewallStatus>,
+    is_cluster: impl Fn(&str) -> bool,
 ) -> pwt::state::SlabTree<TreeEntry> {
     let mut tree = pwt::state::SlabTree::new();
     tree.set_root(TreeEntry::Root);
@@ -50,7 +52,11 @@ fn build_tree_from_remotes(
         remote_statuses.sort_by(|a, b| a.remote.cmp(&b.remote));
 
         for remote_status in remote_statuses {
-            add_remote_to_tree(&mut root, remote_status);
+            let cluster = match remote_status.nodes.len() {
+                0 => is_cluster(&remote_status.remote),
+                count => count > 1,
+            };
+            add_remote_to_tree(&mut root, remote_status, cluster);
         }
     }
 
@@ -60,6 +66,7 @@ fn build_tree_from_remotes(
 fn add_remote_to_tree(
     root: &mut pwt::state::SlabTreeNodeMut<TreeEntry>,
     remote_status: RemoteFirewallStatus,
+    cluster: bool,
 ) {
     let RemoteFirewallStatus {
         remote: remote_name,
@@ -74,6 +81,7 @@ fn add_remote_to_tree(
 
     let remote_entry = TreeEntry::Remote(RemoteEntry {
         name: remote_name.clone(),
+        cluster,
         status: cluster_fw_status,
     });
 
@@ -548,7 +556,9 @@ impl LoadableComponent for FirewallTreeComponent {
                     return false;
                 }
 
-                let tree = build_tree_from_remotes(data);
+                let tree = build_tree_from_remotes(data, |remote| {
+                    crate::remote_is_cluster(ctx.link(), remote)
+                });
                 self.store.write().set_view_root(false);
                 self.store.write().update_root_tree(tree);
                 self.load_state.finish_load();

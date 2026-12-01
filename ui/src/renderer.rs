@@ -6,6 +6,7 @@ use pwt::widget::{Badge, Column, Container, Fa, Panel, Row, Tooltip};
 
 use proxmox_human_byte::HumanByte;
 
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{AsResourceView, PveNodeHaState, ResourceView};
 
 use crate::pve::utils::{TagCount, render_guest_lock, render_guest_tags_limited};
@@ -58,6 +59,16 @@ pub fn render_resource_extra_info(resource: impl AsResourceView) -> Option<Html>
             (lock.is_some() || tags.is_some()).then(|| html! {<>{lock}{tags}</>})
         }
         _ => None,
+    }
+}
+
+/// The icon of a remote, which tells a Proxmox Backup Server, a standalone Proxmox VE node and a
+/// Proxmox VE cluster apart.
+pub fn remote_icon(ty: RemoteType, cluster: bool) -> &'static str {
+    match ty {
+        RemoteType::Pbs => "floppy-o",
+        RemoteType::Pve if cluster => "server",
+        RemoteType::Pve => "building",
     }
 }
 

@@ -31,6 +31,7 @@ use pdm_api_types::{
     PRIV_RESOURCE_AUDIT, PRIV_RESOURCE_MANAGE, PRIV_RESOURCE_MIGRATE, PRIV_RESOURCE_MODIFY,
     PRIV_RESOURCE_POWER_MANAGEMENT, PRIV_SYS_CONSOLE, RemoteUpid,
     remote_updates::RemoteUpdateSummary,
+    remotes::RemoteType,
     resource::{AsResourceView, PveResource, ResourceType, ResourceView},
 };
 use pdm_ui_shared::guest_actions::NotPossible;
@@ -39,8 +40,8 @@ use proxmox_deb_version::Version;
 
 use crate::folders::RemoteFolder;
 use crate::remotes::RemoteCertCheck;
-use crate::renderer::lines;
-use crate::{LoadResult, extract_package_version, get_deep_url, get_remote};
+use crate::renderer::{lines, remote_icon};
+use crate::{LoadResult, extract_package_version, get_deep_url, get_remote, remote_is_cluster};
 
 mod guest_tools;
 pub use guest_tools::GuestTools;
@@ -1013,6 +1014,20 @@ pub struct PveRemoteComp {
 }
 
 impl PveRemoteComp {
+    /// Whether the remote is a cluster, from its nodes once the resources are loaded, otherwise
+    /// from the remote list.
+    fn is_cluster(&self, ctx: &LoadableComponentContext<Self>) -> bool {
+        if self
+            .resources
+            .iter()
+            .any(|resource| matches!(resource, PveResource::Node(_)))
+        {
+            tree::count_multiple_nodes(&self.resources)
+        } else {
+            remote_is_cluster(ctx.link(), &ctx.props().remote)
+        }
+    }
+
     fn get_pve_manager_version(&self, node: &str) -> Option<Version> {
         let updates = self.updates.data.as_ref()?;
         extract_package_version(updates, node, "pve-manager")
@@ -1099,8 +1114,12 @@ impl LoadableComponent for PveRemoteComp {
 
         let remote = &props.remote;
 
+        let cluster = self.is_cluster(ctx);
+
         let content: Html = match &self.view {
-            PveTreeNode::Root => remote::PveRemotePanel::new(remote.clone()).into(),
+            PveTreeNode::Root => remote::PveRemotePanel::new(remote.clone())
+                .cluster(cluster)
+                .into(),
             PveTreeNode::Resource(selected) => match self.current_resource(selected) {
                 PveResource::Node(node) => {
                     node::PveNodePanel::new(remote.clone(), node.node.clone(), node.clone())
@@ -1139,7 +1158,7 @@ impl LoadableComponent for PveRemoteComp {
         let title: Html = Row::new()
             .gap(2)
             .class(AlignItems::Baseline)
-            .with_child(Fa::new("server"))
+            .with_child(Fa::new(remote_icon(RemoteType::Pve, cluster)))
             .with_child(
                 Container::new()
                     .class("pdm-remote-title")

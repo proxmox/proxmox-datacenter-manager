@@ -6,6 +6,7 @@ use std::rc::Rc;
 use yew::virtual_dom::{Key, VComp, VNode};
 use yew::{ContextHandle, Html, Properties, html};
 
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{PveNetworkResource, RemoteResources, ResourceType, SdnStatus};
 use pdm_client::types::{ClusterResourceNetworkType, Resource};
 use pdm_search::{Search, SearchTerm};
@@ -28,6 +29,7 @@ use pwt::{
     },
 };
 
+use crate::renderer::remote_icon;
 use crate::{RemoteList, get_deep_url, pdm_client};
 
 #[derive(PartialEq, Properties)]
@@ -137,6 +139,7 @@ impl ZoneTreeComponent {
         store: TreeStore<ZoneTreeEntry>,
     ) -> Rc<Vec<DataTableHeader<ZoneTreeEntry>>> {
         let link = ctx.link().clone();
+        let icon_link = link.clone();
 
         // the actions take the width the names do not need, so that the status and the actions
         // stay next to the names
@@ -144,9 +147,13 @@ impl ZoneTreeComponent {
             DataTableColumn::new(tr!("Name"))
                 .width("minmax(200px, 400px)")
                 .tree_column(store)
-                .render(|entry: &ZoneTreeEntry| {
+                .render(move |entry: &ZoneTreeEntry| {
                     let icon = match entry {
-                        ZoneTreeEntry::Remote(_) => Some("server"),
+                        // the network resources do not list all nodes, so use the remote list
+                        ZoneTreeEntry::Remote(remote) => Some(remote_icon(
+                            RemoteType::Pve,
+                            crate::remote_is_cluster(&icon_link, remote),
+                        )),
                         ZoneTreeEntry::Node(_, _) => Some("building"),
                         ZoneTreeEntry::NetworkResource(r) => match r.network_type {
                             ClusterResourceNetworkType::Fabric => Some("road"),

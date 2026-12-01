@@ -30,10 +30,13 @@ use pwt::widget::{
     Tooltip, Trigger,
 };
 
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::subscription::{
     AutoAssignProposal, ProposedAssignment, RemoteNodeStatus, SubscriptionKeyEntry,
     SubscriptionLevel, socket_count_from_key,
 };
+
+use crate::renderer::remote_icon;
 
 use super::subscription_assign::{AssignKeyToNodeDialog, AssignTarget};
 use super::subscription_keys::{SubscriptionKeyGrid, empty_state_hint};
@@ -439,21 +442,16 @@ impl SubscriptionRegistryComp {
                     let (icon, name) = match entry {
                         NodeTreeEntry::Root => return Html::default(),
                         NodeTreeEntry::Remote { name, ty, .. } => {
-                            let icon = if *ty == pdm_api_types::remotes::RemoteType::Pbs {
-                                "building-o"
-                            } else {
-                                "server"
-                            };
-                            (icon, name.as_str())
+                            (remote_icon(*ty, true), name.as_str())
                         }
                         NodeTreeEntry::Node {
                             data: n,
                             standalone,
                         } => {
-                            let icon = if n.ty == pdm_api_types::remotes::RemoteType::Pbs {
-                                "building-o"
-                            } else {
-                                "building"
+                            let icon = match n.ty {
+                                _ if *standalone => remote_icon(n.ty, false),
+                                RemoteType::Pbs => "building-o",
+                                RemoteType::Pve => "building",
                             };
                             let label = if *standalone { &n.remote } else { &n.node };
                             (icon, label.as_str())

@@ -41,7 +41,7 @@ use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
 use crate::folders::FolderCatalog;
-use crate::renderer::empty_state;
+use crate::renderer::{empty_state, remote_icon};
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
 /// Reload interval, so that the status and the time since the last collection stay current.
@@ -51,6 +51,7 @@ const RELOAD_INTERVAL_MS: u32 = 30_000;
 #[derive(Clone, PartialEq)]
 struct RemoteEntry {
     remote: Remote,
+    cluster: bool,
     status: Option<RemoteStatusSummary>,
 }
 
@@ -284,6 +285,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                                 .into_iter()
                                 .map(|entry| RemoteEntry {
                                     status: status.remove(&entry.id),
+                                    cluster: crate::is_cluster(&entry),
                                     remote: entry.remote,
                                 })
                                 .collect(),
@@ -607,10 +609,7 @@ fn remote_list_columns(
         DataTableColumn::new(tr!("Remote"))
             .width("minmax(10rem, 16rem)")
             .render(|item: &RemoteEntry| {
-                let icon = match item.remote.ty {
-                    RemoteType::Pve => "building",
-                    RemoteType::Pbs => "floppy-o",
-                };
+                let icon = remote_icon(item.remote.ty, item.cluster);
                 let href = format!("#/remote-{}", item.remote.id);
                 Row::new()
                     .gap(2)

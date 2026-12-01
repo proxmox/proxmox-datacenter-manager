@@ -167,7 +167,7 @@ pub struct PveTreeComp {
     _acl_context_handle: ContextHandle<AclContext>,
 }
 
-fn count_multiple_nodes(resources: &[PveResource]) -> bool {
+pub(super) fn count_multiple_nodes(resources: &[PveResource]) -> bool {
     resources
         .iter()
         .filter(|resource| matches!(resource, PveResource::Node(node) if !node.node.is_empty()))

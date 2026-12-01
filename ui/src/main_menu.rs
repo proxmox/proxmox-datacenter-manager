@@ -23,6 +23,7 @@ use crate::dashboard::view::View;
 use crate::folders::{FolderCatalog, FolderInventory, FolderUnavailable, folder_route_path};
 use crate::guests::GuestPanel;
 use crate::remotes::{DisabledRemote, RemotesPanel};
+use crate::renderer::remote_icon;
 use crate::sdn::ZoneTree;
 use crate::sdn::evpn::EvpnPanel;
 use crate::{AccessControl, CertificatesPanel, ServerAdministration, SystemConfiguration};
@@ -68,7 +69,7 @@ fn register_view(
     view: &mut SelectionView,
     text: impl Into<String>,
     id: &str,
-    icon_class: Option<&'static str>,
+    icon_class: impl IntoPropValue<Option<AttrValue>>,
     renderer: impl 'static + Fn(&SelectionViewRenderInfo) -> Html,
 ) {
     view.add_builder(id, renderer);
@@ -447,9 +448,9 @@ impl Component for PdmMainMenu {
                 &remote.id,
                 &format!("remote-{}", remote.id),
                 Some(if remote.disabled {
-                    "fa fa-ban"
+                    "fa fa-ban".to_string()
                 } else {
-                    "fa fa-server"
+                    format!("fa fa-{}", remote_icon(remote.ty, remote.cluster))
                 }),
                 {
                     let remote = remote.clone();

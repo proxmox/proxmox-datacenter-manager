@@ -126,6 +126,15 @@ impl From<Vec<ListedRemote>> for RemoteList {
     }
 }
 
+impl RemoteList {
+    /// Whether the remote is a cluster, see [`is_cluster`], false if it is not in the list.
+    pub fn is_cluster(&self, id: &str) -> bool {
+        self.iter()
+            .find(|remote| remote.id == id)
+            .is_some_and(is_cluster)
+    }
+}
+
 impl std::ops::Deref for RemoteList {
     type Target = [ListedRemote];
 
@@ -141,6 +150,9 @@ pub struct RemoteListCacheEntry {
     pub id: String,
     #[serde(default)]
     pub disabled: bool,
+    /// Whether the remote is a cluster, see [`is_cluster`].
+    #[serde(default)]
+    pub cluster: bool,
 }
 
 /// Get the global remote list if loaded
@@ -173,6 +185,17 @@ pub(crate) fn get_remote<C: yew::Component>(
     }
 
     None
+}
+
+/// Whether a remote is a cluster, as the server saw it last. Until the server reached the remote,
+/// one with more than one configured node address is taken for a cluster.
+pub(crate) fn is_cluster(remote: &ListedRemote) -> bool {
+    remote.cluster.unwrap_or(remote.nodes.len() > 1)
+}
+
+/// Whether the remote is a cluster according to the global remote list, false if it is not loaded.
+pub(crate) fn remote_is_cluster<C: yew::Component>(link: &yew::html::Scope<C>, id: &str) -> bool {
+    get_remote_list(link).is_some_and(|list| list.is_cluster(id))
 }
 
 /// Whether the user may refresh the cached state of a remote, which needs Resource.Modify on the

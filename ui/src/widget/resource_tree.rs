@@ -34,7 +34,7 @@ use crate::{
     RemoteList,
     dashboard::view::ViewContext,
     get_deep_url,
-    renderer::{render_resource_extra_info, render_resource_name, render_status_icon},
+    renderer::{remote_icon, render_resource_extra_info, render_resource_name, render_status_icon},
 };
 
 const REFRESH_TIME_S: u32 = 60;
@@ -101,7 +101,8 @@ impl Default for ResourceTree {
 enum PdmTreeEntry {
     Root,
     Resource(String, Resource),
-    Remote(String, Option<String>),
+    /// A remote with its icon and the error of querying it.
+    Remote(String, &'static str, Option<String>),
 }
 
 impl ExtractPrimaryKey for PdmTreeEntry {
@@ -109,7 +110,7 @@ impl ExtractPrimaryKey for PdmTreeEntry {
         match self {
             PdmTreeEntry::Root => Key::from("__root__"),
             PdmTreeEntry::Resource(_, resource) => Key::from(resource.global_id()),
-            PdmTreeEntry::Remote(remote, _) => Key::from(remote.as_str()),
+            PdmTreeEntry::Remote(remote, ..) => Key::from(remote.as_str()),
         }
     }
 }
@@ -210,8 +211,19 @@ impl Component for PdmResourceTree {
                         let mut store = self.store.write();
                         let mut root = store.set_root(PdmTreeEntry::Root);
                         for res in result.into_iter() {
-                            let mut node =
-                                root.append(PdmTreeEntry::Remote(res.remote.clone(), res.error));
+                            // search results do not list all nodes, so use the remote list
+                            let icon = self
+                                .remote_list
+                                .iter()
+                                .find(|remote| remote.id == res.remote)
+                                .map_or("server", |remote| {
+                                    remote_icon(remote.ty, crate::is_cluster(remote))
+                                });
+                            let mut node = root.append(PdmTreeEntry::Remote(
+                                res.remote.clone(),
+                                icon,
+                                res.error,
+                            ));
                             node.set_expanded(true);
                             for entry in res.resources.into_iter() {
                                 if let Resource::PbsNode(_) = entry {
@@ -225,9 +237,9 @@ impl Component for PdmResourceTree {
                             (PdmTreeEntry::Root, PdmTreeEntry::Root) => Ordering::Equal,
                             (PdmTreeEntry::Root, _) => Ordering::Less,
                             (_, PdmTreeEntry::Root) => Ordering::Greater,
-                            (PdmTreeEntry::Remote(a, _), PdmTreeEntry::Remote(b, _)) => a.cmp(b),
-                            (PdmTreeEntry::Remote(_, _), _) => Ordering::Less,
-                            (_, PdmTreeEntry::Remote(_, _)) => Ordering::Greater,
+                            (PdmTreeEntry::Remote(a, ..), PdmTreeEntry::Remote(b, ..)) => a.cmp(b),
+                            (PdmTreeEntry::Remote(..), _) => Ordering::Less,
+                            (_, PdmTreeEntry::Remote(..)) => Ordering::Greater,
                             (PdmTreeEntry::Resource(_, a), PdmTreeEntry::Resource(_, b)) => {
                                 a.id().cmp(&b.id())
                             }
@@ -258,7 +270,7 @@ impl Component for PdmResourceTree {
                             crate::navigate_to(ctx.link(), remote, Some(resource));
                             navigated = true;
                         }
-                        PdmTreeEntry::Remote(remote, _) => {
+                        PdmTreeEntry::Remote(remote, ..) => {
                             crate::navigate_to(ctx.link(), remote, None);
                             navigated = true;
                         }
@@ -391,10 +403,10 @@ fn columns(
                             .into(),
                         None,
                     ),
-                    PdmTreeEntry::Remote(remote, err) => (
+                    PdmTreeEntry::Remote(remote, icon, err) => (
                         Container::new()
                             .class("pdm-type-icon")
-                            .with_child(Fa::new("server").fixed_width())
+                            .with_child(Fa::new(*icon).fixed_width())
                             .with_optional_child(err.is_some().then_some(
                                 Fa::from(Status::Error).fixed_width().class("status-icon"),
                             )),
@@ -424,7 +436,7 @@ fn columns(
                     PdmTreeEntry::Resource(_, resource) => {
                         resource.as_resource_view().node().unwrap_or("")
                     }
-                    PdmTreeEntry::Remote(_, _) => "",
+                    PdmTreeEntry::Remote(..) => "",
                 }
                 .into()
             })
@@ -440,7 +452,7 @@ fn columns(
                         PdmTreeEntry::Resource(remote_id, resource) => {
                             (remote_id, resource.id(), resource.as_resource_view().node())
                         }
-                        PdmTreeEntry::Remote(remote_id, _) => (remote_id, String::new(), None),
+                        PdmTreeEntry::Remote(remote_id, ..) => (remote_id, String::new(), None),
                     };
 
                     match get_deep_url(&link, remote, node, &id) {

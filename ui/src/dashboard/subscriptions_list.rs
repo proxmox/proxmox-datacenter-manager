@@ -5,6 +5,7 @@ use yew::{
     virtual_dom::{Key, VComp, VNode},
 };
 
+use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::subscription::{
     RemoteSubscriptionState, RemoteSubscriptions, SubscriptionLevel,
 };
@@ -19,6 +20,8 @@ use pwt::{
         data_table::{DataTable, DataTableColumn, DataTableHeader},
     },
 };
+
+use crate::renderer::remote_icon;
 
 #[derive(Properties, PartialEq)]
 pub struct SubscriptionsList {
@@ -38,6 +41,7 @@ pub struct PdmSubscriptionsList {
 #[derive(Clone, PartialEq)]
 struct RemoteEntry {
     name: String,
+    icon: &'static str,
     state: RemoteSubscriptionState,
     error: Option<String>,
 }
@@ -47,6 +51,7 @@ struct NodeEntry {
     remote: String,
     name: String,
     level: SubscriptionLevel,
+    icon: &'static str,
     standalone: bool,
 }
 
@@ -88,6 +93,9 @@ impl PdmSubscriptionsList {
         let subscriptions = sort_subscriptions(&ctx.props().subscriptions);
 
         for remote in subscriptions {
+            // the subscription data does not tell the type of a remote
+            let ty = crate::get_remote(ctx.link(), &remote.remote)
+                .map_or(RemoteType::Pve, |config| config.ty);
             match remote.node_status {
                 Some(node_status) if node_status.len() == 1 => {
                     let (node_name, info) = node_status.into_iter().next().unwrap();
@@ -97,13 +105,19 @@ impl PdmSubscriptionsList {
                         level: info
                             .as_ref()
                             .map_or(SubscriptionLevel::Unknown, |info| info.level),
+                        icon: remote_icon(ty, false),
                         standalone: true,
                     }));
                     continue;
                 }
                 _ => {
+                    let cluster = match &remote.node_status {
+                        Some(node_status) if !node_status.is_empty() => node_status.len() > 1,
+                        _ => crate::remote_is_cluster(ctx.link(), &remote.remote),
+                    };
                     let mut remote_node = root.append(SubscriptionTreeEntry::Remote(RemoteEntry {
                         name: remote.remote.clone(),
+                        icon: remote_icon(ty, cluster),
                         state: remote.state.clone(),
                         error: remote.error.clone(),
                     }));
@@ -120,6 +134,7 @@ impl PdmSubscriptionsList {
                                 level: info
                                     .as_ref()
                                     .map_or(SubscriptionLevel::Unknown, |info| info.level),
+                                icon: "building",
                                 standalone: false,
                             }));
                         }
@@ -164,11 +179,11 @@ fn columns(
             let row = Row::new().class(AlignItems::Center).gap(2);
             match entry {
                 SubscriptionTreeEntry::Remote(remote) => row
-                    .with_child(Fa::new("server").fixed_width())
+                    .with_child(Fa::new(remote.icon).fixed_width())
                     .with_child(remote.name.clone())
                     .into(),
                 SubscriptionTreeEntry::Node(node) => row
-                    .with_child(Fa::new("building").fixed_width())
+                    .with_child(Fa::new(node.icon).fixed_width())
                     .with_child(if node.standalone {
                         format!("{} - {}", node.remote, node.name)
                     } else {

@@ -1,6 +1,9 @@
 use pdm_api_types::firewall::{FirewallStatus, GuestFirewallStatus, GuestKind, RuleStat};
+use pdm_api_types::remotes::RemoteType;
 use pwt::props::ExtractPrimaryKey;
 use std::fmt;
+
+use crate::renderer::remote_icon;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Scope {
@@ -124,6 +127,7 @@ pub enum TreeEntry {
 #[derive(Clone, PartialEq, Debug)]
 pub struct RemoteEntry {
     pub name: String,
+    pub cluster: bool,
     pub status: Option<FirewallStatus>,
 }
 
@@ -163,7 +167,7 @@ impl TreeEntry {
 
     pub fn icon_name(&self) -> Option<&'static str> {
         match self {
-            Self::Remote(..) => Some("server"),
+            Self::Remote(entry) => Some(remote_icon(RemoteType::Pve, entry.cluster)),
             Self::Node(..) => Some("building"),
             Self::Guest(_, GuestKind::Lxc) => Some("cube"),
             Self::Guest(_, GuestKind::Qemu) => Some("desktop"),

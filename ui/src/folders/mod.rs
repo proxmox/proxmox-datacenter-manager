@@ -77,6 +77,7 @@ impl CatalogData {
                 ty: r.ty,
                 folder: r.folder.clone(),
                 disabled: r.is_disabled(),
+                cluster: crate::is_cluster(r),
             })
             .collect();
         Self {

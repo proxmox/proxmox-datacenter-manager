@@ -38,7 +38,7 @@ use pwt::{
 };
 
 use super::PackageVersions;
-use crate::renderer::lines;
+use crate::renderer::{lines, remote_icon};
 use crate::{
     check_pdm_subscription, compare_package_versions, get_deep_url, get_deep_url_low_level,
     pdm_client, pdm_subscription_alert,
@@ -182,6 +182,15 @@ struct NodeEntry {
     flat: bool,
 }
 
+/// The icon of a node, which is that of its remote if the node is shown in its place.
+fn node_icon(entry: &NodeEntry) -> &'static str {
+    match entry.ty {
+        _ if entry.flat => remote_icon(entry.ty, false),
+        RemoteType::Pve => "building",
+        RemoteType::Pbs => "building-o",
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 enum UpdateTreeEntry {
     Root,
@@ -269,14 +278,10 @@ impl UpdateTreeComponent {
                 .flex(2)
                 .render(|entry: &UpdateTreeEntry| {
                     let icon = match entry {
-                        UpdateTreeEntry::Remote(_) => Some("server"),
-                        UpdateTreeEntry::Node(node_entry) => {
-                            if node_entry.ty == RemoteType::Pbs {
-                                Some("building-o")
-                            } else {
-                                Some("building")
-                            }
+                        UpdateTreeEntry::Remote(remote_entry) => {
+                            Some(remote_icon(remote_entry.ty, true))
                         }
+                        UpdateTreeEntry::Node(node_entry) => Some(node_icon(node_entry)),
                         _ => None,
                     };
 
@@ -632,7 +637,7 @@ impl UpdateTreeComponent {
         let title: Html = Row::new()
             .gap(2)
             .class(AlignItems::Baseline)
-            .with_child(Fa::new("server"))
+            .with_child(Fa::new(node_icon(entry)))
             .with_child(match ty {
                 // TRANSLATORS: The first parameter is the name of the remote, the second one the
                 // name of the node.
@@ -794,7 +799,7 @@ impl UpdateTreeComponent {
                 let title: Html = Row::new()
                     .gap(2)
                     .class(AlignItems::Baseline)
-                    .with_child(Fa::new("server"))
+                    .with_child(Fa::new(remote_icon(remote_entry.ty, true)))
                     .with_child(remote_entry.remote.clone())
                     .into();
 

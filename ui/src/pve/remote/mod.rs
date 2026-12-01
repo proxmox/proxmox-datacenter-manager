@@ -10,12 +10,23 @@ use pwt::prelude::*;
 use pwt::props::{ContainerBuilder, WidgetBuilder};
 use pwt::widget::{Fa, Row, TabBarItem, TabPanel};
 
+use pwt_macros::builder;
+
+use pdm_api_types::remotes::RemoteType;
+
 use crate::remotes::RemoteTaskList;
+use crate::renderer::remote_icon;
 
 #[derive(Clone, Debug, Eq, PartialEq, Properties)]
+#[builder]
 pub struct PveRemotePanel {
     /// The remote to show
     pub remote: String,
+
+    /// Whether the remote is a cluster, which selects the icon of the title.
+    #[prop_or_default]
+    #[builder]
+    pub cluster: bool,
 }
 
 impl PveRemotePanel {
@@ -46,7 +57,7 @@ impl yew::Component for PveRemotePanelComp {
         let title: Html = Row::new()
             .gap(2)
             .class(AlignItems::Baseline)
-            .with_child(Fa::new("building"))
+            .with_child(Fa::new(remote_icon(RemoteType::Pve, props.cluster)))
             .with_child(tr! {"Remote '{0}'", props.remote})
             .into();
 
