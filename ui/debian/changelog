@@ -1,3 +1,45 @@
+proxmox-datacenter-manager-ui (1.1.11) trixie; urgency=medium
+
+  * folders: add web interface support for remote folders, allowing
+    administrators to group remotes hierarchically (for example by region,
+    site, environment, or team), inspect each site's combined health and
+    inventory on one page, and delegate access per folder:
+    - list remotes below their folders in the navigation tree, and link a
+      remote's page title to its folder.
+    - manage folders under Remotes > Folders.
+    - add a page per folder with a summary of its remotes, nodes, guests,
+      resource usage and datastores, and tabs for its guests, remotes,
+      tasks, updates, firewall, notes and permissions.
+    - choose a folder when adding or editing a remote. Moving a remote shows
+      which inherited permissions and views change and asks for confirmation
+      when permissions change.
+    - limit a view to a folder in the view editor.
+
+  * remotes: show status, version and nodes to every user, and the
+    authentication and editing controls only to users who may change a
+    remote.
+
+  * permissions: resolve folder-inherited permissions across the web
+    interface and improve permission editing and task log checks:
+    - show menus, tabs and actions according to effective permissions,
+      including those inherited from folders, without a request per object.
+    - pick folder paths in the permission dialog, and edit user and token
+      permissions on a folder's Permissions tab.
+    - check the task's guest or node audit target instead of the whole remote
+      before offering to open a task log from the dashboard or bulk action
+      results.
+
+  * guests: update guest power privilege checks, bulk action feedback, and VM
+    row console menus:
+    - gate starting, shutting down, rebooting and stopping guests on
+      Resource.PowerManagement.
+    - explain why a bulk action is unavailable, and keep tooltips on disabled
+      guest menu items readable.
+    - offer only the noVNC console in the row menu of VMs, as the xterm.js
+      console needs a serial port that the list cannot check.
+
+ -- Proxmox Support Team <support@proxmox.com>  Tue, 01 Dec 2026 09:15:34 +0100
+
 proxmox-datacenter-manager-ui (1.1.10) trixie; urgency=medium
 
   * top bar: show a notice with a reload button when a new version of the web
