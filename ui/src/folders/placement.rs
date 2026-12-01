@@ -8,7 +8,7 @@ use pwt::widget::form::{Combobox, FormContext, Hidden};
 use pwt::widget::{FieldPosition, InputPanel};
 use serde_json::Value;
 
-use super::review::{ACL_DIGEST, RELOAD, ReviewProps, Source, add_review, reload_review};
+use super::review::{ACL_DIGEST, ReviewProps, Source, add_review};
 use super::{FolderCatalog, may_file};
 
 // A redacted placement and an unset one can have identical config responses. Clearing either
@@ -251,29 +251,12 @@ impl PlacementField {
             remotes: self.object.iter().cloned().collect(),
         }];
         let active = self.moves(form);
-        let reload = form.read().get_field_text(RELOAD).parse().unwrap_or(0);
         let review = yew::props!(ReviewProps {
             sources,
             new,
             active,
-            reload,
         });
         add_review(panel, || self.position(), review);
-        let reload_field = Hidden::new()
-            .key("review-reload")
-            .name(RELOAD)
-            .submit(false)
-            .disabled(!active)
-            .default(Value::String(String::new()));
-        panel.add_custom_child_with_options(self.position(), false, true, reload_field);
-    }
-
-    /// Show the review again with the current permissions, after the server refused a move
-    /// because they changed since the review loaded them.
-    pub(crate) fn reload_review(&self, form: &FormContext, err: &Error) {
-        if self.moves(form) {
-            reload_review(form, err);
-        }
     }
 
     fn position(&self) -> FieldPosition {

@@ -19,7 +19,7 @@ mod manager;
 mod placement;
 mod review;
 mod summary;
-pub(crate) use filing::add_existing_dialog;
+pub(crate) use filing::{add_existing_dialog, move_dialog};
 pub(crate) use inventory::{FolderInventory, FolderUnavailable};
 pub(crate) use manager::FolderManager;
 pub(crate) use placement::{FolderPath, Placement, PlacementField, RemoteFolder};

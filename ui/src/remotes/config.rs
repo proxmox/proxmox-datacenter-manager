@@ -40,7 +40,7 @@ use proxmox_yew_comp::{
 use pdm_api_types::remotes::{NodeUrl, RemoteType};
 
 use crate::compare_package_versions;
-use crate::folders::{FolderCatalog, add_existing_dialog, may_file};
+use crate::folders::{FolderCatalog, add_existing_dialog, may_file, move_dialog};
 use crate::renderer::{empty_state, remote_icon, remote_type_short_name};
 use crate::widget::{DetailsSection, details_action, details_dialog};
 
@@ -114,6 +114,7 @@ impl RemoteConfigPanel {
 pub enum ViewState {
     Add(RemoteType),
     AddExisting,
+    Move,
     Edit,
     Remove,
     CheckCertificate,
@@ -400,6 +401,21 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 )
                 .tip(blocked(may_edit, "Resource.Modify")),
             );
+            // moving needs a folder to move to, or to leave
+            if self.catalog.folders().next().is_some() {
+                let may_move = may_edit && may_file;
+                toolbar.add_child(
+                    Tooltip::new(
+                        Button::new(tr!("Move"))
+                            .disabled(!may_move)
+                            .on_activate(link.change_view_callback(|_| Some(ViewState::Move))),
+                    )
+                    .tip(
+                        blocked(may_edit, "Resource.Modify")
+                            .or_else(|| blocked(may_file, "Access.Modify")),
+                    ),
+                );
+            }
             toolbar.add_child(
                 Tooltip::new(
                     Button::new(tr!("Remove"))
@@ -497,6 +513,10 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                 .selection
                 .selected_key()
                 .map(|key| self.create_edit_dialog(ctx, key)),
+            ViewState::Move => self.selection.selected_key().map(|key| {
+                let done = ctx.link().change_view_callback(|_| None);
+                move_dialog(&self.catalog, &self.acl_context, &key, done)
+            }),
             ViewState::Remove => self
                 .selection
                 .selected_key()

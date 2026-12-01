@@ -16,8 +16,6 @@ use super::FolderCatalog;
 const CONFIRM: &str = "confirm-move";
 /// The revision of the permissions that the review of a move shows.
 pub(super) const ACL_DIGEST: &str = "acl-digest";
-/// Counts the reloads of the review that the server asked for.
-pub(super) const RELOAD: &str = "review-reload";
 
 /// The remotes of a move that share a home folder.
 #[derive(Clone, PartialEq)]
@@ -80,17 +78,6 @@ pub(super) fn outdated(err: &anyhow::Error) -> bool {
             Some(proxmox_client::Error::Api(status, _)) if *status == http::StatusCode::CONFLICT
         )
     })
-}
-
-/// Show the review again with the current permissions, if the server refused a move because the
-/// configuration changed since the review loaded.
-pub(super) fn reload_review(form: &FormContext, err: &anyhow::Error) {
-    if outdated(err) {
-        let mut form = form.write();
-        let reload = form.get_field_text(RELOAD).parse::<u64>().unwrap_or(0) + 1;
-        form.set_field_value(RELOAD, reload.to_string().into());
-        form.set_field_value(ACL_DIGEST, "".into());
-    }
 }
 
 /// The paths of the folders a remote filed in `path` inherits from, or `None` if not known.

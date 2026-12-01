@@ -5,7 +5,8 @@ use anyhow::Error;
 use pdm_api_types::PRIV_RESOURCE_MODIFY;
 use pdm_api_types::folders::MAX_FOLDER_MOVE_REMOTES;
 use pdm_client::{ConfigDigest, FileRemotes};
-use proxmox_yew_comp::{AclContext, EditWindow};
+use proxmox_yew_comp::percent_encoding::percent_encode_component;
+use proxmox_yew_comp::{AclContext, EditWindow, http_put};
 use pwt::AsyncAbortGuard;
 use pwt::css::AlignItems;
 use pwt::prelude::*;
@@ -25,9 +26,9 @@ use serde_json::Value;
 use wasm_bindgen::JsCast;
 use yew::virtual_dom::Key;
 
-use super::FolderCatalog;
 use super::manager::{DIALOG_WIDTH, input_panel};
 use super::review::{ReviewProps, Source, add_review, outdated, reviewed_acl_digest};
+use super::{FolderCatalog, Placement};
 use crate::RemoteListCacheEntry;
 use crate::renderer::{remote_icon, remote_type_short_name};
 
@@ -263,6 +264,95 @@ pub(crate) fn add_existing_dialog(
             catalog={catalog.clone()}
             acl={acl.clone()}
             folder={AttrValue::from(folder.to_owned())}
+            {done}
+        />
+    }
+}
+
+#[derive(Properties, PartialEq)]
+struct MoveDialogProps {
+    catalog: FolderCatalog,
+    acl: AclContext,
+    remote: AttrValue,
+    done: Callback<()>,
+}
+
+#[function_component]
+fn MoveDialog(props: &MoveDialogProps) -> Html {
+    let reload_gen = use_state(|| 0u64);
+    let notice = use_state(|| None::<String>);
+
+    let home = Placement::RemoteHome
+        .field(&props.catalog, &props.acl)
+        .object(props.remote.as_str());
+    let url = format!(
+        "/remotes/remote/{}",
+        percent_encode_component(props.remote.as_str())
+    );
+    let for_load = home.clone();
+    let for_submit = home.clone();
+    let catalog = props.catalog.clone();
+    let remote = props.remote.to_string();
+    let notice_for_render = (*notice).clone();
+    let notice_for_submit = notice.clone();
+    let reload_for_submit = reload_gen.clone();
+
+    EditWindow::new(tr!("Move Remote"))
+        .key(format!("move-{}", *reload_gen))
+        .width(DIALOG_WIDTH)
+        .submit_text(tr!("Move"))
+        .edit(true)
+        .on_done(props.done.clone())
+        .loader((
+            move |url| for_load.clone().load(url),
+            format!("{url}/config"),
+        ))
+        .renderer(move |form| {
+            let mut panel = input_panel().with_field(
+                tr!("Remote"),
+                DisplayField::new()
+                    .key("remote")
+                    .class("pdm-filing-value")
+                    .value(remote.clone()),
+            );
+            home.add_to(&mut panel, form);
+            if let Some(msg) = &notice_for_render {
+                panel.add_custom_child(error_message(msg).key("reload-notice"));
+            }
+            home.add_review_to(&mut panel, form);
+            panel.into()
+        })
+        .on_submit(move |form: FormContext| {
+            let url = url.clone();
+            let home = for_submit.clone();
+            let catalog = catalog.clone();
+            let notice = notice_for_submit.clone();
+            let reload_gen = reload_for_submit.clone();
+            async move {
+                notice.set(None);
+                let data = home.update(&form, form.get_submit_data(), &[])?;
+                http_put::<()>(&url, Some(data))
+                    .await
+                    .map_err(|err| refused(err, &catalog, &reload_gen, &notice))?;
+                catalog.refresh();
+                Ok(())
+            }
+        })
+        .into()
+}
+
+/// The dialog that moves `remote` to another folder, or out of its folder.
+pub(crate) fn move_dialog(
+    catalog: &FolderCatalog,
+    acl: &AclContext,
+    remote: &str,
+    done: Callback<()>,
+) -> Html {
+    html! {
+        <MoveDialog
+            catalog={catalog.clone()}
+            acl={acl.clone()}
+            remote={AttrValue::from(remote.to_owned())}
             {done}
         />
     }
