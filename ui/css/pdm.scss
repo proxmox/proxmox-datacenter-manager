@@ -283,8 +283,12 @@
     // Leave room for the CPU allocation count in narrow three-gauge panels.
     grid-template-columns: minmax(min(9em, 40%), 1fr);
     grid-auto-columns: minmax(0, 1fr);
-    // Share the graphic, title and value rows even when a value wraps.
-    grid-template-rows: minmax(0, 1fr) auto auto;
+    // Share the graphic, title and value rows even when a value wraps. The value row always has
+    // room for two lines, so that the gauges of neighboring panels stay on one line when a value
+    // wraps in one of them only.
+    grid-template-rows:
+        minmax(0, 1fr) auto
+        minmax(calc(2 * #{map-get($line-height, "body-medium")} + var(--pwt-spacer-1)), auto);
     margin-block: auto;
     max-height: 250px;
 }
