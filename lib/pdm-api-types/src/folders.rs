@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{PROXMOX_SAFE_ID_FORMAT, SINGLE_LINE_COMMENT_SCHEMA};
 
 pub const MAX_FOLDER_DEPTH: usize = 3;
+pub const MAX_FOLDER_PATH_LEN: usize = 120;
 /// Maximum number of remotes moved in a single folder update; each locked remote holds a file
 /// descriptor during the batch update.
 pub const MAX_FOLDER_MOVE_REMOTES: usize = 256;
@@ -46,7 +47,7 @@ pub const FOLDER_PATH_SCHEMA: Schema = StringSchema::new(
 )
 .format(&FOLDER_PATH_FORMAT)
 .min_length(1)
-.max_length(120)
+.max_length(MAX_FOLDER_PATH_LEN)
 .schema();
 
 pub const FOLDER_REMOTES_SCHEMA: Schema = ArraySchema::new(
@@ -80,6 +81,11 @@ pub fn folder_relative<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
         "" => Some(""),
         rest => rest.strip_prefix('/'),
     }
+}
+
+/// Whether a folder at `path` can still have a subfolder below the depth and path length limits.
+pub fn folder_can_have_subfolders(path: &str) -> bool {
+    path.split('/').count() < MAX_FOLDER_DEPTH && path.len() + 2 <= MAX_FOLDER_PATH_LEN
 }
 
 /// Whether `path` is a subfolder of the folder at `folder`, at any depth.
@@ -204,6 +210,17 @@ mod tests {
         assert_eq!(folder_relative("eu", "eu-west/at"), None);
         assert_eq!(folder_relative("eu/at", "eu"), None);
         assert_eq!(folder_acl_path("eu/at"), "/folder/eu/at");
+        assert!(folder_can_have_subfolders(&format!(
+            "{}/{}",
+            "a".repeat(64),
+            "b".repeat(53)
+        )));
+        assert!(!folder_can_have_subfolders(&format!(
+            "{}/{}",
+            "a".repeat(64),
+            "b".repeat(54)
+        )));
+        assert!(!folder_can_have_subfolders("a/b/c"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use anyhow::Error;
 use pdm_api_types::folders::{
     DeletableFolderProperty, FOLDER_PATH_SCHEMA, Folder, FolderListEntry, FolderUpdater,
-    MAX_FOLDER_DEPTH, folder_acl_path,
+    folder_acl_path, folder_can_have_subfolders,
 };
 use pdm_api_types::{
     AclListItem, PRIV_ACCESS_AUDIT, PROXMOX_SAFE_ID_REGEX, SINGLE_LINE_COMMENT_SCHEMA,
@@ -71,14 +71,26 @@ fn validate_new_name(catalog: &FolderCatalog, parent: &str, name: &str) -> Resul
     Ok(())
 }
 
-/// The dialog that adds a folder, in `parent` unless the caller picks another one.
-fn add_dialog(
+/// How the parent folder of a new folder is chosen.
+pub(super) enum NewFolderParent {
+    /// Let the user pick a parent, optionally preset to an initial path.
+    Choose(Option<String>),
+    /// Keep the parent fixed, for adding a subfolder from that folder's page.
+    Fixed(String),
+}
+
+/// The dialog that adds a folder under `parent`.
+pub(super) fn add_dialog(
     catalog: &FolderCatalog,
     acl: &AclContext,
-    parent: Option<String>,
+    parent: NewFolderParent,
     done: Callback<()>,
 ) -> Html {
-    let placement = Placement::Parent.field(catalog, acl);
+    let (parent, pick_parent) = match parent {
+        NewFolderParent::Choose(parent) => (parent, true),
+        NewFolderParent::Fixed(parent) => (Some(parent), false),
+    };
+    let placement = Placement::Parent.field(catalog, acl).editable(pick_parent);
     let for_render = catalog.clone();
     let catalog = catalog.clone();
     EditWindow::new(tr!("Add") + ": " + &tr!("Folder"))
@@ -356,7 +368,7 @@ pub(crate) fn FolderManager() -> Html {
     // a new folder goes into the selected one, if that has room for a subfolder
     let parent = selected_folder
         .as_ref()
-        .filter(|f| f.depth() < MAX_FOLDER_DEPTH)
+        .filter(|f| folder_can_have_subfolders(f.path()))
         .map(|f| f.path().to_owned());
     let toolbar = Toolbar::new()
         .class("pwt-border-bottom")
@@ -386,7 +398,12 @@ pub(crate) fn FolderManager() -> Html {
             Button::refresh(catalog.is_loading()).on_activate(move |_| catalog.refresh())
         });
     let dialog = current.as_ref().map(|dialog| match dialog {
-        Dialog::Add(parent) => add_dialog(&catalog, &acl, parent.clone(), close.clone()),
+        Dialog::Add(parent) => add_dialog(
+            &catalog,
+            &acl,
+            NewFolderParent::Choose(parent.clone()),
+            close.clone(),
+        ),
         Dialog::Edit(path) => edit_dialog(&catalog, path, close.clone()),
         Dialog::Remove(path) => {
             let message = Column::new()

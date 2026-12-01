@@ -2,7 +2,9 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use gloo_timers::callback::Timeout;
-use pdm_api_types::folders::{folder_acl_path, folder_ancestry, folder_name};
+use pdm_api_types::folders::{
+    folder_acl_path, folder_ancestry, folder_can_have_subfolders, folder_name,
+};
 use pdm_api_types::resource::ResourcesStatus;
 use pdm_api_types::{PRIV_ACCESS_AUDIT, PRIV_ACCESS_MODIFY, PRIV_RESOURCE_AUDIT};
 use pdm_search::Search;
@@ -20,6 +22,7 @@ use yew::virtual_dom::{Key, VComp, VNode};
 use yew_router::AnyRoute;
 use yew_router::hooks::use_navigator;
 
+use super::manager::{NewFolderParent, add_dialog, edit_dialog};
 use super::summary::{Products, status_message, summary};
 use super::{CatalogFolder, FolderCatalog, FolderScope};
 use crate::LoadResult;
@@ -163,10 +166,17 @@ impl From<FolderPage> for VNode {
     }
 }
 
+/// A dialog of the actions in the header of the page.
+#[derive(Clone, Copy, PartialEq)]
+enum PageDialog {
+    Edit,
+    AddSubfolder,
+}
+
 enum Msg {
     Load,
     Loaded(Result<ResourcesStatus, Error>),
-    Edit(bool),
+    Dialog(Option<PageDialog>),
     Search(Search),
 }
 
@@ -176,7 +186,7 @@ struct FolderPageComp {
     last: Option<String>,
     load: Option<AsyncAbortGuard>,
     reload: Option<Timeout>,
-    editing: bool,
+    dialog: Option<PageDialog>,
 }
 
 impl FolderPageComp {
@@ -243,7 +253,7 @@ impl Component for FolderPageComp {
             last: None,
             load: None,
             reload: None,
-            editing: false,
+            dialog: None,
         }
     }
 
@@ -284,7 +294,7 @@ impl Component for FolderPageComp {
                     link.send_message(Msg::Load)
                 }));
             }
-            Msg::Edit(editing) => self.editing = editing,
+            Msg::Dialog(dialog) => self.dialog = dialog,
             Msg::Search(search) => {
                 if let Some(provider) = get_search_provider(ctx) {
                     provider.search(search);
@@ -306,19 +316,36 @@ impl Component for FolderPageComp {
             panel.add_tool(slot);
         }
         if props.privileges.acl_modify {
+            let open = |dialog| ctx.link().callback(move |_| Msg::Dialog(Some(dialog)));
+            if folder_can_have_subfolders(&props.path) {
+                panel.add_tool(
+                    Button::new(tr!("Add Subfolder"))
+                        .icon_class("fa fa-plus")
+                        .on_activate(open(PageDialog::AddSubfolder)),
+                );
+            }
             panel.add_tool(
                 Button::new(tr!("Edit"))
                     .icon_class("fa fa-pencil")
-                    .on_activate(ctx.link().callback(|_| Msg::Edit(true))),
+                    .on_activate(open(PageDialog::Edit)),
             );
         }
         let on_search = ctx.link().callback(Msg::Search);
         if let Some(summary) = summary(props.folder(), self.status.data.as_ref(), on_search) {
             panel.add_child(summary);
         }
-        let editor = (self.editing && props.privileges.acl_modify).then(|| {
-            let done = ctx.link().callback(|_| Msg::Edit(false));
-            super::manager::edit_dialog(&props.catalog, &props.path, done)
+        let dialog = self.dialog.filter(|_| props.privileges.acl_modify);
+        let dialog = dialog.map(|dialog| {
+            let done = ctx.link().callback(|_| Msg::Dialog(None));
+            match dialog {
+                PageDialog::Edit => edit_dialog(&props.catalog, &props.path, done),
+                PageDialog::AddSubfolder => add_dialog(
+                    &props.catalog,
+                    &props.acl,
+                    NewFolderParent::Fixed(props.path.clone()),
+                    done,
+                ),
+            }
         });
         let products = Products::of(props.folder(), self.status.data.as_ref());
         let tabs = folder_tabs(props.folder(), &props.catalog, &props.privileges, products);
@@ -343,7 +370,7 @@ impl Component for FolderPageComp {
                     .with_child(tabs)
                     .with_optional_child(route),
             )
-            .with_optional_child(editor)
+            .with_optional_child(dialog)
             .into()
     }
 }

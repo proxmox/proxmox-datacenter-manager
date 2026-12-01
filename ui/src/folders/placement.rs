@@ -1,5 +1,5 @@
 use anyhow::Error;
-use pdm_api_types::folders::MAX_FOLDER_DEPTH;
+use pdm_api_types::folders::folder_can_have_subfolders;
 use proxmox_client::ApiResponseData;
 use proxmox_yew_comp::AclContext;
 use proxmox_yew_comp::form::delete_empty_values;
@@ -72,7 +72,7 @@ impl Placement {
         catalog
             .folders()
             .filter(|f| f.openable())
-            .filter(|f| self != Self::Parent || f.depth() < MAX_FOLDER_DEPTH)
+            .filter(|f| self != Self::Parent || folder_can_have_subfolders(f.path()))
             .map(|f| f.path().to_owned().into())
             .collect()
     }
