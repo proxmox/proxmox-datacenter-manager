@@ -479,6 +479,10 @@ impl Component for PdmMainMenu {
         }
 
         let mut remote_submenu = folder_menu(None, catalog, &mut members, &mut content);
+        // a remote filed in a folder that is missing from the configuration still needs an entry
+        for remotes in members.into_values() {
+            remote_submenu.children.extend(remotes.children);
+        }
         if let Some(nav) = ctx.link().nav_context() {
             if let Some(item) = unavailable_folder(&nav.path(), catalog, &mut content) {
                 remote_submenu.add_item(item);
