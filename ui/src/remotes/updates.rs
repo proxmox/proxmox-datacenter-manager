@@ -600,7 +600,7 @@ impl UpdateTreeComponent {
         if self.folder.is_none() {
             panel.add_tool(Tooltip::new(refresh_all_button).tip(if may_refresh {
                 tr!(
-                    "Refresh the status of the repository and pending updates for all remotes you may modify"
+                    "Reload the pending updates that the nodes of all remotes you may modify last found. Refreshing a node checks it for new updates."
                 )
             } else {
                 tr!("Requires the {0} privilege on a remote", "Resource.Modify")
@@ -950,7 +950,7 @@ fn render_node_update_status(entry: &NodeEntry) -> Html {
     let mut tip = Column::new().with_child(tooltip);
     if entry.summary.last_refresh > 0 {
         tip = tip.with_child(tr!(
-            "Last refresh: {0}",
+            "Status loaded: {0}",
             render_epoch(entry.summary.last_refresh)
         ));
     }
