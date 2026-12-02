@@ -63,8 +63,10 @@ fn render_subscription_status(subs: &[RemoteSubscriptions]) -> Row {
         (
             Status::Unknown,
             tr!("Unknown subscriptions"),
-            tr!("At least one remote could not be queried and has an unknown subscription status.")
-                .into(),
+            tr!(
+                "The subscription status or level could not be determined for at least one remote."
+            )
+            .into(),
         )
     } else if active > 0 {
         (
