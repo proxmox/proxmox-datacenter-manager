@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use anyhow::Error;
 use gloo_utils::window;
-use pbs_api_types::DataStoreConfig;
 use yew::virtual_dom::{VComp, VNode};
 use yew::{Html, Properties};
 
@@ -28,6 +27,7 @@ mod node;
 mod snapshot_list;
 pub use snapshot_list::SnapshotList;
 
+use pbs_api_types::{DataStoreConfig, MaintenanceType};
 use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::resource::{
     PbsDatastoreResource, PbsDatastoreStatus, PbsNodeResource, Resource, ResourceView,
@@ -364,4 +364,18 @@ pub fn render_datastore_status_icon(icon: &str, status: Option<PbsDatastoreStatu
         .class("pdm-type-icon")
         .with_child(Fa::new(icon).fixed_width())
         .with_child(status.fixed_width().class("status-icon"))
+}
+
+/// Return a translated string for a maintenance mode type.
+pub fn maintenance_type_text(maintenance_type: MaintenanceType) -> String {
+    match maintenance_type {
+        MaintenanceType::ReadOnly => tr!("Read-only"),
+        MaintenanceType::Offline => tr!("Offline"),
+        MaintenanceType::Delete => tr!("Deleting"),
+        MaintenanceType::Unmount => tr!("Unmounting"),
+        MaintenanceType::S3Refresh => tr!("S3 refresh"),
+        MaintenanceType::UnknownEnumValue(mode_type) => {
+            tr!("Unknown Mode '{0}'", mode_type)
+        }
+    }
 }

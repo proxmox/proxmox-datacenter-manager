@@ -23,6 +23,7 @@ use pwt::{
 use pdm_api_types::resource::{PbsDatastoreGcSummary, PbsDatastoreResource, PbsDatastoreStatus};
 use pdm_api_types::rrddata::PbsDatastoreDataPoint;
 
+use crate::pbs::maintenance_type_text;
 use crate::renderer::{render_usage, separator, status_row};
 
 #[derive(Clone, PartialEq, Properties)]
@@ -201,10 +202,15 @@ impl yew::Component for DataStoreOverviewComp {
                             .icon_class("fa fa-fw fa-comment-o")
                             .status(comment)
                     }))
-                    .with_optional_child(props.config.maintenance_mode.as_deref().map(|mode| {
+                    .with_optional_child(props.config.get_maintenance_mode().map(|mode| {
                         StatusRow::new(tr!("Maintenance Mode"))
                             .icon_class("fa fa-fw fa-wrench")
-                            .status(mode)
+                            .status(match mode.message {
+                                Some(msg) if !msg.is_empty() => {
+                                    format!("{} (\"{msg}\")", maintenance_type_text(mode.ty))
+                                }
+                                _ => maintenance_type_text(mode.ty),
+                            })
                     }))
                     .with_optional_child(props.status.as_ref().and_then(render_mount_status)),
             )
