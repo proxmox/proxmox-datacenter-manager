@@ -142,7 +142,7 @@ fn add_folder_entries(
         let route = folder.route();
         let mut item = MenuItem::new(format!("{prefix}{}", folder.name()))
             .key(route.clone())
-            .icon_class("fa fa-folder")
+            .icon_class("fa fa-fw fa-folder")
             .default_collapsed(collapse);
         if !children.children.is_empty() {
             item.set_submenu(children);
@@ -174,7 +174,7 @@ fn unavailable_folder(
     }
     let item = MenuItem::new(path.clone())
         .key(route.to_owned())
-        .icon_class("fa fa-folder-o");
+        .icon_class("fa fa-fw fa-folder-o");
     content.add_builder(
         route,
         move |_| html! { <FolderUnavailable path={path.clone()} /> },
@@ -461,9 +461,9 @@ impl Component for PdmMainMenu {
                 &remote.id,
                 &format!("remote-{}", remote.id),
                 Some(if remote.disabled {
-                    "fa fa-ban".to_string()
+                    "fa fa-fw fa-ban".to_string()
                 } else {
-                    format!("fa fa-{}", remote_icon(remote.ty, remote.cluster))
+                    format!("fa fa-fw fa-{}", remote_icon(remote.ty, remote.cluster))
                 }),
                 {
                     let remote = remote.clone();
@@ -553,7 +553,7 @@ mod tests {
             MenuEntry::Item(
                 MenuItem::new(label.to_owned())
                     .key(route.to_owned())
-                    .icon_class("fa fa-folder"),
+                    .icon_class("fa fa-fw fa-folder"),
             )
         };
         assert!(
