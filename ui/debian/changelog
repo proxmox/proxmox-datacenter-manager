@@ -1,3 +1,37 @@
+proxmox-datacenter-manager-ui (1.2.1) trixie; urgency=medium
+
+  * folders:
+    - list only the folders a user may read in the navigation menu. A
+      parent folder the user may not read is left out, and the folders
+      below it show their path from there, for example
+      europe/austria/vienna. To show such a parent, give the user
+      Resource.Audit on it without propagation.
+    - say "No visible remotes in this folder" for an empty remote list, as
+      it may hide remotes the user cannot read.
+    - refresh the tasks of the folder's remotes with the refresh button of
+      its Tasks tab, instead of only reloading the cached tasks.
+    - list remotes that are filed in a folder missing from the
+      configuration at the top level instead of leaving them out.
+    - say why more than 256 picked remotes cannot be added to a folder at
+      once, instead of only disabling the Add button.
+
+  * dashboard:
+    - subscriptions: show keys that are invalid, expired or suspended with
+      their status instead of as an active subscription of their level.
+    - subscriptions: list a remote named 'root' correctly.
+    - subscriptions: say that the status or level of a subscription could
+      not be determined, as a remote that was reached can also have an
+      unknown level.
+    - let the Nodes Needing Attention and Task List widgets grow with a
+      taller widget in the same row instead of leaving space below.
+    - add a Close button to the widget options.
+
+  * remote updates: explain that refreshing all remotes reloads what their
+    nodes last found, and label the time of a node's status as the time it
+    was loaded.
+
+ -- Proxmox Support Team <support@proxmox.com>  Wed, 02 Dec 2026 11:32:40 +0100
+
 proxmox-datacenter-manager-ui (1.2.0) trixie; urgency=medium
 
   * folders: streamline filing existing remotes, moving remotes between
