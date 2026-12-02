@@ -136,8 +136,10 @@ async fn acl_cache_reloads_when_replaced_with_same_mtime() -> Result<(), Error> 
     let acl_path = common::test_setup().join("acl.cfg");
     let reader: Authid = "reader@pdm".parse()?;
 
-    let grant = "acl:1:/access/acl:reader@pdm:Auditor";
-    common::set_acl(grant)?;
+    let grant_reader = "acl:1:/access/acl:reader@pdm:Auditor";
+    let grant_other = "acl:1:/access/acl:other1@pdm:Auditor";
+    assert_eq!(grant_reader.len(), grant_other.len());
+    common::set_acl(grant_reader)?;
     let mtime = std::fs::metadata(&acl_path)?.modified()?;
     assert_ne!(
         Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
@@ -156,13 +158,20 @@ async fn acl_cache_reloads_when_replaced_with_same_mtime() -> Result<(), Error> 
         Ok(())
     };
 
+    // Equal-length replacement with the exact same mtime isolates the inode check from size.
+    set_acl_same_mtime(grant_other)?;
+    assert_eq!(
+        Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
+        0
+    );
+
     set_acl_same_mtime("")?;
     assert_eq!(
         Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
         0
     );
 
-    set_acl_same_mtime(grant)?;
+    set_acl_same_mtime(grant_reader)?;
     assert_ne!(
         Access::for_caller(reader.clone(), app)?.privs(&["access", "acl"]),
         0
@@ -175,7 +184,7 @@ async fn acl_cache_reloads_when_replaced_with_same_mtime() -> Result<(), Error> 
         0
     );
 
-    set_acl_same_mtime(grant)?;
+    set_acl_same_mtime(grant_reader)?;
     assert_ne!(
         Access::for_caller(reader, app)?.privs(&["access", "acl"]),
         0
