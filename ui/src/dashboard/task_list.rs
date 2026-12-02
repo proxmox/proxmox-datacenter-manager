@@ -6,7 +6,7 @@ use proxmox_yew_comp::{
     AclContext,
     utils::{format_duration_human, render_epoch},
 };
-use pwt::css::{AlignItems, Flex, Overflow, TextTruncate};
+use pwt::css::{AlignItems, Flex, FlexFit, TextTruncate};
 use pwt::prelude::*;
 use pwt::widget::{ActionIcon, Column, Panel, Row, Tooltip, container::span, error_message};
 
@@ -31,7 +31,9 @@ fn list<T>(
     empty: String,
     row: impl Fn(&T) -> Row,
 ) -> Panel {
-    let mut panel = Panel::new();
+    // min-height wins over max-height, so the cap only applies when no taller sibling stretches
+    // the row
+    let mut panel = Panel::new().max_height("22em").min_height("100%");
     match result {
         Some(LoadResult {
             error: Some(err), ..
@@ -39,11 +41,7 @@ fn list<T>(
         Some(LoadResult {
             data: Some(items), ..
         }) => {
-            let mut rows = Column::new()
-                .padding(2)
-                .gap(2)
-                .class(Overflow::Auto)
-                .max_height("22em");
+            let mut rows = Column::new().class(FlexFit).padding(2).gap(2);
             if items.is_empty() {
                 rows.add_child(empty);
             }
