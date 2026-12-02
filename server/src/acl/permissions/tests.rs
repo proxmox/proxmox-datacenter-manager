@@ -40,7 +40,7 @@ fn permissions(raw: &str) -> PlacementPermissions {
     let _ = proxmox_access_control::init::init_access_config(&AccessControlConfig);
     PlacementPermissions {
         acl: Arc::new(AclTree::from_raw(raw).unwrap()),
-        placement: Placement::Loaded(Box::new(index(Ok(TREE)))),
+        placement: Ok(Arc::new(index(Ok(TREE)))),
     }
 }
 
@@ -225,7 +225,7 @@ fn owner_and_token_limits_follow_the_same_folder_walk() {
 fn broken_placement_does_not_expand_fleet_or_root_token_grants() {
     let mut info = permissions("acl:1:/:user@pdm,root@pam!key:ResourceOperator");
     let user = "user@pdm".parse().unwrap();
-    info.placement = Placement::Loaded(Box::new(index(Err("invalid folders.cfg"))));
+    info.placement = Ok(Arc::new(index(Err("invalid folders.cfg"))));
     assert_eq!(info.lookup_privs(&user, &["resource/unfiled"]), OPERATOR);
     assert_eq!(info.lookup_privs(&user, &["resource/site-1"]), 0);
     assert_eq!(
@@ -251,20 +251,11 @@ fn broken_placement_does_not_expand_fleet_or_root_token_grants() {
 }
 
 #[test]
-fn ordinary_namespaces_do_not_load_placement() {
-    struct Defaults;
-    impl crate::context::ContextFactory for Defaults {}
-    use crate::context::ContextFactory as _;
-
+fn ordinary_namespaces_succeed_without_placement() {
     let mut info = permissions("acl:1:/:user@pdm:ResourceOperator");
-    let app = Defaults.make_pdm_application().unwrap();
-    info.placement = Placement::Cached(app, Stamp::Untracked, OnceLock::new());
+    info.placement = Err(PlacementError::Remotes);
     let user = "user@pdm".parse().unwrap();
     for path in ["system/status", "access/acl", "view/site", "resource", "/"] {
         assert_eq!(info.lookup_privs(&user, &[path]), OPERATOR);
     }
-    let Placement::Cached(_, _, index) = &info.placement else {
-        unreachable!();
-    };
-    assert!(index.get().is_none());
 }

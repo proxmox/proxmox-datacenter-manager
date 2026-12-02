@@ -88,6 +88,7 @@ impl PveTestRemote {
 pub struct TestApplication {
     pve_remotes: HashMap<String, PveTestRemoteWithClientMaker>,
     remote_config_reads: Arc<AtomicUsize>,
+    pub after_remote_config_read: Option<fn(&Path)>,
     base_dir: Arc<tempfile::TempDir>,
     remotes_cfg: PathBuf,
 }
@@ -109,6 +110,7 @@ impl TestApplication {
         Self {
             pve_remotes: HashMap::new(),
             remote_config_reads: Arc::default(),
+            after_remote_config_read: None,
             remotes_cfg: base_dir.path().join("config/remotes.cfg"),
             base_dir,
         }
@@ -238,6 +240,9 @@ impl RemoteConfig for TestApplication {
                 sections.insert(entry.remote.name.clone(), entry.remote.to_remote());
             }
             read.data = Ok((sections, ConfigDigest::from_slice([])));
+        }
+        if let Some(after_read) = self.after_remote_config_read {
+            after_read(&self.remotes_cfg);
         }
         read
     }

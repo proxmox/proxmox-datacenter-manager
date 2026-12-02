@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Error, format_err};
 use proxmox_access_control::acl::{self, AclTree};
@@ -75,29 +75,32 @@ fn cached_acl() -> Result<(Stamp, Arc<AclTree>), Error> {
     Ok((stamp, acl))
 }
 
-/// One authorization snapshot. Ordinary namespaces need no remote or folder configuration.
+/// One ACL and the placement of remotes and folders at the time of the check. Later edits do
+/// not affect this snapshot. Checks outside the inventory can use the ACL even if placement failed.
 pub struct PlacementPermissions {
     acl: Arc<AclTree>,
-    placement: Placement,
-}
-
-enum Placement {
-    /// From the shared cache, on first use, if the ACL revision is still the one loaded.
-    Cached(
-        PdmApplication,
-        Stamp,
-        OnceLock<Result<Arc<PlacementIndex>, PlacementError>>,
-    ),
-    /// Read from the files up front.
-    Loaded(Box<PlacementIndex>),
+    placement: Result<Arc<PlacementIndex>, PlacementError>,
 }
 
 impl PlacementPermissions {
+    /// Read placement while the ACL is unchanged so an old grant cannot apply to a new move.
     pub fn new(app: &PdmApplication) -> Result<Arc<Self>, Error> {
-        let (revision, acl) = cached_acl()?;
+        let mut last_acl = None;
+        for _ in 0..3 {
+            let (revision, acl) = cached_acl()?;
+            let placement = app.placement();
+            if acl_revision() != revision {
+                last_acl = Some(acl);
+                continue;
+            }
+
+            return Ok(Arc::new(Self { acl, placement }));
+        }
+
+        // Login and local privilege checks only need the ACL.
         Ok(Arc::new(Self {
-            acl,
-            placement: Placement::Cached(app.clone(), revision, OnceLock::new()),
+            acl: last_acl.expect("loop runs at least once"),
+            placement: Err(PlacementError::Changing),
         }))
     }
 
@@ -106,8 +109,10 @@ impl PlacementPermissions {
             let (revision, acl) = read_uncached_acl()?;
             let index = PlacementIndex::load(app.product_config(), app.remote_config());
             if acl_revision() == revision {
-                let placement = Placement::Loaded(Box::new(index));
-                return Ok(Arc::new(Self { acl, placement }));
+                return Ok(Arc::new(Self {
+                    acl,
+                    placement: Ok(Arc::new(index)),
+                }));
             }
         }
         Err(PlacementError::Changing.into())
@@ -122,24 +127,17 @@ impl PlacementPermissions {
         );
         Arc::new(Self {
             acl: Arc::new(AclTree::new()),
-            placement: Placement::Loaded(Box::new(index)),
+            placement: Ok(Arc::new(index)),
         })
     }
 
+    /// Return the placement index paired with this snapshot.
+    ///
+    /// Note that `Ok(index)` only guarantees the index was paired with the ACL; individual sources
+    /// inside it ([`PlacementIndex::remotes`] and [`PlacementIndex::folders`]) may still report
+    /// errors if their underlying configuration files are invalid or unavailable.
     pub fn placement(&self) -> Result<&PlacementIndex, PlacementError> {
-        match &self.placement {
-            Placement::Cached(app, revision, index) => index
-                .get_or_init(|| {
-                    let index = app.placement()?;
-                    match acl_revision() == *revision {
-                        true => Ok(index),
-                        false => Err(PlacementError::Changing),
-                    }
-                })
-                .as_deref()
-                .map_err(|err| *err),
-            Placement::Loaded(index) => Ok(index),
-        }
+        self.placement.as_deref().map_err(|err| *err)
     }
 
     fn remote_config(&self) -> Result<&(SectionConfigData<Remote>, ConfigDigest), PlacementError> {
