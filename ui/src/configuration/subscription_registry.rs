@@ -66,7 +66,7 @@ pub fn subscription_status_icon(status: proxmox_subscription::SubscriptionStatus
     }
 }
 
-fn subscription_status_label(status: proxmox_subscription::SubscriptionStatus) -> String {
+pub fn subscription_status_label(status: proxmox_subscription::SubscriptionStatus) -> String {
     use proxmox_subscription::SubscriptionStatus as S;
     match status {
         S::Active => tr!("Active"),

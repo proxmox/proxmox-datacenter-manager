@@ -9,6 +9,7 @@ use pdm_api_types::remotes::RemoteType;
 use pdm_api_types::subscription::{
     RemoteSubscriptionState, RemoteSubscriptions, SubscriptionLevel,
 };
+use proxmox_subscription::SubscriptionStatus;
 use proxmox_yew_comp::Status;
 use pwt::{
     css::{AlignItems, Overflow},
@@ -21,6 +22,9 @@ use pwt::{
     },
 };
 
+use crate::configuration::subscription_registry::{
+    subscription_status_icon, subscription_status_label,
+};
 use crate::renderer::remote_icon;
 
 #[derive(Properties, PartialEq)]
@@ -51,6 +55,8 @@ struct NodeEntry {
     remote: String,
     name: String,
     level: SubscriptionLevel,
+    /// The status of the key, if the node reported it.
+    status: Option<SubscriptionStatus>,
     icon: &'static str,
     standalone: bool,
 }
@@ -105,6 +111,7 @@ impl PdmSubscriptionsList {
                         level: info
                             .as_ref()
                             .map_or(SubscriptionLevel::Unknown, |info| info.level),
+                        status: info.as_ref().map(|info| info.status),
                         icon: remote_icon(ty, false),
                         standalone: true,
                     }));
@@ -134,6 +141,7 @@ impl PdmSubscriptionsList {
                                 level: info
                                     .as_ref()
                                     .map_or(SubscriptionLevel::Unknown, |info| info.level),
+                                status: info.as_ref().map(|info| info.status),
                                 icon: "building",
                                 standalone: false,
                             }));
@@ -220,6 +228,19 @@ fn columns(
 
     let subscription_column = DataTableColumn::new(tr!("Subscription"))
         .render(|entry: &SubscriptionTreeEntry| match entry {
+            // The level of a key that is not valid does not apply. As in the state of a remote, a
+            // key that was not checked yet counts as valid.
+            SubscriptionTreeEntry::Node(NodeEntry {
+                status: Some(status),
+                ..
+            }) if !matches!(status, SubscriptionStatus::Active | SubscriptionStatus::New) => {
+                Row::new()
+                    .class(AlignItems::Center)
+                    .gap(2)
+                    .with_child(subscription_status_icon(*status))
+                    .with_child(subscription_status_label(*status))
+                    .into()
+            }
             SubscriptionTreeEntry::Node(node) => {
                 if node.standalone {
                     let (sub_state, text) = match node.level {
