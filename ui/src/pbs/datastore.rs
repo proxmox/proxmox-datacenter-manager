@@ -7,7 +7,7 @@ use yew::{
 
 use pwt::{css::FlexFit, props::WidgetBuilder, tr, widget::TabBarItem};
 
-use pbs_api_types::DataStoreConfig;
+use pbs_api_types::{DataStoreConfig, MaintenanceType};
 use pdm_api_types::resource::PbsDatastoreResource;
 
 use crate::pbs::SnapshotList;
@@ -61,10 +61,8 @@ impl Component for DatastorePanelComp {
         let props = ctx.props();
         let offline = props
             .config
-            .maintenance_mode
-            .as_ref()
-            .map(|v| v == "offline")
-            .unwrap_or_default();
+            .get_maintenance_mode()
+            .is_some_and(|mode| mode.ty == MaintenanceType::Offline);
 
         pwt::widget::TabPanel::new()
             .router(true)
