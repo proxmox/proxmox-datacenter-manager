@@ -3,7 +3,7 @@ use yew::virtual_dom::{VComp, VNode};
 
 use pwt::prelude::*;
 use pwt::widget::form::{Checkbox, Combobox, DisplayField, Field};
-use pwt::widget::{Dialog, InputPanel};
+use pwt::widget::{Button, Dialog, InputPanel, Row};
 use pwt_macros::builder;
 
 use pdm_api_types::remotes::RemoteType;
@@ -262,9 +262,23 @@ impl Component for WidgetOptionsComp {
             | WidgetType::UnknownWidget { .. } => {}
         }
 
+        // changes apply right away, so closing is all that is left to do
+        let close = Row::new()
+            .class(pwt::css::JustifyContent::FlexEnd)
+            .padding_x(4)
+            .padding_bottom(4)
+            .with_child(Button::new(tr!("Close")).on_activate({
+                let on_close = props.on_close.clone();
+                move |_| {
+                    if let Some(on_close) = &on_close {
+                        on_close.emit(());
+                    }
+                }
+            }));
         Dialog::new(tr!("Widget Options"))
             .on_close(props.on_close.clone())
             .with_child(panel)
+            .with_child(close)
             .into()
     }
 }
