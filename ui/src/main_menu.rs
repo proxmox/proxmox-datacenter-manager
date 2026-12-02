@@ -106,21 +106,41 @@ fn folder_menu(
     catalog: &FolderCatalog,
     members: &mut BTreeMap<Option<String>, Menu>,
     content: &mut SelectionView,
-    level: usize,
 ) -> Menu {
     let mut menu = Menu::new();
-    let mut sections = Vec::new();
+    add_folder_entries(&mut menu, parent, "", catalog, members, content);
+    menu
+}
+
+/// Add the folders below `parent` and the remotes filed in it to `menu`, with `prefix` before the
+/// names of the folders. A folder the caller may not read gets no entry: what lies below it takes
+/// its place, its folders labeled with their path from there.
+fn add_folder_entries(
+    menu: &mut Menu,
+    parent: Option<&str>,
+    prefix: &str,
+    catalog: &FolderCatalog,
+    members: &mut BTreeMap<Option<String>, Menu>,
+    content: &mut SelectionView,
+) {
     let collapse = catalog.subfolders(parent).count() > 1
         && catalog.remotes().len() > COLLAPSE_FOLDERS_ABOVE_REMOTES;
     for folder in catalog.subfolders(parent) {
-        let child_level = if folder.openable() { level + 1 } else { level };
-        let children = folder_menu(Some(folder.path()), catalog, members, content, child_level);
         if !folder.openable() {
-            sections.extend(children.children);
+            let prefix = format!("{prefix}{}/", folder.name());
+            add_folder_entries(
+                menu,
+                Some(folder.path()),
+                &prefix,
+                catalog,
+                members,
+                content,
+            );
             continue;
         }
+        let children = folder_menu(Some(folder.path()), catalog, members, content);
         let route = folder.route();
-        let mut item = MenuItem::new(folder.name().to_owned())
+        let mut item = MenuItem::new(format!("{prefix}{}", folder.name()))
             .key(route.clone())
             .icon_class("fa fa-folder")
             .default_collapsed(collapse);
@@ -139,29 +159,6 @@ fn folder_menu(
     if let Some(remotes) = members.remove(&parent.map(str::to_owned)) {
         menu.children.extend(remotes.children);
     }
-    // A non-selectable submenu would navigate to its first child on activation. Render an
-    // inaccessible ancestor as a muted folder row aligned with its visible children, without
-    // section borders.
-    if let Some(folder) = parent.and_then(|path| catalog.folder(path)) {
-        if !folder.openable() && !menu.children.is_empty() {
-            let indent = format!("width: calc(var(--pwt-nav-menu-icon-font-size) * {level})");
-            let heading = html! {
-                <div
-                    class="pwt-nav-link pwt-align-items-baseline pdm-nav-folder-ancestor"
-                    title={folder.path().to_owned()}
-                >
-                    <span class="pwt-flex-none" style={indent}/>
-                    <i class="fa fa-folder-o pwt-nav-menu-icon pwt-flex-none" aria-hidden="true"/>
-                    <div class="pwt-text-truncate pwt-flex-fill">{folder.path()}</div>
-                </div>
-            };
-            let mut section = Menu::new().with_component(heading);
-            section.children.append(&mut menu.children);
-            menu = section;
-        }
-    }
-    menu.children.extend(sections);
-    menu
 }
 
 /// An entry for a folder route that has no menu entry, as the navigation would otherwise drop the
@@ -481,7 +478,7 @@ impl Component for PdmMainMenu {
             );
         }
 
-        let mut remote_submenu = folder_menu(None, catalog, &mut members, &mut content, 1);
+        let mut remote_submenu = folder_menu(None, catalog, &mut members, &mut content);
         if let Some(nav) = ctx.link().nav_context() {
             if let Some(item) = unavailable_folder(&nav.path(), catalog, &mut content) {
                 remote_submenu.add_item(item);
@@ -539,26 +536,38 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn navigation_only_ancestors_form_one_heading() {
+    fn folders_without_access_give_way_to_the_folders_below() {
         let catalog = test_catalog(json!({
             "folders": [
                 {"folder": "europe", "ancestor-only": true},
                 {"folder": "europe/austria", "ancestor-only": true},
                 {"folder": "europe/austria/vienna", "ancestor-only": false},
+                {"folder": "europe/germany", "ancestor-only": false},
             ],
             "remotes": [],
         }));
-        let menu = folder_menu(
-            None,
-            &catalog,
-            &mut Default::default(),
-            &mut SelectionView::new(),
-            1,
+        let mut content = SelectionView::new();
+        let menu = folder_menu(None, &catalog, &mut Default::default(), &mut content);
+
+        let folder = |label: &str, route: &str| {
+            MenuEntry::Item(
+                MenuItem::new(label.to_owned())
+                    .key(route.to_owned())
+                    .icon_class("fa fa-folder"),
+            )
+        };
+        assert!(
+            menu.children
+                == [
+                    folder("europe/austria/vienna", "folder:europe:austria:vienna"),
+                    folder("europe/germany", "folder:europe:germany"),
+                ]
         );
-        assert!(matches!(
-            menu.children.as_slice(),
-            [MenuEntry::Component(_), MenuEntry::Item(item)] if item.selectable
-        ));
+        let routes: Vec<_> = content.builders.keys().map(|key| key.to_string()).collect();
+        assert_eq!(
+            routes,
+            ["folder:europe:austria:vienna", "folder:europe:germany"]
+        );
     }
 
     #[test]
@@ -569,7 +578,6 @@ mod tests {
             &FolderCatalog::default(),
             &mut members,
             &mut SelectionView::new(),
-            1,
         );
         assert!(matches!(
             menu.children.as_slice(),
@@ -589,7 +597,7 @@ mod tests {
             "remotes": [],
         }));
         let mut content = SelectionView::new();
-        let menu = folder_menu(None, &catalog, &mut Default::default(), &mut content, 1);
+        let menu = folder_menu(None, &catalog, &mut Default::default(), &mut content);
         assert!(menu.children.iter().all(|entry| matches!(
             entry,
             MenuEntry::Item(item) if item.submenu.as_ref().is_some_and(|m| m.children.len() == 1)
