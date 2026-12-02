@@ -630,7 +630,7 @@ impl PbsRemoteConfigPanel {
             .gap(2)
             .with_child(Container::new().with_child(empty_state(
                 "server",
-                tr!("No remotes in this folder"),
+                tr!("No visible remotes in this folder"),
                 None,
             )))
             .with_optional_child(actions)
