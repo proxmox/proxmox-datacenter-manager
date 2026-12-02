@@ -85,8 +85,8 @@ Features (Highlights)
       Folders introduce hierarchical organization for larger fleets directly in Proxmox Datacenter
       Manager, without changing anything on the remotes themselves. Administrators can group
       remotes up to three levels deep by region, site, environment, or team (for example
-      ``europe/austria/vienna`` or ``vienna/test``, with repeating names allowed under different
-      parents), with each remote filed in at most one folder.
+      ``europe/austria/vienna`` or ``vienna/test``). Names may repeat under different parents,
+      and each remote can be filed in at most one folder.
 
       Each folder provides a dedicated overview page summarizing its remotes, nodes, guests,
       resource usage, and datastores alongside scoped **Guests**, **Remotes**, **Tasks**,
@@ -98,7 +98,7 @@ Features (Highlights)
 
       Instead of maintaining permissions remote by remote, administrators can delegate access per
       folder on ``/folder/<path>`` (such as ``/folder/vienna/test``), propagating to subfolders
-      and filed remotes while more specific grants or the new ``NoAccess`` role still take
+      and filed remotes. More specific grants or the new ``NoAccess`` role still take
       precedence. A new ``Resource.PowerManagement`` privilege separates guest start, shutdown,
       reboot, and stop from ``Resource.Manage``, enabling the ``ResourceAuditor`` and
       ``ResourceOperator`` roles so operators can control guest power without console, snapshot,
@@ -107,11 +107,11 @@ Features (Highlights)
 -  Console access to remote guests.
 
       Administrators can open a virtual machine's graphical console (**noVNC**) or serial console
-      (**xterm.js**) from the **Console** tab, while containers open directly in **xterm.js**. To
-      keep a console visible while working elsewhere, it can also open in a separate window from
-      **More Actions**, a guest's right-click menu, or the inline **Open in New Window** button.
-      Inline virtual machine consoles reconnect automatically on the new node after a live
-      migration, and container terminals reopen when a stopped container starts again.
+      (**xterm.js**) from the **Console** tab. The console of containers opens directly in
+      **xterm.js**. To keep a console visible while working elsewhere, it can also open in a
+      separate window from **More Actions**, a guest's right-click menu, or the inline **Open in New
+      Window** button. Inline virtual machine consoles reconnect automatically on the new node after
+      a live migration, and container terminals reopen when a stopped container starts again.
 
       Console access requires ``Sys.Console`` on the guest and Proxmox VE 9.1 or newer on its node.
       ``xterm.js`` is offered only for virtual machines with a serial port, and templates have no
@@ -124,8 +124,8 @@ Features (Highlights)
       running virtual machines, or migrate guests to another node of the same remote.
 
       For individual guests, **Config** allows changing common settings such as name, CPU, memory,
-      startup settings, and protection, while showing pending changes that can be reverted until the
-      guest restarts.
+      startup settings, and protection. Pending changes are highlighted and can be reverted until
+      the guest restarts.
 
 -  Update history, pending changelogs, and API access logs.
 
