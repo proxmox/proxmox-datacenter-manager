@@ -29,7 +29,9 @@ pub(super) fn panel(
     acl: &AclContext,
     open: Callback<(String, Resource)>,
 ) -> Panel {
-    let mut panel = Panel::new();
+    // min-height wins over max-height, so the cap only applies when no taller sibling stretches
+    // the row
+    let mut panel = Panel::new().max_height("22em").min_height("100%");
     if let Some(err) = &inventory.error {
         return panel.with_child(error_message(&crate::error_text(err)));
     }
@@ -46,11 +48,7 @@ pub(super) fn panel(
             .and_then(|(with_kernel, summary)| with_kernel.then_some(summary))
     };
     let now = (js_sys::Date::now() / 1000.0) as i64;
-    let mut rows = Column::new()
-        .padding(2)
-        .gap(2)
-        .max_height("22em")
-        .style("overflow", "auto");
+    let mut rows = Column::new().class(pwt::css::FlexFit).padding(2).gap(2);
     let mut empty = true;
     for remote in inventory {
         let id = remote.remote.as_str();
