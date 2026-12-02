@@ -260,7 +260,11 @@ impl RemoteIterator {
     }
 }
 
-fn remotes_to_refresh(access: &Access) -> Result<Vec<Remote>, Error> {
+/// The enabled remotes among the ones `selects` selects that the caller may refresh.
+fn remotes_to_refresh(
+    access: &Access,
+    selects: impl Fn(&str) -> bool,
+) -> Result<Vec<Remote>, Error> {
     let config = access.remotes()?;
     if config.is_empty() {
         access.check(&["resource"], PRIV_RESOURCE_MODIFY)?;
@@ -270,6 +274,7 @@ fn remotes_to_refresh(access: &Access) -> Result<Vec<Remote>, Error> {
     // A refresh queries a remote as a whole, so a privilege below it is not enough.
     let mut remotes: Vec<_> = config
         .into_iter()
+        .filter(|(id, _)| selects(id))
         .filter(|(id, _)| access.privs(&["resource", id]) & PRIV_RESOURCE_MODIFY != 0)
         .map(|(_, remote)| remote.clone())
         .collect();

@@ -312,3 +312,55 @@ async fn folder_task_statistics_count_only_audited_tasks() -> Result<(), Error> 
     assert_outside_not_queried(&test);
     Ok(())
 }
+
+/// A folder refresh of the task cache selects the folder's enabled remotes the user may modify, and
+/// refuses based on these alone, not on remotes elsewhere.
+#[tokio::test]
+async fn folder_task_refresh_selects_modifiable_members() -> Result<(), Error> {
+    let test = setup()?;
+    let app = &test.app;
+    common::set_acl(
+        "acl:1:/folder/west:op@pdm:Administrator\n\
+         acl:1:/folder/west:off@pdm:ResourceAuditor\n\
+         acl:1:/resource/disabled:off@pdm:Administrator\n\
+         acl:1:/resource/outside:off@pdm:Administrator\n\
+         acl:1:/folder/west:far@pdm:ResourceAuditor\n\
+         acl:1:/resource/outside:far@pdm:Administrator",
+    )?;
+    let refresh = |user: &str, params| {
+        let mut env = common::rpcenv_as(user, app);
+        async move {
+            common::call(
+                &remotes::ROUTER,
+                Method::POST,
+                &["tasks", "refresh"],
+                params,
+                &mut env,
+            )
+            .await
+        }
+    };
+
+    common::assert_http_error!(
+        refresh("op@pdm", json!({"folder": "west", "remotes": ["inside"]})).await,
+        StatusCode::BAD_REQUEST,
+        "either remotes or a folder"
+    );
+    // the only remote the user may refresh is outside of the folder
+    common::assert_http_error!(
+        refresh("far@pdm", json!({"folder": "west"})).await,
+        StatusCode::FORBIDDEN
+    );
+    // the only remote in the folder the user may refresh is disabled, one outside of it is not
+    common::assert_http_error!(
+        refresh("off@pdm", json!({"folder": "west"})).await,
+        StatusCode::BAD_REQUEST,
+        "no enabled remotes"
+    );
+    let upid = refresh("op@pdm", json!({"folder": "west"})).await?;
+    assert!(
+        upid.as_str()
+            .is_some_and(|upid| upid.contains("refresh-remote-tasks"))
+    );
+    Ok(())
+}

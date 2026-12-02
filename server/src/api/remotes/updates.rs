@@ -159,7 +159,7 @@ pub fn refresh_remote_update_summaries(
     #[state] app: PdmApplication,
 ) -> Result<UPID, Error> {
     let access = Access::new(rpcenv, &app)?;
-    let remotes = remotes_to_refresh(&access)?;
+    let remotes = remotes_to_refresh(&access, |_| true)?;
 
     let upid_str = WorkerTask::spawn(
         "refresh-remote-updates",

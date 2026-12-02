@@ -231,6 +231,10 @@ async fn task_statistics(
                     schema: REMOTE_ID_SCHEMA,
                 },
             },
+            folder: {
+                schema: FOLDER_PATH_SCHEMA,
+                optional: true,
+            },
         },
     },
     access: {
@@ -244,14 +248,19 @@ async fn task_statistics(
 /// If `remotes` is provided, tasks will only be fetched from the provided remotes.
 /// `Resource.Modify` permissions on `/resource/{remote}` are needed for every remote provided this way.
 ///
-/// If `remotes` is not provided, then all remotes for which the user has appropriate permissions are considered.
+/// If `folder` is provided, the remotes in the folder and its subfolders that the user may refresh
+/// are considered, otherwise all remotes for which the user has appropriate permissions.
 pub fn refresh_remote_tasks(
     remotes: Option<Vec<String>>,
+    folder: Option<String>,
     rpcenv: &mut dyn RpcEnvironment,
     #[state] app: PdmApplication,
 ) -> Result<UPID, Error> {
     let access = Access::new(rpcenv, &app)?;
 
+    if remotes.is_some() && folder.is_some() {
+        http_bail!(BAD_REQUEST, "select either remotes or a folder, not both");
+    }
     let remotes = if let Some(remotes) = remotes {
         let mut configs = Vec::new();
 
@@ -267,8 +276,12 @@ pub fn refresh_remote_tasks(
             configs.push(remote.clone());
         }
         configs
+    } else if let Some(folder) = folder {
+        // the members of the folder and the privileges on them come from one configuration
+        let scope = ReadScope::resolve(rpcenv, &app, None, Some(&folder))?;
+        remotes_to_refresh(scope.access(), |id| scope.includes_remote(id))?
     } else {
-        remotes_to_refresh(&access)?
+        remotes_to_refresh(&access, |_| true)?
     };
 
     let upid_str = WorkerTask::spawn(
