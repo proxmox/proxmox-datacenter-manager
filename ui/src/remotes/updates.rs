@@ -579,7 +579,7 @@ impl UpdateTreeComponent {
             .class(css::FlexFit);
 
         // the summary needs only Resource.Audit, querying the remotes again Resource.Modify
-        let may_refresh = crate::may_refresh_remotes(ctx.link(), &self.acl_context);
+        let may_refresh = crate::may_refresh_remotes(ctx.link(), &self.acl_context, None);
         let refresh_all_button = Button::new(tr!("Refresh all"))
             .disabled(self.refreshing || !may_refresh)
             .on_activate({

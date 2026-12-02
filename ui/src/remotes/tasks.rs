@@ -245,8 +245,8 @@ impl Component for PbsRemoteTaskList {
 
         // Refreshing the cache needs Resource.Modify on the remotes themselves. Without it, the
         // button only reloads the list.
-        let refresh_task_url: Option<AttrValue> = match &props.remote {
-            Some(remote)
+        let refresh_task_url: Option<AttrValue> = match (&props.remote, self.folder.as_deref()) {
+            (Some(remote), _)
                 if self
                     .acl
                     .check_privs(&["resource", remote], PRIV_RESOURCE_MODIFY) =>
@@ -254,8 +254,14 @@ impl Component for PbsRemoteTaskList {
                 let remote = percent_encode_component(remote);
                 Some(format!("/remotes/tasks/refresh?remotes={remote}").into())
             }
-            None if self.folder.is_none() && crate::may_refresh_remotes(ctx.link(), &self.acl) => {
-                Some("/remotes/tasks/refresh".into())
+            (None, folder) if crate::may_refresh_remotes(ctx.link(), &self.acl, folder) => {
+                Some(match folder {
+                    Some(folder) => {
+                        let folder = percent_encode_component(folder);
+                        format!("/remotes/tasks/refresh?folder={folder}").into()
+                    }
+                    None => "/remotes/tasks/refresh".into(),
+                })
             }
             _ => None,
         };

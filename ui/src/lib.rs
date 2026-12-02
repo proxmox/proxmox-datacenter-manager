@@ -210,19 +210,29 @@ pub(crate) fn remote_is_cluster<C: yew::Component>(link: &yew::html::Scope<C>, i
     get_remote_list(link).is_some_and(|list| list.is_cluster(id))
 }
 
-/// Whether the user may refresh the cached state of a remote, which needs Resource.Modify on the
-/// remote itself, not only on one of its resources.
+/// Whether the user may refresh the cached state of a remote, in `folder` and its subfolders if
+/// given, which needs Resource.Modify on the remote itself, not only on one of its resources.
 pub(crate) fn may_refresh_remotes<C: yew::Component>(
     link: &yew::html::Scope<C>,
     acl: &proxmox_yew_comp::AclContext,
+    folder: Option<&str>,
 ) -> bool {
-    get_remote_list(link).is_some_and(|remotes| {
-        remotes.iter().any(|remote| {
-            acl.check_privs(
-                &["resource", &remote.id],
-                pdm_api_types::PRIV_RESOURCE_MODIFY,
-            )
+    let in_folder = |remote: &ListedRemote| {
+        folder.is_none_or(|folder| {
+            let home = remote.remote.folder.as_deref();
+            home.is_some_and(|home| pdm_api_types::folders::folder_relative(folder, home).is_some())
         })
+    };
+    get_remote_list(link).is_some_and(|remotes| {
+        remotes
+            .iter()
+            .filter(|remote| in_folder(remote))
+            .any(|remote| {
+                acl.check_privs(
+                    &["resource", &remote.remote.id],
+                    pdm_api_types::PRIV_RESOURCE_MODIFY,
+                )
+            })
     })
 }
 
