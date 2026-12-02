@@ -159,8 +159,10 @@ Folder Pages
 
 In the sidebar, filed remotes are listed below their folders and unfiled remotes at the top level.
 Selecting a folder opens its page, which requires ``Resource.Audit`` on the folder or
-``Access.Modify`` on ``/access/acl``. Parent folders that you cannot access are shown only to reach
-the folders below them. If you can open the folder of a remote, the title of the remote's page
+``Access.Modify`` on ``/access/acl``. Parent folders that you cannot access are not listed: the
+folders below them take their place, labeled with their path from there, for example
+``europe/austria/vienna``. To list such a parent folder, grant ``Resource.Audit`` on it without
+propagation. If you can open the folder of a remote, the title of the remote's page
 shows the name of the folder as a link to it, with the path of the folder as its tooltip. With
 ``Access.Modify`` on ``/access/acl`` and ``Resource.Modify`` on the remote, a **Move** button
 next to the folder name (or next to **No folder** for an unfiled remote, when folders exist)

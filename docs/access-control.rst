@@ -259,8 +259,10 @@ Folder pages and their notes require ``Resource.Audit`` on the folder or ``Acces
 ``/access/acl``. Entries on ``/``, ``/resource``, and parent folders propagate to a folder:
 ``Resource.Audit`` on ``/resource`` grants access to all folder pages, and a propagating
 ``NoAccess`` entry on ``/resource`` hides them unless an entry on the folder or a parent folder
-grants access again. Filing, moving, and unfiling remotes changes which folder entries apply to
-them, see :ref:`remote_folders`.
+grants access again. An entry without propagation applies to the folder only, not to the remotes
+and folders below it, so ``Resource.Audit`` on a parent folder without propagation only lists and
+opens that folder, including its comment and notes. Filing, moving, and unfiling remotes changes
+which folder entries apply to them, see :ref:`remote_folders`.
 
 
 Configuration & Management
