@@ -946,6 +946,17 @@ fn map_node_subscription_list_to_state(
     }
 }
 
+/// The level of a node's subscription. A valid key reveals its level, so if the node reports none,
+/// as PBS does for a token without Sys.Audit, the level is unknown, not missing.
+fn subscription_level(status: SubscriptionStatus, level: SubscriptionLevel) -> SubscriptionLevel {
+    match (status, level) {
+        (SubscriptionStatus::Active | SubscriptionStatus::New, SubscriptionLevel::None) => {
+            SubscriptionLevel::Unknown
+        }
+        (_, level) => level,
+    }
+}
+
 /// Fetch remote resources and map to pdm-native data types.
 async fn fetch_remote_subscription_info(
     app: &PdmApplication,
@@ -978,15 +989,16 @@ async fn fetch_remote_subscription_info(
                         let status = serde_json::to_value(info.status)
                             .map(|status| serde_json::from_value(status).unwrap_or_default())
                             .unwrap_or_default();
+                        let level = info
+                            .level
+                            .and_then(|level| level.parse().ok())
+                            .unwrap_or_default();
                         NodeSubscriptionInfo {
                             status,
                             sockets: info.sockets.or(hw_sockets),
                             key: info.key,
                             serverid: info.serverid,
-                            level: info
-                                .level
-                                .and_then(|level| level.parse().ok())
-                                .unwrap_or_default(),
+                            level: subscription_level(status, level),
                             check_time: info.checktime,
                             next_due_date: info.nextduedate,
                         }
@@ -999,6 +1011,7 @@ async fn fetch_remote_subscription_info(
 
             let info = client.get_subscription().await?;
             let level = SubscriptionLevel::from_key(info.key.as_deref());
+            let level = subscription_level(info.status, level);
             let info = NodeSubscriptionInfo {
                 status: info.status,
                 sockets: None,
@@ -1655,7 +1668,7 @@ mod tests {
     use crate::api::resources::{
         RemoteWithResources, is_remotes_only, map_node_subscription_list_to_state,
         map_pbs_datastore_status, map_pve_lxc, map_pve_qemu, resource_matches_search_term,
-        take_scope_from_search,
+        subscription_level, take_scope_from_search,
     };
     use crate::views::View;
     use pdm_api_types::Authid;
@@ -1668,6 +1681,22 @@ mod tests {
     use pdm_search::{Search, SearchTerm};
     use proxmox_section_config::typed::ApiSectionDataEntry;
     use proxmox_subscription::SubscriptionStatus;
+
+    #[test]
+    fn valid_keys_without_a_visible_level_have_an_unknown_level() {
+        use SubscriptionLevel as Level;
+        use SubscriptionStatus as Status;
+
+        for (status, level, expected) in [
+            (Status::Active, Level::None, Level::Unknown),
+            (Status::New, Level::None, Level::Unknown),
+            (Status::Active, Level::Basic, Level::Basic),
+            (Status::NotFound, Level::None, Level::None),
+            (Status::Expired, Level::Premium, Level::Premium),
+        ] {
+            assert_eq!(subscription_level(status, level), expected);
+        }
+    }
 
     #[test]
     fn subscription_state() {
