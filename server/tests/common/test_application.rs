@@ -226,27 +226,20 @@ impl RemoteConfig for TestApplication {
     }
 
     fn read(&self) -> Result<(SectionConfigData<Remote>, ConfigDigest), anyhow::Error> {
+        self.read_stamped().data
+    }
+
+    fn read_stamped(&self) -> pdm_config::StampedRead<(SectionConfigData<Remote>, ConfigDigest)> {
         self.remote_config_reads.fetch_add(1, Ordering::Relaxed);
-        match std::fs::read_to_string(&self.remotes_cfg) {
-            Ok(raw) => {
-                return Ok((
-                    Remote::parse_section_config("remotes.cfg", &raw)?,
-                    ConfigDigest::from_slice(raw),
-                ));
+        let mut read = pdm_config::remotes::config_stamped(&self.remotes_cfg);
+        if read.stamp == pdm_config::FileStamp::Missing {
+            let mut sections = SectionConfigData::default();
+            for entry in self.pve_remotes.values() {
+                sections.insert(entry.remote.name.clone(), entry.remote.to_remote());
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-            Err(err) => return Err(err.into()),
+            read.data = Ok((sections, ConfigDigest::from_slice([])));
         }
-        let mut sections = SectionConfigData::default();
-
-        for pve_remote in self.pve_remotes.values() {
-            sections.insert(
-                pve_remote.remote.name.clone(),
-                pve_remote.remote.to_remote(),
-            );
-        }
-
-        Ok((sections, ConfigDigest::from_slice([])))
+        read
     }
 
     fn read_secret_token(

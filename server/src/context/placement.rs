@@ -1,11 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 use anyhow::Error;
 use proxmox_product_config::ProductConfig;
@@ -14,6 +9,7 @@ use proxmox_section_config::typed::SectionConfigData;
 
 use pdm_api_types::folders::folder_ancestry;
 use pdm_api_types::{ConfigDigest, remotes::Remote};
+pub(crate) use pdm_config::FileStamp as Stamp;
 use pdm_config::folders::{self, FolderTree};
 use pdm_config::remotes::RemoteConfig;
 
@@ -158,50 +154,14 @@ impl PlacementIndex {
     }
 }
 
-/// The revision of a configuration file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Stamp {
-    Untracked,
-    Missing,
-    /// Writers replace the file, so a new revision has a new inode even within one timestamp tick.
-    File {
-        dev: u64,
-        ino: u64,
-        len: u64,
-        modified: SystemTime,
-    },
-    Unavailable,
-}
-
-impl Stamp {
-    pub(crate) fn read(path: &Path) -> Self {
-        let file = fs::metadata(path).and_then(|meta| {
-            Ok(Self::File {
-                dev: meta.dev(),
-                ino: meta.ino(),
-                len: meta.len(),
-                modified: meta.modified()?,
-            })
-        });
-        match file {
-            Ok(stamp) => stamp,
-            Err(err) if err.kind() == ErrorKind::NotFound => Self::Missing,
-            Err(_) => Self::Unavailable,
-        }
-    }
-
-    pub(crate) fn cacheable(&self) -> bool {
-        matches!(self, Self::Missing | Self::File { .. })
-    }
-}
-
 #[derive(Default)]
 struct CacheState {
     entry: Option<((Stamp, Stamp), Arc<PlacementIndex>)>,
     diagnostics: Vec<String>,
 }
 
-/// Serves lock-free readers. Writers load under their lock with [`PlacementIndex::load`].
+/// Serves readers without taking writer file locks. Writers load under their lock with
+/// [`PlacementIndex::load`].
 #[derive(Default)]
 pub(super) struct PlacementCache {
     state: Mutex<CacheState>,
@@ -213,11 +173,11 @@ impl PlacementCache {
         product: &ProductConfig,
         source: &dyn RemoteConfig,
     ) -> Result<Arc<PlacementIndex>, PlacementError> {
-        let path = product.config_dir().join(folders::FILENAME);
+        let folders_path = product.config_dir().join(folders::FILENAME);
         let stamps = || {
             (
                 source.config_path().map_or(Stamp::Untracked, Stamp::read),
-                Stamp::read(&path),
+                Stamp::read(&folders_path),
             )
         };
         let mut cache = self.state.lock().unwrap();
@@ -231,26 +191,36 @@ impl PlacementCache {
                 return Ok(Arc::clone(index));
             }
             cache.entry = None;
-            let index = Arc::new(PlacementIndex::load(product, source));
-            if before != stamps() {
+
+            let remotes_read = source.read_stamped();
+            let folders_read = folders::config_stamped(product);
+            let after = stamps();
+            if remotes_read.changed(&before.0, &after.0)
+                || folders_read.changed(&before.1, &after.1)
+            {
                 continue;
             }
+
+            let read_stamps = (remotes_read.stamp, folders_read.stamp);
+            let index = Arc::new(PlacementIndex::new(remotes_read.data, folders_read.data));
             let diagnostics = index.diagnostics();
             for error in &diagnostics {
                 if !cache.diagnostics.contains(error) {
-                    log::error!("placement at {before:?}: {error}");
+                    log::error!("placement at {read_stamps:?}: {error}");
                 }
             }
             cache.diagnostics = diagnostics;
             // Keep secrets of legacy remotes.cfg entries out of the long-lived cache. Until a
             // remote write moves them to the shadow file, every lookup parses both files again.
-            let can_retain = index.remotes.as_ref().is_ok_and(|(remotes, _)| {
-                remotes
+            let can_retain = match &index.remotes {
+                Ok((remotes, _)) => remotes
                     .values()
-                    .all(|remote| remote.token == "-" || remote.token.is_empty())
-            });
-            if before.0.cacheable() && before.1.cacheable() && can_retain && index.folders.is_ok() {
-                cache.entry = Some((before, Arc::clone(&index)));
+                    .all(|remote| remote.token == "-" || remote.token.is_empty()),
+                Err(_) => true,
+            };
+            // Parse errors have a file stamp. I/O failures and untracked sources do not.
+            if can_retain && read_stamps.0.cacheable() && read_stamps.1.cacheable() {
+                cache.entry = Some((read_stamps, Arc::clone(&index)));
             }
             return Ok(index);
         }

@@ -1,11 +1,11 @@
 use anyhow::{Context, Error, bail};
 use proxmox_product_config::{ApiLockGuard, ProductConfig};
-use proxmox_section_config::typed::SectionConfigData;
+use proxmox_section_config::typed::{ApiSectionDataEntry, SectionConfigData};
 
 use pdm_api_types::ConfigDigest;
 use pdm_api_types::folders::{FOLDER_PATH_SCHEMA, Folder, FolderEntry, folder_parent};
 
-use crate::section_file;
+use crate::{StampedRead, section_file};
 
 pub const FILENAME: &str = "folders.cfg";
 pub type FolderConfig = SectionConfigData<FolderEntry>;
@@ -65,6 +65,16 @@ pub fn config(product: &ProductConfig) -> Result<(FolderTree, ConfigDigest), Err
     let (entries, digest) = section_file::read(product, FILENAME)?;
     let tree = FolderTree::try_from(entries).with_context(|| format!("invalid {FILENAME}"))?;
     Ok((tree, digest))
+}
+
+/// Read the folder tree and record which file was opened.
+pub fn config_stamped(product: &ProductConfig) -> StampedRead<(FolderTree, ConfigDigest)> {
+    let path = product.config_dir().join(FILENAME);
+    StampedRead::read(&path, |content| {
+        let entries = FolderEntry::parse_section_config(&path, content)?;
+        let tree = FolderTree::try_from(entries).with_context(|| format!("invalid {FILENAME}"))?;
+        Ok((tree, ConfigDigest::from_slice(content)))
+    })
 }
 
 pub fn lock_config(product: &ProductConfig) -> Result<ApiLockGuard, Error> {

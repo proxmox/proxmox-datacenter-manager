@@ -19,6 +19,8 @@ use pdm_api_types::remotes::{REMOTE_ID_SCHEMA, Remote, RemoteShadow};
 
 use pdm_buildcfg::configdir;
 
+use crate::{FileStamp, StampedRead};
+
 pub const REMOTES_CFG_FILENAME: &str = configdir!("/remotes.cfg");
 const REMOTES_SHADOW_FILENAME: &str = configdir!("/remotes.shadow");
 pub const REMOTES_CFG_LOCKFILE: &str = configdir!("/.remotes.lock");
@@ -78,14 +80,32 @@ pub fn save_config(config: SectionConfigData<Remote>) -> Result<(), Error> {
     instance().write(config)
 }
 
+/// Read the public remote configuration and record which file was opened.
+pub fn config_stamped(path: &Path) -> StampedRead<(SectionConfigData<Remote>, ConfigDigest)> {
+    StampedRead::read(path, |content| {
+        let remotes = Remote::parse_section_config(path, content)?;
+        Ok((remotes, ConfigDigest::from_slice(content)))
+    })
+}
+
 pub trait RemoteConfig {
-    /// File whose modification time tracks the public configuration, if backed by one.
+    /// File whose metadata tracks the public configuration, if backed by one.
     fn config_path(&self) -> Option<&Path> {
         None
     }
 
     /// Return contents of the remotes config
     fn read(&self) -> Result<(SectionConfigData<Remote>, ConfigDigest), Error>;
+
+    /// Only the reader knows which file it opened. File-backed sources can use
+    /// [`config_stamped`] to allow caching. Other sources are untracked by default.
+    fn read_stamped(&self) -> StampedRead<(SectionConfigData<Remote>, ConfigDigest)> {
+        StampedRead {
+            stamp: FileStamp::Untracked,
+            data: self.read(),
+            stable: true,
+        }
+    }
     /// Return contents of the remotes shadow config
     fn read_secret_token(&self, remote: &Remote) -> Result<String, Error>;
     /// Lock the remotes config
@@ -112,13 +132,11 @@ impl RemoteConfig for DefaultRemoteConfig {
     }
 
     fn read(&self) -> Result<(SectionConfigData<Remote>, ConfigDigest), Error> {
-        let content =
-            proxmox_sys::fs::file_read_optional_string(REMOTES_CFG_FILENAME)?.unwrap_or_default();
+        self.read_stamped().data
+    }
 
-        let digest = openssl::sha::sha256(content.as_bytes());
-        let data = Remote::parse_section_config(REMOTES_CFG_FILENAME, &content)?;
-
-        Ok((data, digest.into()))
+    fn read_stamped(&self) -> StampedRead<(SectionConfigData<Remote>, ConfigDigest)> {
+        config_stamped(Path::new(REMOTES_CFG_FILENAME))
     }
 
     fn write(&self, mut config: SectionConfigData<Remote>) -> Result<(), Error> {

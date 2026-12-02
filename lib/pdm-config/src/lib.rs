@@ -11,11 +11,13 @@ pub mod node;
 pub mod remotes;
 mod section_file;
 pub mod setup;
+pub mod stamp;
 pub mod subscriptions;
 pub mod views;
 
 mod config_version_cache;
 pub use config_version_cache::ConfigVersionCache;
+pub use stamp::{FileStamp, StampedFile, StampedRead, read_stamped};
 
 /// Return User info for the main system user (``getpwnam_r(3)``)
 pub fn api_user() -> Result<nix::unistd::User, Error> {

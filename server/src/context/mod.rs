@@ -157,7 +157,7 @@ impl PdmApplication {
         &self.inner.product_config
     }
 
-    /// Get the shared placement snapshot for lock-free readers.
+    /// Get the shared placement snapshot for readers without writer file locks.
     pub fn placement(&self) -> Result<Arc<PlacementIndex>, PlacementError> {
         self.inner
             .placement
