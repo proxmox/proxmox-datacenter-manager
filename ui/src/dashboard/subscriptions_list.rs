@@ -81,7 +81,8 @@ impl SubscriptionTreeEntry {
 impl ExtractPrimaryKey for SubscriptionTreeEntry {
     fn extract_key(&self) -> Key {
         match self {
-            SubscriptionTreeEntry::Root => Key::from("root"),
+            // remote IDs cannot contain a colon
+            SubscriptionTreeEntry::Root => Key::from(":root"),
             SubscriptionTreeEntry::Remote(remote) => Key::from(format!("{}", remote.name)),
             SubscriptionTreeEntry::Node(node) => {
                 Key::from(format!("{}/{}", node.remote, node.name))
