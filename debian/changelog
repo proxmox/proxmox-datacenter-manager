@@ -1,3 +1,22 @@
+proxmox-datacenter-manager (1.2.1) trixie; urgency=medium
+
+  * access control: make the cached permissions robust against several
+    changes of the access control list within a short time.
+
+  * api: remote tasks: accept a folder when refreshing the task cache, to
+    refresh the remotes in that folder and its subfolders.
+
+  * subscriptions: show a valid key whose level a remote does not reveal,
+    for example to an API token without Sys.Audit on a Proxmox Backup
+    Server, with an unknown level instead of as no subscription.
+
+  * docs: refresh the web UI screenshots, add ones for folder pages, the
+    map widget and Proxmox Backup Server remotes, polish the wording of
+    the 1.2 release notes, and fix broken logo and index links on nested
+    documentation pages.
+
+ -- Proxmox Support Team <support@proxmox.com>  Wed, 02 Dec 2026 11:32:29 +0100
+
 proxmox-datacenter-manager (1.2.0) trixie; urgency=medium
 
   * bump for 1.2 point release.
