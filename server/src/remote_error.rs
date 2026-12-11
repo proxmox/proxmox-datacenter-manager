@@ -635,7 +635,10 @@ fn forwarding_failure(path: Option<&str>) -> String {
         .and_then(|(_, rest)| rest.split(['/', '?']).next())
         .filter(|node| !node.is_empty());
     match node {
-        Some(node) => format!("the remote could not reach node '{node}' - it may be offline"),
+        Some(node) => {
+            let node = percent_encoding::percent_decode_str(node).decode_utf8_lossy();
+            format!("the remote could not reach node '{node}' - it may be offline")
+        }
         None => {
             "the remote could not reach the node for this request - it may be offline".to_string()
         }
@@ -1122,6 +1125,31 @@ mod tests {
             describe(&err),
             "the host name 'pbs.example.com' cannot be resolved"
         );
+    }
+
+    #[test]
+    fn forwarding_failures_name_the_node() {
+        for (path, message) in [
+            (
+                "/api2/extjs/nodes/pve2/qemu/100/status/current",
+                "the remote could not reach node 'pve2' - it may be offline",
+            ),
+            (
+                "/api2/json/nodes/pve2?timeframe=hour",
+                "the remote could not reach node 'pve2' - it may be offline",
+            ),
+            // the path is taken from the request URL, which has the node percent-encoded
+            (
+                "/api2/json/nodes/pve%2D2/status",
+                "the remote could not reach node 'pve-2' - it may be offline",
+            ),
+            (
+                "/api2/json/cluster/resources",
+                "the remote could not reach the node for this request - it may be offline",
+            ),
+        ] {
+            assert_eq!(forwarding_failure(Some(path)), message, "path: {path}");
+        }
     }
 
     #[test]
