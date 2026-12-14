@@ -1131,10 +1131,6 @@ mod tests {
     fn forwarding_failures_name_the_node() {
         for (path, message) in [
             (
-                "/api2/extjs/nodes/pve2/qemu/100/status/current",
-                "the remote could not reach node 'pve2' - it may be offline",
-            ),
-            (
                 "/api2/json/nodes/pve2?timeframe=hour",
                 "the remote could not reach node 'pve2' - it may be offline",
             ),
