@@ -85,23 +85,23 @@ pub struct PlacementPermissions {
 impl PlacementPermissions {
     /// Read placement while the ACL is unchanged so an old grant cannot apply to a new move.
     pub fn new(app: &PdmApplication) -> Result<Arc<Self>, Error> {
-        let mut last_acl = None;
-        for _ in 0..3 {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
             let (revision, acl) = cached_acl()?;
             let placement = app.placement();
-            if acl_revision() != revision {
-                last_acl = Some(acl);
-                continue;
+            if acl_revision() == revision {
+                return Ok(Arc::new(Self { acl, placement }));
             }
 
-            return Ok(Arc::new(Self { acl, placement }));
+            if attempts == 3 {
+                // Login and local privilege checks only need the ACL.
+                return Ok(Arc::new(Self {
+                    acl,
+                    placement: Err(PlacementError::Changing),
+                }));
+            }
         }
-
-        // Login and local privilege checks only need the ACL.
-        Ok(Arc::new(Self {
-            acl: last_acl.expect("loop runs at least once"),
-            placement: Err(PlacementError::Changing),
-        }))
     }
 
     pub(super) fn loaded(app: &PdmApplication) -> Result<Arc<Self>, Error> {
