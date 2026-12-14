@@ -749,7 +749,10 @@ async fn delete_remote_token(remote: &Remote) -> Result<(), Error> {
         .ok_or_else(|| format_err!("Unable to find the token for the remote {:?}", remote.id))?;
 
     let short_delete_err = |err: proxmox_client::Error| -> Error {
-        let message = format!("error deleting token: {}", remote_error::describe(&err));
+        let message = format!(
+            "deleting the API token on the remote failed - {}",
+            remote_error::describe(&err)
+        );
         HttpError::new(remote_error::classify(&err).status(), message).into()
     };
 

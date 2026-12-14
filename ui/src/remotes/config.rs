@@ -255,7 +255,7 @@ impl LoadableComponent for PbsRemoteConfigPanel {
                         match delete_item(key, v).await {
                             Ok(()) => catalog.refresh(),
                             Err(err) => link.show_error(
-                                tr!("Unable to delete item"),
+                                tr!("Unable to remove remote"),
                                 crate::error_text(&err),
                                 true,
                             ),
