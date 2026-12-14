@@ -104,10 +104,13 @@ async fn snapshot_stays_consistent_after_acl_and_placement_changes() -> Result<(
     let app = &test.app;
     let folders_path = app.product_config().config_dir().join("folders.cfg");
     std::fs::write(&folders_path, "folder: site\n")?;
-    app.remote_config().write(Remote::parse_section_config(
-        "test",
-        "pve: pve\n\tauthid admin@test!pdm\n\tnodes 10.0.0.1\n\ttoken -\n",
-    )?)?;
+    let unfiled = "pve: pve\n\tauthid admin@test!pdm\n\tnodes 10.0.0.1\n\ttoken -\n";
+    let filed = format!("{unfiled}\tfolder site\n");
+    let write_remote = |raw: &str| {
+        app.remote_config()
+            .write(Remote::parse_section_config("test", raw)?)
+    };
+    write_remote(unfiled)?;
     common::set_acl("acl:1:/access/acl:reader@pdm:Auditor\nacl:1:/folder/site:reader@pdm:Auditor")?;
     let reader: Authid = "reader@pdm".parse()?;
 
@@ -119,10 +122,7 @@ async fn snapshot_stays_consistent_after_acl_and_placement_changes() -> Result<(
     // access to `pve`: the existing snapshot must keep its pre-change placement without returning
     // 503, and a fresh snapshot must see the revoked ACL.
     common::set_acl("acl:1:/access/acl:reader@pdm:Auditor")?;
-    app.remote_config().write(Remote::parse_section_config(
-        "test",
-        "pve: pve\n\tauthid admin@test!pdm\n\tnodes 10.0.0.1\n\ttoken -\n\tfolder site\n",
-    )?)?;
+    write_remote(&filed)?;
     // The first placement lookup on this snapshot must still see the original home.
     assert_eq!(before.placement()?.home("pve")?, Home::Unfiled);
     assert!(!before.may_audit(&["resource", "pve"]));
@@ -137,19 +137,12 @@ async fn snapshot_stays_consistent_after_acl_and_placement_changes() -> Result<(
     let granted = Access::for_caller(reader.clone(), app)?;
     assert!(granted.may_audit(&["resource", "pve"]));
 
-    // Changing only remotes.cfg invalidates the cached snapshot and updates effective privileges.
-    app.remote_config().write(Remote::parse_section_config(
-        "test",
-        "pve: pve\n\tauthid admin@test!pdm\n\tnodes 10.0.0.1\n\ttoken -\n",
-    )?)?;
+    // Moving the remote out of the folder removes the inherited grant.
+    write_remote(unfiled)?;
     assert!(!Access::for_caller(reader.clone(), app)?.may_audit(&["resource", "pve"]));
 
-    // Filing `pve` back into `site` restores audit, then removing `site` from folders.cfg
-    // invalidates on folder change alone.
-    app.remote_config().write(Remote::parse_section_config(
-        "test",
-        "pve: pve\n\tauthid admin@test!pdm\n\tnodes 10.0.0.1\n\ttoken -\n\tfolder site\n",
-    )?)?;
+    // Move it back, then remove the folder without changing the remote or the ACL.
+    write_remote(&filed)?;
     assert!(Access::for_caller(reader.clone(), app)?.may_audit(&["resource", "pve"]));
 
     let tmp = folders_path.with_extension("new");
