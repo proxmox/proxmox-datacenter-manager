@@ -1,3 +1,21 @@
+proxmox-datacenter-manager (1.2.2) trixie; urgency=medium
+
+  * placement, acls: improve caching behaviour by tracking the metadata of the
+    actual files opened and combining the placement and acl reading.
+
+  * fix #8442: remote error: percent-decode node for forwarding error messages,
+    fixing the display of node names with hyphens.
+
+  * remotes: clarify errors when removing a remote and its API token failed.
+
+  * acl: use the last read directly when placement cannot be paired, local
+    checks are allowed to use it.
+
+  * update proxmox-auth-api to 1.0.6, improving handling of PAM
+    authentication edge cases.
+
+ -- Proxmox Support Team <support@proxmox.com>  Mon, 21 Dec 2026 18:19:58 +0100
+
 proxmox-datacenter-manager (1.2.1) trixie; urgency=medium
 
   * access control: make the cached permissions robust against several
